@@ -51,6 +51,15 @@ fn processes_are_mapped_with_a_stable_identity_and_a_cap() {
 }
 
 #[test]
+fn the_peer_describes_itself_for_discovery() {
+    let (seat, _b) = rig("os-about", 256);
+    let r = seat.reader();
+    assert_eq!(cell(&r, &entity_id(NS, "About", "main"), "name"), Some(serde_json::json!("graphlink-os")), "a seat can discover the peer by reading <ns>::About:main");
+    assert!(cell(&r, &entity_id(NS, "About", "main"), "note").and_then(|v| v.as_str().map(|s| s.contains("Host:main"))).unwrap_or(false), "the note names the shape");
+    assert!(cell(&r, &entity_id(NS, "About", "main"), "classes").and_then(|v| v.as_array().map(|a| a.len() >= 6)).unwrap_or(false), "the classes are listed");
+}
+
+#[test]
 fn the_namespace_is_per_host_by_default() {
     // two instances must not share a namespace; the default carries the host name
     assert!(os::hostname().len() > 0);

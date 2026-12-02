@@ -260,7 +260,21 @@ impl Source for Processes {
     }
 }
 
+/// The manifest: what a peer publishes so a seat (and its model) can DISCOVER it without being told — its name, a one-line note, and the classes it owns. A seat
+/// reads `<ns>::About:main` to learn what a connected peer offers; the graphlink-os node ids are then `<ns>::<Class>:<key>` (docs/osgraph.md).
+struct Manifest;
+impl Source for Manifest {
+    fn observe(&mut self, ns: &str, now: f64, out: &mut Vec<Node>) {
+        out.push(Node::new(observe::entity_id(ns, "About", "main"))
+            .set("name", "graphlink-os")
+            .set("note", "this peer maps the host's OS, read-only: Host:main, Cpu:main, Memory:main, Mount:<mount point>, Net:<interface>, Process:<pid>@<start>, Processes:all (each with observed_at and source)")
+            .set("classes", json!(["Host", "Cpu", "Memory", "Mount", "Net", "Process", "Processes", "Source"]))
+            .set("host", hostname())
+            .meta("os:manifest", now));
+    }
+}
+
 /// One source per kind of thing this host exposes; `max_procs` bounds the process collection.
 pub fn sources(max_procs: usize) -> Vec<Box<dyn Source>> {
-    vec![Box::new(Host), Box::new(Cpu), Box::new(Memory), Box::new(Mounts), Box::new(Net), Box::new(Processes { max: max_procs })]
+    vec![Box::new(Manifest), Box::new(Host), Box::new(Cpu), Box::new(Memory), Box::new(Mounts), Box::new(Net), Box::new(Processes { max: max_procs })]
 }
