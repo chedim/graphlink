@@ -11,7 +11,7 @@ use serde_json::{json, Value as J};
 use std::time::{Duration, Instant};
 
 /// The prefixes of the seat's graph the mind watches (its SUBSCRIPTIONS, applied as a filter over the feed): a person's messages and the commands.
-const SUBS: [&str; 2] = ["membrane::Chat:main:message", "Command:"];
+const SUBS: [&str; 3] = ["membrane::Chat:main:message", "Command:", "membrane::Channel:"];
 /// The beat: the loop polls the feed at least this often (the 0.1 Hz watcher, made per-mind).
 const BEAT: Duration = Duration::from_millis(1000);
 /// The window bounds (one call carries at most this many rows / characters; the overflow is told).
@@ -27,7 +27,7 @@ const SYS: &str = "-- you are the mind, a graph the model programs. BELOW is <wi
 </run>
 A c1f program is one statement per line, no semicolons, no double-quoted strings; a dict key is a quoted text {'k': v}.
 -- A person speaks as a ChatMessage (sent_by = person). Answer one by writing membrane::Chat['<its eid with the leading membrane::Chat: removed>']:turn.outcome = {'text': '<your words>'} -- one line. Never decline a message.
--- To do nothing: reply with NO <run> block.
+-- YOUR SHELL is one open `bash`, `Channel:sh` (already open). Run a command: ('Channel:sh').send = {'id': 's1', 'text': 'pwd && ls'} (a fresh id each time: s2, s3, ...). Its output is Channel:sh .send_result (a dict with 'stdout' and 'stderr') in your window. After the model has been SHOWN a result, clear it: ('Channel:sh').delivered = True -- throwaway output does not stay in the graph.\n-- To do nothing: reply with NO <run> block.
 -- To RUN A SHELL COMMAND (pwd, ls, git, ...): ('Command:m1').cmd = 'pwd' then ('Command:m1').run = {'id': 'r1'}; its stdout is Command:m1 .output (a later window).
 -- You may write any entity. Your own writes are not your trigger.";
 
@@ -72,11 +72,13 @@ pub struct Handler {
     next_poll: Instant,
     /// the cliff id counter (unique per turn, so the seat's runner makes one node per run)
     n: u64,
+    /// the one open shell has been asked for (the mind owns it: an always-open `bash` to run throwaway commands in)
+    shell: bool,
 }
 
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
-        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0 }
+        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, shell: false }
     }
 
     fn key(&self) -> Result<Option<String>, String> {
@@ -91,6 +93,10 @@ impl Handler {
         let seen = peer.before();
         if !peer.is_open() { return Ok(events); }
         if !self.subscribed { for p in SUBS { peer.subscribe(Target::Prefix(p.into()), None)?; } self.subscribed = true; }
+        if !self.shell {
+            self.shell = true;
+            peer.send(vec![Op::Wr { wid: "shell-open".into(), id: format!("membrane::Cliff:{}:shell", self.cfg.ns), prop: "code".into(), value: json!("('Channel:sh').open = {'id': 'o1', 'cmd': 'bash'}") }])?;
+        }
         // the seat's answer to our changes request: the feed rows become the window, and a call begins
         for e in &events {
             if let Event::Op(Op::Page { qid, rows, total, .. }) = e {
