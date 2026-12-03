@@ -22,7 +22,7 @@ const MAX_C: usize = 8000;
 /// How much of curl's stderr, or of a server's error body, an error says.
 const TAIL: usize = 2000;
 /// The mind's contract.
-const SYS: &str = "-- you are the mind, a graph the model programs. BELOW is <window>: what CHANGED in the seat's graph since your last reply, one line per property.\n-- REPLY with ONE block; the tags are LITERAL text:\n<run>\n<your c1f statements, one per line>\n</run>\nA c1f program is one statement per line, no semicolons, no double-quoted strings; a dict key is a quoted text {'k': v}.\n-- To do nothing, reply with the exact text: NO <run> block\n-- A person speaks as a ChatMessage. To answer it, write exactly: membrane::Chat['<the message eid with the leading `membrane::Chat:` removed>']:turn.outcome = {'text': '<your words>'}. The window line naming that eid is theirs to answer; once its turn is done it is answered -- do NOT answer it again.\n-- To RUN A SHELL COMMAND (pwd, ls, git, ...): two lines in the <run> block (one id; the seat's driver runs it, its stdout comes to your NEXT window):\n   ('Command:m1').cmd = 'pwd'\n   ('Command:m1').run = {'id': 'r1'}\n   its stdout is Command:m1 .output next window. To answer a person with it: run now, read it next window, then write the turn.outcome.\n-- You may write any entity. Your own writes are not your trigger.";
+const SYS: &str = "-- you are the mind, a graph the model programs. BELOW is <window>: what CHANGED in the seat's graph since your last reply, one line per property.\n-- REPLY with ONE block; the tags are LITERAL text:\n<run>\n<your c1f statements, one per line>\n</run>\nA c1f program is one statement per line, no semicolons, no double-quoted strings; a dict key is a quoted text {'k': v}.\n-- An <answer> block (below the window) names the turn.outcome target of each person waiting: write THOSE EXACTLY (copy the words). If you need a command's output first, run it now; its output comes in your NEXT window and the <answer> line is still there -- answer then. Once you write a turn.outcome it is answered: do NOT answer it again.\n-- To do nothing (nothing to answer, no action to take): reply with NO <run> block.\n-- To RUN A SHELL COMMAND (pwd, ls, git, ...): two lines in the <run> block (one id; the seat's driver runs it, its stdout comes to your NEXT window):\n   ('Command:m1').cmd = 'pwd'\n   ('Command:m1').run = {'id': 'r1'}\n   its stdout is Command:m1 .output next window. To answer a person with it: run now, read it next window, then write the turn.outcome.\n-- You may write any entity. Your own writes are not your trigger.";
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -61,6 +61,8 @@ pub struct Handler {
     rows: Vec<J>,
     /// the feed head the last Page reported (its `total`): the mind jumps its cursor here, so a gap it cannot see (machinery) is not re-read for ever
     head: Option<i64>,
+    /// the cp of each person's message seen in the feed and not yet answered (the mind's own state: the message row is a delta and is not re-shown next window)
+    pending: Vec<String>,
     /// when the next feed poll is due (the beat)
     next_poll: Instant,
     /// the cliff id counter (unique per turn, so the seat's runner makes one node per run)
@@ -69,7 +71,7 @@ pub struct Handler {
 
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
-        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0 }
+        Handler { cfg, subscribed: false, cursor: 0, head: None, pending: Vec::new(), qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0 }
     }
 
     fn key(&self) -> Result<Option<String>, String> {
@@ -91,6 +93,7 @@ impl Handler {
                     self.awaiting = None;
                     self.rows = rows.clone();
                     if let Some(t) = total { self.head = Some(*t as i64); }
+                    for r in &self.rows { if let Some(rest) = r["eid"].as_str().and_then(|e| e.strip_prefix("membrane::Chat:")) { if rest.contains(":message:") && !rest.contains(":turn") { let cp = rest.to_string(); if !self.pending.contains(&cp) { self.pending.push(cp); } } } }
                     self.begin()?;
                 }
             }
@@ -108,11 +111,13 @@ impl Handler {
         Ok(events)
     }
 
-    /// The window is the feed rendered as c1f; if nothing is left after the drops, there is nothing to think about and the cursor simply advances.
+    /// The window is the feed rendered as c1f. A call is made only when the window holds a FRESH change -- one that is not the mind's own write (the cliff runner's `by`): the mind's own writes (the block it just ran, the outcome it wrote) are SHOWN but never make it call itself.
     fn begin(&mut self) -> Result<(), String> {
+        let fresh = self.rows.iter().any(|r| !r["by"].as_str().unwrap_or("").starts_with("cliff"));
         let window = render(&self.rows);
-        if window.trim().is_empty() { self.advance(); return Ok(()); }
-        let body = build_body(&self.cfg.model, &[Msg { role: "system".into(), content: SYS.into(), tool_calls: None }, Msg { role: "user".into(), content: format!("<window>\n{window}\n</window>"), tool_calls: None }], &[], None)?;
+        if window.trim().is_empty() || !fresh { self.advance(); return Ok(()); }
+        let ask = if self.pending.is_empty() { String::new() } else { format!("\n<answer>\n{}\n</answer>", self.pending.iter().map(|c| format!("membrane::Chat['{c}']:turn.outcome = {{'text': '<your answer>'}}")).collect::<Vec<_>>().join("\n")) };
+        let body = build_body(&self.cfg.model, &[Msg { role: "system".into(), content: SYS.into(), tool_calls: None }, Msg { role: "user".into(), content: format!("<window>\n{window}\n</window>{ask}"), tool_calls: None }], &[], None)?;
         let key = self.key()?;
         let url = format!("{}/chat/completions", self.cfg.base_url.trim_end_matches('/'));
         let run = Run::spawn(&self.cfg.curl_bin, &url, key.as_deref(), &body.to_string())?;
@@ -156,6 +161,7 @@ impl Handler {
         if let Some(s) = c.status { if !(200..300).contains(&s) { eprintln!("graphlink-react: {}", self.mask(&http_error(s, &c.body))); } }
         let reply = c.stream.text.clone();
         if let Some(block) = extract_run(&reply) {
+            if block.contains("turn.outcome") { self.pending.clear(); }
             self.n += 1;
             let run = format!("{}{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0), self.n);
             peer.send(vec![Op::Wr {
