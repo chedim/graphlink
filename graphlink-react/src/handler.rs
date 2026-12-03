@@ -10,7 +10,7 @@ use graphlink_core::link::Event;
 use serde_json::{json, Value as J};
 use std::time::{Duration, Instant};
 
-/// The prefixes of the seat's graph the mind watches: a person's messages and the commands. (Its subscriptions -- the seat publishes these; the feed below is scoped by them.)
+/// The prefixes of the seat's graph the mind watches (its SUBSCRIPTIONS, applied as a filter over the feed): a person's messages and the commands.
 const SUBS: [&str; 2] = ["membrane::Chat:main:message", "Command:"];
 /// The machinery rows dropped from the window: the seat's own churn, not the mind's input.
 const DROP: [&str; 9] = ["Cron:", "Pool:", "Fetch:", "Request:", "LlmCall:", "React:", "ReactMark:", "Embed:", "membrane::Embed:"];
@@ -22,7 +22,7 @@ const MAX_C: usize = 8000;
 /// How much of curl's stderr, or of a server's error body, an error says.
 const TAIL: usize = 2000;
 /// The mind's contract.
-const SYS: &str = "-- you are the mind, a graph the model programs. BELOW is <window>: what CHANGED in the world (the seat) since your last reply, one line per property.\n-- REPLY with ONE <run> block: a c1f program applied to the world (one statement per line, no semicolons, no double-quoted strings; a dict key is a quoted text {'k': v}). To do NOTHING, reply with NO <run> block (an empty reply).\n-- A person speaks as a ChatMessage with sent_by = person: answer it by writing membrane::Chat['<its cp>']:turn.outcome = {'text': '<your words>'}. A line that names that cp is theirs to answer; once written it is answered -- do not write it again.\n-- You may write any entity (the world is a graph). The window shows what changed; your own writes are not your trigger.";
+const SYS: &str = "-- you are the mind, a graph the model programs. BELOW is <window>: what CHANGED in the seat's graph since your last reply, one line per property.\n-- REPLY with ONE block; the tags are LITERAL text:\n<run>\n<your c1f statements, one per line>\n</run>\nA c1f program is one statement per line, no semicolons, no double-quoted strings; a dict key is a quoted text {'k': v}.\n-- To do nothing, reply with the exact text: NO <run> block\n-- A person speaks as a ChatMessage. To answer it, write exactly: membrane::Chat['<the message eid with the leading `membrane::Chat:` removed>']:turn.outcome = {'text': '<your words>'}. The window line naming that eid is theirs to answer; once its turn is done it is answered -- do NOT answer it again.\n-- You may write any entity. Your own writes are not your trigger.";
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -80,11 +80,8 @@ impl Handler {
     pub fn tick(&mut self, peer: &mut Peer) -> Result<Vec<Event>, String> {
         let events = peer.poll()?;
         let seen = peer.before();
-        if !self.subscribed && peer.is_open() {
-            for p in SUBS { peer.subscribe(Target::Prefix(p.into()), None)?; }
-            self.subscribed = true;
-        }
-        if !self.subscribed { return Ok(events); }
+        if !peer.is_open() { return Ok(events); }
+        if !self.subscribed { for p in SUBS { peer.subscribe(Target::Prefix(p.into()), None)?; } self.subscribed = true; }
         // the seat's answer to our changes request: the feed rows become the window, and a call begins
         for e in &events {
             if let Event::Op(Op::Page { qid, rows, .. }) = e {
@@ -186,7 +183,7 @@ impl Handler {
 fn render(rows: &[J]) -> String {
     let kept: Vec<String> = rows.iter().filter(|r| {
         let eid = r["eid"].as_str().unwrap_or("");
-        !eid.is_empty() && !DROP.iter().any(|p| eid.starts_with(p))
+        !eid.is_empty() && SUBS.iter().any(|p| eid.starts_with(p)) && !DROP.iter().any(|p| eid.starts_with(p))
     }).map(|r| format!("-- {}.{} = {}", r["eid"].as_str().unwrap_or(""), r["prop"].as_str().unwrap_or(""), clip(&r["new"].to_string(), 200))).collect();
     let shown = &kept[kept.len().saturating_sub(MAX_N)..];
     let mut out = shown.join("\n");
@@ -197,13 +194,16 @@ fn render(rows: &[J]) -> String {
 /// The highest seq in the feed (the next cursor); `None` when there are no rows.
 fn head(rows: &[J]) -> Option<i64> { rows.iter().filter_map(|r| r["seq"].as_i64()).max() }
 
-/// The `<run>` block of a reply, trimmed; `None` when there is none (an empty reply: the mind chose to do nothing).
+/// The program in a reply: the `<run>` block when it is tagged, else the whole reply when it looks like a c1f write (the model wrote the program bare). `None` when there is nothing to run (an empty reply, or prose: the mind chose to do nothing).
 fn extract_run(reply: &str) -> Option<String> {
-    let open = reply.find("<run>")? + "<run>".len();
-    let rest = &reply[open..];
-    let close = rest.find("</run>")?;
-    let block = rest[..close].trim();
-    if block.is_empty() { None } else { Some(block.to_string()) }
+    let r = reply.trim();
+    if let Some(open) = r.find("<run>") {
+        let rest = &r[open + "<run>".len()..];
+        if let Some(close) = rest.find("</run>") { let b = rest[..close].trim(); if !b.is_empty() { return Some(b.to_string()); } }
+    }
+    let low = r.to_lowercase();
+    if r.contains(" = ") && !low.starts_with("no ") && !low.starts_with("i ") && !low.starts_with("the ") && !low.starts_with("nothing") { return Some(r.to_string()); }
+    None
 }
 
 /// The first `n` bytes of `s`, on a character boundary.
