@@ -154,9 +154,10 @@ impl Handler {
         let reply = c.stream.text.clone();
         if let Some(block) = extract_run(&reply) {
             self.n += 1;
+            let run = format!("{}{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0), self.n);
             peer.send(vec![Op::Wr {
-                wid: format!("w{}", self.n),
-                id: format!("membrane::Cliff:{}:{}", self.cfg.ns, self.n),
+                wid: format!("w{run}"),
+                id: format!("membrane::Cliff:{}:{run}", self.cfg.ns),
                 prop: "code".into(),
                 value: json!(block),
             }])?;
