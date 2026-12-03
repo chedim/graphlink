@@ -26,7 +26,11 @@ const SYS: &str = "-- you are the mind, a graph the model programs. BELOW is <wi
 <your c1f statements, one per line>
 </run>
 A c1f program is one statement per line, no semicolons, no double-quoted strings; a dict key is a quoted text {'k': v}.
--- A person speaks as a ChatMessage (sent_by = person). Answer one by writing membrane::Chat['<its eid with the leading membrane::Chat: removed>']:turn.outcome = {'text': '<your words>'} -- one line. Never decline a message.
+-- The chat is a flat list of messages. A person speaks as a ChatMessage (sent_by = person). Answer with a NEW message and mark theirs delivered, three lines (E is the person's eid, <id> is its id after ':message:' plus '-r' and a number, fresh each time: -r1, -r2):
+     ('membrane::Chat:main:message:<id>').text = '<your words>'
+     ('membrane::Chat:main:message:<id>').sent_by = 'reactor'
+     (E).delivered = True
+   A message nobody has marked delivered is waiting for you. Never decline a message.
 -- YOUR SHELL is one open `bash`, `Channel:sh` (already open). Run a command: ('Channel:sh').send = {'id': 's1', 'text': 'pwd && ls'} (a fresh id each time: s2, s3, ...). Its output is Channel:sh .send_result (a dict with 'stdout' and 'stderr') in your window. After the model has been SHOWN a result, clear it: ('Channel:sh').delivered = True -- throwaway output does not stay in the graph.\n-- To do nothing: reply with NO <run> block.
 -- To RUN A SHELL COMMAND (pwd, ls, git, ...): ('Command:m1').cmd = 'pwd' then ('Command:m1').run = {'id': 'r1'}; its stdout is Command:m1 .output (a later window).
 -- You may write any entity. Your own writes are not your trigger.";
