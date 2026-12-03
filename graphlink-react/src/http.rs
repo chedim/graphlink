@@ -27,6 +27,8 @@ pub fn curl_config(url: &str, key: Option<&str>, body_file: &str) -> String {
     c.push_str("header = \"Content-Type: application/json\"\nheader = \"Accept: text/event-stream\"\nheader = \"Expect:\"\n");
     if let Some(k) = key { c.push_str(&format!("header = {}\n", quoted(&format!("Authorization: Bearer {k}")))); }
     c.push_str(&format!("data-binary = {}\n", quoted(&format!("@{body_file}"))));
+    // A CALL MUST NOT HANG THE MIND: connect-timeout bounds the connection, max-time the whole call (a stalled endpoint, a model that never answers). Without it one hung call froze the loop and every turn stayed "running".
+    c.push_str("connect-timeout = 15\nmax-time = 300\n");
     c.push_str(&format!("write-out = {}\n", quoted(&format!("\n{STATUS_MARK}%{{http_code}}\n"))));
     c
 }
