@@ -6,7 +6,7 @@ and `graphlink-store-bridge` do: the seat makes the control rings `/gl-<name>-ct
 
 It is the "environment mapping" module: a seat keeps a persistent model of the machine it runs on instead of running one-shot commands for `ps`, `df`, `ifconfig`
 and the like, over and over. It is a long-lived peer, not a pack, not a shell, not a Command loop; it never reads the seat and it refuses the seat's writes
-(read-only).
+(read-only) except one: `<ns>::Shell:main.cmd` runs a line in the peer's ONE long-lived `bash` (its cwd and variables persist; a shell that died is opened again by the next write), and `Shell:main.out/.err/.rc/.alive` publish what it said.
 
 ## The entity model
 

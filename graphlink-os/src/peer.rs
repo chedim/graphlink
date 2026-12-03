@@ -43,7 +43,7 @@ impl Peer {
         Ok(Peer { ctl, link, own, seat, revs: HashMap::new(), shown: HashMap::new(), nodes: HashSet::new(), reclaim: Reclaim::new(), hello_sent: false, spins: n.spins, depth: n.depth })
     }
 
-    /// Takes the frames that arrived, answers what the link answers, and returns the events. A write the seat forwards is refused at once (a read-only peer): the refusal goes back in the same turn.
+    /// Takes the frames that arrived, answers what the link answers, and returns the events. Writes the seat forwards are NOT refused here: the bridge decides (a write to `Shell:...` runs it; anything else is refused by the bridge, this reading is live).
     pub fn poll(&mut self) -> Result<Vec<Event>, String> {
         let mut events = Vec::new();
         while let Some(frame) = self.ctl.recv().map_err(|e| format!("the control rings: {e:?}"))? {
@@ -56,15 +56,14 @@ impl Peer {
             self.ctl.send(&hello).map_err(|e| format!("the control rings: {e:?}"))?;
             self.hello_sent = true;
         }
-        let refusals: Vec<Op> = events.iter().filter_map(|e| match e {
-            Event::Op(Op::Wr { wid, id, .. }) => Some(Op::Res { wid: wid.clone(), refused: Some(format!("{id} is read-only: it is a live reading of the host that the seat cannot write to")) }),
-            _ => None,
-        }).collect();
-        if !refusals.is_empty() && self.link.is_open() {
-            let frame = self.link.send(refusals)?;
-            self.ctl.send(&frame).map_err(|e| format!("the control rings: {e:?}"))?;
-        }
         Ok(events)
+    }
+
+    /// The verdict of a write the seat forwarded (the bridge ran it, or refused it): the receipt goes back to the writer in the same turn.
+    pub fn reply(&mut self, wid: &str, refused: Option<String>) -> Result<(), String> {
+        if !self.link.is_open() { return Ok(()); }
+        let frame = self.link.send(vec![Op::Res { wid: wid.to_string(), refused }])?;
+        self.ctl.send(&frame).map_err(|e| format!("the control rings: {e:?}"))
     }
 
     pub fn is_open(&self) -> bool { self.link.is_open() }

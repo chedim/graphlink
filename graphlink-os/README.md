@@ -1,11 +1,11 @@
 # graphlink-os
 
-A read-only, reactive window of a host's OS onto a GraphLink seat, joined over shared memory.
+A reactive window of a host's OS (read-only, except its one open shell) onto a GraphLink seat, joined over shared memory.
 
 `graphlink-os serve` attaches the regions a seat made (the same rig as `graphlink-claude`, `graphlink-openai` and `graphlink-store-bridge`) and owns a namespace
 (`os` by default). It maps what the host is now — the host itself, its CPUs, memory, mounts (filesystems), network interfaces and processes — into one entity per
 observed thing, and publishes only what changed (an unchanged cell keeps its revision); a thing that is gone is retired. It never reads the seat and refuses its
-writes (read-only).
+writes, except `Shell:main.cmd`: the host's ONE long-lived `bash` (state kept between lines, opened again by the next write if it died), whose output is published as `Shell:main.out/.err/.rc/.alive`.
 
 ```
 graphlink-os serve --peer os --ns os.laptop \

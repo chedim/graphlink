@@ -8,3 +8,4 @@ pub mod observe;
 pub mod os;
 pub mod peer;
 pub mod serve;
+pub mod shell;
