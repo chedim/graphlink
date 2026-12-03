@@ -40,6 +40,8 @@ pub enum Op {
     /// a paged query, answered by `Page` with the same `qid`
     Query { qid: String, by: QueryBy, after: Option<String>, limit: Option<u64> },
     Page { qid: String, rows: Vec<J>, next: Option<String>, total: Option<u64> },
+    /// the owner's AUTHORED change feed since `since` (a seq), answered by `Page` with the same `qid` (each row {seq, eid, prop, new, by}): the input of a mind that batches what changed
+    Changes { qid: String, since: f64 },
     /// after a reconnect: the revision held per subscribed id, so the owner sends only what differs
     Resync { have: BTreeMap<String, f64> },
     /// the peer is hidden: the owner stops sending `val` and keeps only revisions; `Resync` wakes it
@@ -172,6 +174,7 @@ impl Op {
                 next: m.get("next").and_then(J::as_str).map(str::to_string),
                 total: m.get("total").and_then(J::as_u64),
             },
+            "changes" => Op::Changes { qid: text(m, name, "qid")?, since: number(m, name, "since")? },
             "resync" => Op::Resync { have: have(m, name)? },
             "pause" => Op::Pause { have: have(m, name)? },
             _ => Op::Unknown(j.clone()),
@@ -226,6 +229,7 @@ impl Op {
                 if let Some(t) = total { m.insert("total".into(), json!(t)); }
                 op("page", &mut m)
             }
+            Op::Changes { qid, since } => { m.insert("qid".into(), json!(qid)); m.insert("since".into(), json!(since)); op("changes", &mut m) }
             Op::Resync { have } => { put_have(&mut m, have); op("resync", &mut m) }
             Op::Pause { have } => { put_have(&mut m, have); op("pause", &mut m) }
             Op::Unknown(j) => j.clone(),
