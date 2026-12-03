@@ -22,7 +22,7 @@ identifiers:
     description: "Version DOI of 0.1.4"
   - type: doi
     value: "10.5281/zenodo.24427052"
-    description: "Version DOI of 0.1.5"
+    description: "Version DOI of 0.1.6"
 license: MIT
 abstract: >-
   graphlink is a protocol for linking graphs that live in different processes or
@@ -36,5 +36,5 @@ keywords:
   - protocol
   - replication
   - shared memory
-version: "0.1.5"
-date-released: "2026-11-21"
+version: "0.1.6"
+date-released: "2026-12-03"
