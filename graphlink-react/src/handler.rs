@@ -22,7 +22,7 @@ const MAX_C: usize = 8000;
 /// How much of curl's stderr, or of a server's error body, an error says.
 const TAIL: usize = 2000;
 /// The mind's contract.
-const SYS: &str = "-- you are the mind, a graph the model programs. BELOW is <window>: what CHANGED in the seat's graph since your last reply, one line per property.\n-- REPLY with ONE block; the tags are LITERAL text:\n<run>\n<your c1f statements, one per line>\n</run>\nA c1f program is one statement per line, no semicolons, no double-quoted strings; a dict key is a quoted text {'k': v}.\n-- To do nothing, reply with the exact text: NO <run> block\n-- A person speaks as a ChatMessage. To answer it, write exactly: membrane::Chat['<the message eid with the leading `membrane::Chat:` removed>']:turn.outcome = {'text': '<your words>'}. The window line naming that eid is theirs to answer; once its turn is done it is answered -- do NOT answer it again.\n-- You may write any entity. Your own writes are not your trigger.";
+const SYS: &str = "-- you are the mind, a graph the model programs. BELOW is <window>: what CHANGED in the seat's graph since your last reply, one line per property.\n-- REPLY with ONE block; the tags are LITERAL text:\n<run>\n<your c1f statements, one per line>\n</run>\nA c1f program is one statement per line, no semicolons, no double-quoted strings; a dict key is a quoted text {'k': v}.\n-- To do nothing, reply with the exact text: NO <run> block\n-- A person speaks as a ChatMessage. To answer it, write exactly: membrane::Chat['<the message eid with the leading `membrane::Chat:` removed>']:turn.outcome = {'text': '<your words>'}. The window line naming that eid is theirs to answer; once its turn is done it is answered -- do NOT answer it again.\n-- To RUN A SHELL COMMAND (pwd, ls, git, ...): two lines in the <run> block (one id; the seat's driver runs it, its stdout comes to your NEXT window):\n   ('Command:m1').cmd = 'pwd'\n   ('Command:m1').run = {'id': 'r1'}\n   its stdout is Command:m1 .output next window. To answer a person with it: run now, read it next window, then write the turn.outcome.\n-- You may write any entity. Your own writes are not your trigger.";
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -59,6 +59,8 @@ pub struct Handler {
     call: Option<Call>,
     /// the rows of the feed the current call answers (the window)
     rows: Vec<J>,
+    /// the feed head the last Page reported (its `total`): the mind jumps its cursor here, so a gap it cannot see (machinery) is not re-read for ever
+    head: Option<i64>,
     /// when the next feed poll is due (the beat)
     next_poll: Instant,
     /// the cliff id counter (unique per turn, so the seat's runner makes one node per run)
@@ -67,7 +69,7 @@ pub struct Handler {
 
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
-        Handler { cfg, subscribed: false, cursor: 0, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0 }
+        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0 }
     }
 
     fn key(&self) -> Result<Option<String>, String> {
@@ -84,10 +86,11 @@ impl Handler {
         if !self.subscribed { for p in SUBS { peer.subscribe(Target::Prefix(p.into()), None)?; } self.subscribed = true; }
         // the seat's answer to our changes request: the feed rows become the window, and a call begins
         for e in &events {
-            if let Event::Op(Op::Page { qid, rows, .. }) = e {
+            if let Event::Op(Op::Page { qid, rows, total, .. }) = e {
                 if self.awaiting.as_deref() == Some(qid.as_str()) {
                     self.awaiting = None;
                     self.rows = rows.clone();
+                    if let Some(t) = total { self.head = Some(*t as i64); }
                     self.begin()?;
                 }
             }
@@ -117,7 +120,7 @@ impl Handler {
         Ok(())
     }
 
-    fn advance(&mut self) { self.cursor = head(&self.rows).unwrap_or(self.cursor); self.rows.clear(); }
+    fn advance(&mut self) { self.cursor = self.head.take().unwrap_or_else(|| head(&self.rows).unwrap_or(self.cursor)); self.rows.clear(); }
 
     fn drain(&mut self, peer: &mut Peer) -> Result<(), String> {
         loop {
