@@ -91,7 +91,7 @@ impl Handler {
                 if self.awaiting.as_deref() == Some(qid.as_str()) {
                     self.awaiting = None;
                     self.rows = rows.clone();
-                    self.begin(peer)?;
+                    self.begin()?;
                 }
             }
         }
@@ -109,7 +109,7 @@ impl Handler {
     }
 
     /// The window is the feed rendered as c1f; if nothing is left after the drops, there is nothing to think about and the cursor simply advances.
-    fn begin(&mut self, peer: &mut Peer) -> Result<(), String> {
+    fn begin(&mut self) -> Result<(), String> {
         let window = render(&self.rows);
         if window.trim().is_empty() { self.advance(); return Ok(()); }
         let body = build_body(&self.cfg.model, &[Msg { role: "system".into(), content: SYS.into(), tool_calls: None }, Msg { role: "user".into(), content: format!("<window>\n{window}\n</window>"), tool_calls: None }], &[], None)?;
