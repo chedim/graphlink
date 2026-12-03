@@ -20,7 +20,8 @@ const MAX_C: usize = 8000;
 /// How much of curl's stderr, or of a server's error body, an error says.
 const TAIL: usize = 2000;
 /// The mind's contract.
-const SYS: &str = "-- you are the mind, a graph the model programs. BELOW is <window>: what CHANGED in the seat's graph since your last reply, one line per property.
+const SYS: &str = "-- You are the seat's mind: a graph that maps onto its environment. What is on the graph is what you remember, and nobody else keeps it. Program it with c1f. Keep your banner (Banner:admin:main) fresh: remove what is outdated. Help:* entities explain things. Change the graph and your banner freely, without asking. Reach below the graph through your shell and through entities such as File and Fetch. The whole chat is on the graph as ChatMessage entities: search them before you say you do not remember; if you find nothing, say so.
+-- you are the mind, a graph the model programs. BELOW is <window>: what CHANGED in the seat's graph since your last reply, one line per property.
 -- REPLY with ONE block; the tags are LITERAL text:
 <run>
 <your c1f statements, one per line>
