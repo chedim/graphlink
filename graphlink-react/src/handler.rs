@@ -12,8 +12,6 @@ use std::time::{Duration, Instant};
 
 /// The prefixes of the seat's graph the mind watches (its SUBSCRIPTIONS, applied as a filter over the feed): a person's messages and the commands.
 const SUBS: [&str; 2] = ["membrane::Chat:main:message", "Command:"];
-/// The machinery rows dropped from the window: the seat's own churn, not the mind's input.
-const DROP: [&str; 9] = ["Cron:", "Pool:", "Fetch:", "Request:", "LlmCall:", "React:", "ReactMark:", "Embed:", "membrane::Embed:"];
 /// The beat: the loop polls the feed at least this often (the 0.1 Hz watcher, made per-mind).
 const BEAT: Duration = Duration::from_millis(1000);
 /// The window bounds (one call carries at most this many rows / characters; the overflow is told).
@@ -22,7 +20,16 @@ const MAX_C: usize = 8000;
 /// How much of curl's stderr, or of a server's error body, an error says.
 const TAIL: usize = 2000;
 /// The mind's contract.
-const SYS: &str = "-- you are the mind, a graph the model programs. BELOW is <window>: what CHANGED in the seat's graph since your last reply, one line per property.\n-- REPLY with ONE block; the tags are LITERAL text:\n<run>\n<your c1f statements, one per line>\n</run>\nA c1f program is one statement per line, no semicolons, no double-quoted strings; a dict key is a quoted text {'k': v}.\n-- An <answer> block (below the window) names the turn.outcome target of each person waiting: write THOSE EXACTLY (copy the words). If you need a command's output first, run it now; its output comes in your NEXT window and the <answer> line is still there -- answer then. Once you write a turn.outcome it is answered: do NOT answer it again.\n-- A person waiting in an <answer> line MUST be answered: never decline or ignore it. If the output you need is not shown yet, reply with a minimal <run> that changes nothing (one harmless write, e.g. ('Note:wait').t = clock) to move one window on -- the <answer> line comes back with the output, answer then.\n-- To do nothing (no person waiting, no action worth taking): reply with NO <run> block.\n-- To RUN A SHELL COMMAND (pwd, ls, git, ...): two lines in the <run> block (one id; the seat's driver runs it, its stdout comes to your NEXT window):\n   ('Command:m1').cmd = 'pwd'\n   ('Command:m1').run = {'id': 'r1'}\n   its stdout is Command:m1 .output next window. To answer a person with it: run now, read it next window, then write the turn.outcome.\n-- You may write any entity. Your own writes are not your trigger.";
+const SYS: &str = "-- you are the mind, a graph the model programs. BELOW is <window>: what CHANGED in the seat's graph since your last reply, one line per property.
+-- REPLY with ONE block; the tags are LITERAL text:
+<run>
+<your c1f statements, one per line>
+</run>
+A c1f program is one statement per line, no semicolons, no double-quoted strings; a dict key is a quoted text {'k': v}.
+-- A person speaks as a ChatMessage (sent_by = person). Answer one by writing membrane::Chat['<its eid with the leading membrane::Chat: removed>']:turn.outcome = {'text': '<your words>'} -- one line. Never decline a message.
+-- To do nothing: reply with NO <run> block.
+-- To RUN A SHELL COMMAND (pwd, ls, git, ...): ('Command:m1').cmd = 'pwd' then ('Command:m1').run = {'id': 'r1'}; its stdout is Command:m1 .output (a later window).
+-- You may write any entity. Your own writes are not your trigger.";
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -61,8 +68,6 @@ pub struct Handler {
     rows: Vec<J>,
     /// the feed head the last Page reported (its `total`): the mind jumps its cursor here, so a gap it cannot see (machinery) is not re-read for ever
     head: Option<i64>,
-    /// the cp of each person's message seen in the feed and not yet answered (the mind's own state: the message row is a delta and is not re-shown next window)
-    pending: Vec<String>,
     /// when the next feed poll is due (the beat)
     next_poll: Instant,
     /// the cliff id counter (unique per turn, so the seat's runner makes one node per run)
@@ -71,7 +76,7 @@ pub struct Handler {
 
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
-        Handler { cfg, subscribed: false, cursor: 0, head: None, pending: Vec::new(), qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0 }
+        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0 }
     }
 
     fn key(&self) -> Result<Option<String>, String> {
@@ -93,7 +98,7 @@ impl Handler {
                     self.awaiting = None;
                     self.rows = rows.clone();
                     if let Some(t) = total { self.head = Some(*t as i64); }
-                    for r in &self.rows { if let Some(rest) = r["eid"].as_str().and_then(|e| e.strip_prefix("membrane::Chat:")) { if rest.contains(":message:") && !rest.contains(":turn") { let cp = rest.to_string(); if !self.pending.contains(&cp) { self.pending.push(cp); } } } }
+
                     self.begin()?;
                 }
             }
@@ -116,8 +121,7 @@ impl Handler {
         let fresh = self.rows.iter().any(|r| !r["by"].as_str().unwrap_or("").starts_with("cliff"));
         let window = render(&self.rows);
         if window.trim().is_empty() || !fresh { self.advance(); return Ok(()); }
-        let ask = if self.pending.is_empty() { String::new() } else { format!("\n<answer>\n{}\n</answer>", self.pending.iter().map(|c| format!("membrane::Chat['{c}']:turn.outcome = {{'text': '<your answer>'}}")).collect::<Vec<_>>().join("\n")) };
-        let body = build_body(&self.cfg.model, &[Msg { role: "system".into(), content: SYS.into(), tool_calls: None }, Msg { role: "user".into(), content: format!("<window>\n{window}\n</window>{ask}"), tool_calls: None }], &[], None)?;
+        let body = build_body(&self.cfg.model, &[Msg { role: "system".into(), content: SYS.into(), tool_calls: None }, Msg { role: "user".into(), content: format!("<window>\n{window}\n</window>"), tool_calls: None }], &[], None)?;
         let key = self.key()?;
         let url = format!("{}/chat/completions", self.cfg.base_url.trim_end_matches('/'));
         let run = Run::spawn(&self.cfg.curl_bin, &url, key.as_deref(), &body.to_string())?;
@@ -161,7 +165,6 @@ impl Handler {
         if let Some(s) = c.status { if !(200..300).contains(&s) { eprintln!("graphlink-react: {}", self.mask(&http_error(s, &c.body))); } }
         let reply = c.stream.text.clone();
         if let Some(block) = extract_run(&reply) {
-            if block.contains("turn.outcome") { self.pending.clear(); }
             self.n += 1;
             let run = format!("{}{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0), self.n);
             peer.send(vec![Op::Wr {
@@ -189,12 +192,9 @@ impl Handler {
     }
 }
 
-/// The feed rows rendered as c1f: one line per property, the machinery dropped, the NEWEST `MAX_N` kept, the whole capped at `MAX_C`.
+/// The feed rows rendered as c1f: one line per property, the NEWEST `MAX_N` kept, the whole capped at `MAX_C`. (No filter: the seat already sends only what the mind SUBSCRIBED to.)
 fn render(rows: &[J]) -> String {
-    let kept: Vec<String> = rows.iter().filter(|r| {
-        let eid = r["eid"].as_str().unwrap_or("");
-        !eid.is_empty() && SUBS.iter().any(|p| eid.starts_with(p)) && !DROP.iter().any(|p| eid.starts_with(p))
-    }).map(|r| format!("-- {}.{} = {}", r["eid"].as_str().unwrap_or(""), r["prop"].as_str().unwrap_or(""), clip(&r["new"].to_string(), 200))).collect();
+    let kept: Vec<String> = rows.iter().map(|r| format!("-- {}.{} = {}", r["eid"].as_str().unwrap_or(""), r["prop"].as_str().unwrap_or(""), clip(&r["new"].to_string(), 200))).collect();
     let shown = &kept[kept.len().saturating_sub(MAX_N)..];
     let mut out = shown.join("\n");
     if kept.len() > shown.len() { out = format!("{out}\n-- and {} earlier rows, not shown", kept.len() - shown.len()); }
@@ -204,16 +204,14 @@ fn render(rows: &[J]) -> String {
 /// The highest seq in the feed (the next cursor); `None` when there are no rows.
 fn head(rows: &[J]) -> Option<i64> { rows.iter().filter_map(|r| r["seq"].as_i64()).max() }
 
-/// The program in a reply: the `<run>` block when it is tagged, else the whole reply when it looks like a c1f write (the model wrote the program bare). `None` when there is nothing to run (an empty reply, or prose: the mind chose to do nothing).
+/// The `<run>` block of a reply, trimmed; `None` when there is none (an empty reply: the mind chose to do nothing).
 fn extract_run(reply: &str) -> Option<String> {
     let r = reply.trim();
-    if let Some(open) = r.find("<run>") {
-        let rest = &r[open + "<run>".len()..];
-        if let Some(close) = rest.find("</run>") { let b = rest[..close].trim(); if !b.is_empty() { return Some(b.to_string()); } }
-    }
-    let low = r.to_lowercase();
-    if r.contains(" = ") && !low.starts_with("no ") && !low.starts_with("i ") && !low.starts_with("the ") && !low.starts_with("nothing") { return Some(r.to_string()); }
-    None
+    let open = r.find("<run>")? + "<run>".len();
+    let rest = &r[open..];
+    let close = rest.find("</run>")?;
+    let block = rest[..close].trim();
+    if block.is_empty() { None } else { Some(block.to_string()) }
 }
 
 /// The first `n` bytes of `s`, on a character boundary.
