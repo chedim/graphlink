@@ -123,6 +123,12 @@ impl Peer {
         self.ctl.send(&frame).map_err(|e| format!("the control rings: {e:?}"))
     }
 
+    /// Sends ops to the seat: the mind asks for the AUTHORED feed with `Op::Changes` and applies its block through the peer clifflet runner with `Op::Wr`.
+    pub fn send(&mut self, ops: Vec<Op>) -> Result<(), String> {
+        let frame = self.link.send(ops)?;
+        self.ctl.send(&frame).map_err(|e| format!("the control rings: {e:?}"))
+    }
+
     /// The latest value of a cell the seat published, or `None` when it is not there (or is gone or refused).
     pub fn read(&self, eid: &str, prop: &str) -> Result<Option<J>, String> {
         Ok(self.seat.get(&cell_key(eid, prop), self.spins, self.depth)?.filter(|c| c.state == CellState::Live).map(|c| c.value))
