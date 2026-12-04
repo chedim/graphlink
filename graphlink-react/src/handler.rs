@@ -12,8 +12,14 @@ use graphlink_core::link::Event;
 use serde_json::{json, Value as J};
 use std::time::{Duration, Instant};
 
-/// The prefix of the seat's graph the mind watches besides its own clifflets (its SUBSCRIPTIONS, applied as a filter over the feed): the chat's messages.
-const SUBS: [&str; 1] = ["membrane::Chat:main:message"];
+/// What the mind watches (see `subscriptions`): the chat's messages, besides its own clifflets.
+const CHAT: &str = "membrane::Chat:main:message";
+/// The subscriptions of the mind, each a prefix and the props it names (the seat publishes ONLY those as cells, and the feed shows only those): the chat's messages by the three props the
+/// window needs (a message is never retired, so every cell of it keeps its slot for ever), and its own clifflets by the two cells it reads (they are retired once answered).
+pub fn subscriptions(ns: &str) -> Vec<(String, Option<Vec<String>>)> {
+    let names = |v: &[&str]| Some(v.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+    vec![(CHAT.to_string(), names(&["text", "sent_by", "delivered"])), (format!("membrane::Cliff:{ns}:"), names(&["result", "error"]))]
+}
 /// The beat: the loop polls the feed at least this often (the 0.1 Hz watcher, made per-mind).
 const BEAT: Duration = Duration::from_millis(1000);
 /// The window bounds (one call carries at most this many rows / characters; the overflow is told).
@@ -106,8 +112,7 @@ impl Handler {
         let seen = peer.before();
         if !peer.is_open() { return Ok(events); }
         if !self.subscribed {
-            for p in SUBS { peer.subscribe(Target::Prefix(p.into()), None)?; }
-            peer.subscribe(Target::Prefix(format!("membrane::Cliff:{}:", self.cfg.ns)), None)?;   // our clifflets' answers are cells we read
+            for (p, props) in subscriptions(&self.cfg.ns) { peer.subscribe(Target::Prefix(p), props)?; }
             self.subscribed = true;
         }
         // the shell: start the next command, or see whether the clifflet that is out has answered
