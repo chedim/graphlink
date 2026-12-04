@@ -17,3 +17,7 @@ let mut b = Shm::attach("/gl-demo-ctl").unwrap();
 ```
 
 The layout is described in [docs/shared-memory.md](https://github.com/chedim/graphlink/blob/main/docs/shared-memory.md). MIT licensed.
+
+## `v2::Side`: a peer's side of protocol v2
+
+`graphlink_shm::v2` is the one copy of what a peer does on a v2 link (`docs/events-v2.md`): `Side::publish`/`retire` (the peer's entities, coalesced by the owner half of `graphlink-core`), `on_op` (the seat's `sub`/`unsub`/`resync` and its `val`s and `chunk`s), `read`/`scan` (the replica), `drive` (the frames the dirty set makes while the ring's queue is under the bound, an ack-only frame when frames were taken, the stall rule on a clock the caller gives). `V2Params::parse` reads the four command line options all or none. Tests: `tests/v2_side.rs`.

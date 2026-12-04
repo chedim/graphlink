@@ -82,7 +82,7 @@ fn two_lines_in_a_row_leave_the_seat_holding_the_seconds_answer_consistent_with_
 
 #[cfg(target_os = "macos")]
 #[test]
-fn the_hosts_mapped_entities_reach_the_seat_as_events_and_only_what_changed_is_sent_again() {
+fn the_hosts_mapped_entities_reach_the_seat_as_events() {
     let mut seat = Seat::start("c");
     let mut b = seat.bridge(graphlink_os::os::sources(64));
     turns(&mut seat, &mut b, |s| s.link.is_open());
