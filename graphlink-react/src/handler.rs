@@ -106,12 +106,14 @@ pub struct Handler {
     name: String,
     /// the note the mind left for itself (`Banner:admin:main.words`), shown at the top of every message; `None` when it left none.
     banner: Option<String>,
+    /// when a waiting message with no fresh change may retry the model
+    next_retry: Instant,
 }
 
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
         let sh = Sh::new(&cfg.os_ns, &cfg.ns);
-        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None }
+        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now() }
     }
 
     fn key(&self) -> Result<Option<String>, String> {
@@ -131,6 +133,7 @@ impl Handler {
         }
         self.name = read_name(peer);
         self.banner = read_banner(peer);
+        self.owed = owed_from(&peer.scan(CHAT).unwrap_or_default());
         // the shell: start the next command, or see whether the clifflet that is out has answered
         if self.sh.busy() {
             let ops = self.sh.step(&|e, p| peer.read(e, p).ok().flatten());
@@ -168,9 +171,12 @@ impl Handler {
 
     /// The window is the feed rendered as c1f. A call is made only when the window holds a FRESH change -- one that is not the mind's own write (the cliff runner's `by`): the mind's own writes (the block it just ran, the outcome it wrote) are SHOWN but never make it call itself.
     fn begin(&mut self) -> Result<(), String> {
-        track(&mut self.owed, &self.rows);
         let shown = self.sh.has_answers();
-        if !fresh(&self.rows) && !shown { self.advance(); return Ok(()); }
+        let fresh_now = fresh(&self.rows);
+        if !fresh_now && !shown && self.owed.is_empty() { self.advance(); return Ok(()); }
+        if !fresh_now && !shown && Instant::now() < self.next_retry { self.advance(); return Ok(()); }   // a waiting message with no change: retry on the next beat, but not hammer the model
+        if !fresh_now && !shown { self.next_retry = Instant::now() + Duration::from_secs(10); }
+        else { self.next_retry = Instant::now(); }
         let window = window(&self.rows, if shown { self.sh.take_window() } else { None }.as_deref(), &self.owed);
         if window.trim().is_empty() { self.advance(); return Ok(()); }
         let body = build_body(&self.cfg.model, &[Msg { role: "system".into(), content: system_prompt(&self.name), tool_calls: None }, Msg { role: "user".into(), content: user_message(self.banner.as_deref(), &window), tool_calls: None }], &[], None)?;
@@ -257,6 +263,24 @@ fn read_name(peer: &Peer) -> String {
     DEFAULT_NAME.to_string()
 }
 
+/// The person's messages still waiting for an answer, read from the mind's REPLICA of the chat (the current state, not the change feed): `queued` true and not `delivered`. The feed is bounded (the
+/// newest rows) and only carries changes, so a message posted before the mind started would never show there; the replica holds it from the connect resync. `scan` is `(eid, prop, value)` triples.
+pub fn owed_from(scan: &[(String, String, J)]) -> Vec<(String, String)> {
+    let mut msgs: std::collections::BTreeMap<String, (bool, bool, String)> = std::collections::BTreeMap::new();
+    for (eid, prop, val) in scan {
+        let Some(id) = eid.strip_prefix("membrane::Chat:main:message:") else { continue };
+        if id.is_empty() || id.contains(':') { continue; }
+        let e = msgs.entry(eid.clone()).or_default();
+        match prop.as_str() {
+            "queued" => e.0 = *val == J::Bool(true),
+            "delivered" => e.1 = *val == J::Bool(true),
+            "text" => e.2 = val.as_str().unwrap_or("").to_string(),
+            _ => {}
+        }
+    }
+    msgs.into_iter().filter(|(_, (q, d, _))| *q && !*d).map(|(eid, (_, _, t))| (eid, t)).collect()
+}
+
 /// The note the mind left for itself: `Banner:admin:main.words` (a stored prop, so a peer can read it), `None` when it left none.
 fn read_banner(peer: &Peer) -> Option<String> {
     let v = peer.read(BANNER_ID, "words").ok().flatten()?;
@@ -281,20 +305,6 @@ pub fn system_prompt(name: &str) -> String {
 pub fn fresh(rows: &[J]) -> bool { rows.iter().any(|r| !is_clifflet(r) && !r["by"].as_str().unwrap_or("").starts_with("cliff")) }
 
 fn is_clifflet(r: &J) -> bool { r["eid"].as_str().unwrap_or("").starts_with("membrane::Cliff:") }
-
-/// The person's messages that are owed an answer, kept across windows: a message the feed shows as posted (`queued`) is owed until the feed shows it `delivered`. (A reply, or a message's `:body`, is not a message of a person.)
-pub fn track(owed: &mut Vec<(String, String)>, rows: &[J]) {
-    let is_message = |e: &str| e.strip_prefix("membrane::Chat:main:message:").map(|id| !id.is_empty() && !id.contains(':')).unwrap_or(false);
-    for r in rows {
-        let (e, p) = (r["eid"].as_str().unwrap_or(""), r["prop"].as_str().unwrap_or(""));
-        if !is_message(e) { continue; }
-        match p {
-            "queued" if r["new"] == J::Bool(true) => { if !owed.iter().any(|(o, _)| o == e) { let text = rows.iter().find(|x| x["eid"] == r["eid"] && x["prop"] == "text").and_then(|x| x["new"].as_str()).unwrap_or("").to_string(); owed.push((e.to_string(), text)); } }
-            "delivered" if r["new"] == J::Bool(true) => owed.retain(|(o, _)| o != e),
-            _ => {}
-        }
-    }
-}
 
 /// The window: the shell's answers (kept whole), then the feed rows rendered as c1f, one line per property, the NEWEST `MAX_N` kept, the rows capped so the whole is at most `MAX_C`. (No filter but the
 /// clifflets: the seat already sends only what the mind SUBSCRIBED to.)
