@@ -33,6 +33,16 @@ fn the_contract_tells_the_model_how_to_run_a_command_and_to_wait_for_its_answer(
 }
 
 #[test]
+fn the_contract_says_you_are_the_graph_and_to_keep_continuity() {
+    // the doctrine from docs/doctrine-barest.md, which the in-seat turn engine sent and the reactor's shortened prompt dropped
+    assert!(SYS.contains("You are the dynamic graph that maps onto its environment"), "the 'you are the graph' statement: {SYS}");
+    assert!(SYS.contains("requests come and go, the graph stays"), "the graph outlasts the requests");
+    assert!(SYS.contains("maintain continuity"), "the banner is for continuity");
+    assert!(SYS.contains("Process what changes on the graph and react to it"), "it reacts to the graph's changes");
+    assert!(SYS.contains("every message continues the conversation on the graph"), "the chat is the conversation on the graph");
+}
+
+#[test]
 fn a_message_nobody_has_answered_stays_in_every_window_until_it_is_marked_delivered() {
     // the cause of the seat that asked for `uname -a`, got the output in the NEXT window, and never answered: that window held the output and nothing of the question (no eid to answer, no id to
     // make the reply's from), so the model wrote notes into the graph and the person waited for ever
