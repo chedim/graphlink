@@ -27,6 +27,7 @@ fn a_frame_with_every_op_survives_encode_then_decode() {
         Op::Query { qid: "q2".into(), by: QueryBy::Class("Lamp".into()), after: None, limit: None },
         Op::Page { qid: "q1".into(), rows: vec![json!({"id": "kitchen::Lamp:bed"})], next: Some("kitchen::Lamp:bed".into()), total: Some(3) },
         Op::Page { qid: "q2".into(), rows: vec![], next: None, total: None },
+        Op::Changes { qid: "c1".into(), since: 42.0 },
         Op::Resync { have: BTreeMap::from([("kitchen::Lamp:desk".to_string(), 12.0)]) },
         Op::Pause { have: BTreeMap::new() },
     ] };
@@ -112,6 +113,12 @@ fn the_query_pause_and_resync_ops_have_the_wire_shape_of_the_spec() {
         {"op": "resync", "have": {"e": 2.0}},
         {"op": "pause", "have": {}},
     ]));
+}
+
+#[test]
+fn the_changes_op_has_the_wire_shape_of_the_spec() {
+    let f = Frame { v: 1, n: 1, ack: 0, ops: vec![Op::Changes { qid: "c".into(), since: 42.0 }] };
+    assert_eq!(f.encode()["ops"], json!([{"op": "changes", "qid": "c", "since": 42.0}]));
 }
 
 #[test]
