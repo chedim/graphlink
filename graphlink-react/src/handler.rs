@@ -117,14 +117,16 @@ pub struct Handler {
     /// the time (epoch seconds) of the person's last message, and the idle schedule that hangs off it (the mind's own replies and nudges never move it).
     last_activity: f64,
     nudge_level: usize,
-    /// true once the person has spoken while the mind ran: only then may it nudge, so a start on an already-quiet chat does not fire.
+    /// the epoch second the mind started: a message older than it came with the replica (not the person talking now), so it must not arm or trigger the heartbeat.
+    started_at: f64,
+    /// true once a message newer than `started_at` has arrived: only then may the mind beat.
     seen_live: bool,
 }
 
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
         let sh = Sh::new(&cfg.os_ns, &cfg.ns);
-        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), last_activity: 0.0, nudge_level: 0, seen_live: false }
+        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false }
     }
 
     fn key(&self) -> Result<Option<String>, String> {
@@ -182,10 +184,10 @@ impl Handler {
         Ok(events)
     }
 
-    /// The idle nudge (#1143): after the chat goes quiet, the mind posts how long it has been -- at 1 minute, then 5, then every 15 (5 + 15k). "Quiet" is the time since the PERSON's last message
-    /// (the mind's own replies and nudges do not reset it, so it cannot loop); a start on an already-quiet chat does not nudge (`seen_live`).
+    /// The idle heartbeat (#1143): after the chat goes quiet, the mind writes how long it has been to `Vm:<ns>.lastchat` -- at 1 minute, then 5, then every 15 (5 + 15k). "Quiet" is the time since the
+    /// PERSON's last message; the mind's own replies never reset it (so it cannot loop), and a message that was already there when the mind started does not arm it (`started_at`).
     fn nudge(&mut self, peer: &mut Peer, scan: &[(String, String, J)]) -> Result<(), String> {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+        let now = now_epoch();
         let mut msgs: std::collections::BTreeMap<String, (f64, Option<String>)> = std::collections::BTreeMap::new();
         for (eid, prop, val) in scan {
             if eid.contains("nudge") { continue; }
@@ -197,13 +199,12 @@ impl Handler {
             }
         }
         let reference = msgs.values().filter(|(_, by)| by.is_none()).map(|(at, _)| *at).fold(0.0f64, f64::max);   // the person's last message
-        if reference <= 0.0 { return Ok(()); }
-        if self.last_activity == 0.0 { self.last_activity = reference; return Ok(()); }   // startup: take the baseline, do not nudge
-        if reference > self.last_activity { self.last_activity = reference; self.nudge_level = 0; self.seen_live = true; return Ok(()); }   // the person spoke: reset
-        if !self.seen_live { return Ok(()); }   // started on a quiet chat: never nudge until the person has spoken
+        if reference <= self.started_at { self.last_activity = reference; self.nudge_level = 0; return Ok(()); }   // a message from before the mind ran (or the replica filling in): baseline, never beat
+        if reference > self.last_activity { self.last_activity = reference; self.nudge_level = 0; self.seen_live = true; return Ok(()); }   // the person spoke while the mind ran: reset
+        if !self.seen_live { return Ok(()); }
         let idle_min = (now - reference) / 60.0;
         if idle_min >= nudge_threshold(self.nudge_level) {
-            while idle_min >= nudge_threshold(self.nudge_level) { self.nudge_level += 1; }   // skip every threshold already crossed: nudge once, then resume the schedule
+            while idle_min >= nudge_threshold(self.nudge_level) { self.nudge_level += 1; }   // skip every threshold already crossed: beat once, then resume the schedule
             self.post_nudge(peer, now, idle_min.floor() as i64)?;
         }
         Ok(())
@@ -349,6 +350,9 @@ pub fn system_prompt(name: &str) -> String {
     if name == DEFAULT_NAME { s.push_str("\n-- Bob is only the default name: work with the person to choose yours, and save it in one <run> block with: ('Setting:chat.name').set = '<the name>'"); }
     s
 }
+
+/// The host clock in epoch seconds (the seat's `at` and the mind's clock agree: both epoch), the reference for the idle heartbeat.
+fn now_epoch() -> f64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0) }
 
 /// The idle minutes at which the nth nudge fires: 1, then 5, then every 15 (20, 35, 50, ...).
 pub fn nudge_threshold(level: usize) -> f64 {
