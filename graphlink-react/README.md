@@ -27,6 +27,10 @@ The contract opens with the mind's **name**, read from the world each turn (so a
 
 Every call is **doctrine, then banner, then changes**: the system message is the doctrine (the name + `SYS`), and the user message is the mind's **banner** (`Banner:admin:main.words`, what it left for itself, in `<banner>` tags) followed by `<window>`, the changes since the last reply. The banner is a stored prop, so the mind reads it back each turn and can rewrite it (`('Banner:admin:main').words = '<...>'`) — that is its continuity.
 
+What wakes the mind: a person's message (or a message it has not marked `delivered`), a `<sh>` shell answer, **its own `<run>` block's answer**, and a **receipt** a `File`, `Fetch`, `Command`, `Channel`, `SqlSource`/`SqlQuery` or `Cron` write leaves (`<verb>_result`) — those entities are subscribed with all props. The mind's own writes (a `link:<ns>` writer) do not wake it.
+
+While the chat is idle the mind posts a nudge — how many minutes since the last message — at **1 minute, then 5, then every 15** (5 + 15k). A new message resets the schedule.
+
 `--os-ns <namespace>` names the OS peer (no default).
 
 ## What is built here

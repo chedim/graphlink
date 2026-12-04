@@ -1,6 +1,6 @@
 //! The mind's name (#1143): the prompt carries it, and while it is the default the mind is told to ask the person for a real one. The name is read from the graph (the `Setting:chat.name` a person
 //! writes, else the seat's `seat_name` fact), so it follows a rename with no restart; `system_prompt` renders it.
-use graphlink_react::handler::{owed_from, subscriptions, system_prompt, user_message};
+use graphlink_react::handler::{nudge_threshold, owed_from, subscriptions, system_prompt, user_message};
 
 #[test]
 fn the_prompt_names_the_mind() {
@@ -21,6 +21,19 @@ fn the_default_name_asks_for_a_rename() {
 fn the_name_sources_are_subscribed() {
     let subs = subscriptions("react");
     for eid in ["Setting:chat.name", "Boot:seat", "Banner:admin:main"] { assert!(subs.iter().any(|(p, _)| p == eid), "the mind reads its state from {eid}"); }
+}
+
+#[test]
+fn the_ports_are_subscribed_for_their_receipts() {
+    let subs = subscriptions("react");
+    for p in ["Command:", "File:", "Dir:", "Fetch:", "SqlSource:", "SqlQuery:", "Channel:", "Cron:"] {
+        assert!(subs.iter().any(|(x, props)| x == p && props.is_none()), "{p} is subscribed with all props, so a driver's receipt wakes the mind");
+    }
+}
+
+#[test]
+fn the_idle_nudge_schedule_is_one_then_five_then_every_fifteen() {
+    assert_eq!([nudge_threshold(0), nudge_threshold(1), nudge_threshold(2), nudge_threshold(3), nudge_threshold(4)], [1.0, 5.0, 20.0, 35.0, 50.0]);
 }
 
 #[test]
