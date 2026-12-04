@@ -1,5 +1,7 @@
 //! The real sources on the host this test runs on (macOS): the host, CPU, memory, at least one mount, at least one network interface and the process summary
 //! appear as entities under the namespace, each with `observed_at` and `source`. Nothing here starts a process; it drives the sources through the peer's cells.
+// The host mapping (CPU, memory, mounts, processes, About) has sources on macOS only (`src/os/macos.rs`; `src/os/other.rs` has none): these tests run there.
+#![cfg(target_os = "macos")]
 mod common;
 use common::*;
 use graphlink_os::bridge::Bridge;
