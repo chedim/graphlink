@@ -36,6 +36,9 @@ impl Replica {
     /// Bytes of values received in pieces and not yet whole.
     pub fn partial_bytes(&self) -> usize { self.partial_bytes }
 
+    /// The ids of the replicated entities that start with `prefix`, in order.
+    pub fn ids_under(&self, prefix: &str) -> Vec<&str> { self.ents.range(prefix.to_string()..).take_while(|(k, _)| k.starts_with(prefix)).map(|(k, _)| k.as_str()).collect() }
+
     pub fn len(&self) -> usize { self.ents.len() }
     pub fn is_empty(&self) -> bool { self.ents.is_empty() }
 
