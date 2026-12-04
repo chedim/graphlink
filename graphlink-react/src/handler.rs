@@ -22,12 +22,12 @@ const SEAT_ID: &str = "Boot:seat";
 const BANNER_ID: &str = "Banner:admin:main";
 /// The name a new seat starts with; while it is this, the mind asks the person to choose a real one.
 const DEFAULT_NAME: &str = "Bob";
-/// The subscriptions of the mind, each a prefix and the props it names (the seat publishes ONLY those as cells, and the feed shows only those): the chat's messages by the three props the
-/// window needs (a message is never retired, so every cell of it keeps its slot for ever), its own clifflets by the two cells it reads (they are retired once answered), the two the mind's
+/// The subscriptions of the mind, each a prefix and the props it names (the seat publishes ONLY those as cells, and the feed shows only those): the chat's messages by the props the window needs
+/// and the owed check (a message is never retired, so every cell of it keeps its slot for ever), its own clifflets by the two cells it reads (they are retired once answered), the two the mind's
 /// name comes from (the setting a person writes and the seat's `seat_name` fact), and its banner's `words` (the note it left for itself).
 pub fn subscriptions(ns: &str) -> Vec<(String, Option<Vec<String>>)> {
     let names = |v: &[&str]| Some(v.iter().map(|x| x.to_string()).collect::<Vec<_>>());
-    vec![(CHAT.to_string(), names(&["text", "sent_by", "delivered"])), (format!("membrane::Cliff:{ns}:"), names(&["result", "error"])),
+    vec![(CHAT.to_string(), names(&["text", "sent_by", "delivered", "queued"])), (format!("membrane::Cliff:{ns}:"), names(&["result", "error"])),
          (NAME_ID.to_string(), names(&["value"])), (SEAT_ID.to_string(), names(&["seat_name"])), (BANNER_ID.to_string(), names(&["words"]))]
 }
 /// The beat: the loop polls the feed at least this often (the 0.1 Hz watcher, made per-mind).
