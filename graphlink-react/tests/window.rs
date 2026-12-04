@@ -1,6 +1,6 @@
 //! What the mind shows the model (#1143): the seat's changes as c1f comments, with the shell's answers on top. The mind's own clifflets (the shell's writes and reads, the model's runs) are not
 //! changes the model made or needs to see, and never wake the mind.
-use graphlink_react::handler::{fresh, track, window, SYS};
+use graphlink_react::handler::{fresh, window, SYS};
 use serde_json::json;
 
 fn row(eid: &str, prop: &str, new: serde_json::Value, by: &str) -> serde_json::Value { json!({"eid": eid, "prop": prop, "new": new, "by": by, "seq": 1}) }
@@ -46,13 +46,14 @@ fn the_contract_says_you_are_the_graph_and_to_keep_continuity() {
 fn a_message_nobody_has_answered_stays_in_every_window_until_it_is_marked_delivered() {
     // the cause of the seat that asked for `uname -a`, got the output in the NEXT window, and never answered: that window held the output and nothing of the question (no eid to answer, no id to
     // make the reply's from), so the model wrote notes into the graph and the person waited for ever
-    let mut owed: Vec<(String, String)> = Vec::new();
+    use graphlink_react::handler::owed_from;
     let m = "membrane::Chat:main:message:m1";
-    track(&mut owed, &[row(m, "text", json!("run uname"), "chat-message"), row(m, "queued", json!(true), "chat-message"), row("membrane::Chat:main:message:m1:body", "text", json!("run uname"), "chat-message")]);
+    let tri = |e: &str, p: &str, v: serde_json::Value| (e.to_string(), p.to_string(), v);
+    let owed = owed_from(&[tri(m, "queued", json!(true)), tri(m, "text", json!("run uname")), tri("membrane::Chat:main:message:m1:body", "text", json!("run uname"))]);
     assert_eq!(owed, vec![(m.to_string(), "run uname".to_string())], "the person's message is owed an answer (its body is not a message)");
     let w = window(&[], Some("-- shell: $ uname\n"), &owed);
-    assert!(w.contains(m) && w.contains("run uname") && w.contains("delivered"), "the next window says what is still unanswered: {w}");
-    track(&mut owed, &[row("membrane::Chat:main:message:m1-r1", "text", json!("Darwin"), "link:mind"), row(m, "delivered", json!(true), "cliff")]);
-    assert!(owed.is_empty(), "marked delivered: no longer owed (and a reply is not owed an answer)");
-    assert!(!window(&[], None, &owed).contains("waiting"), "nothing owed, nothing said");
+    assert!(w.contains(m) && w.contains("run uname") && w.contains("WAITING"), "the next window says what is still unanswered: {w}");
+    let done = owed_from(&[tri(m, "queued", json!(true)), tri(m, "delivered", json!(true)), tri(m, "text", json!("run uname"))]);
+    assert!(done.is_empty(), "marked delivered: no longer owed (and a reply is not owed an answer)");
+    assert!(!window(&[], None, &done).contains("WAITING"), "nothing owed, nothing said");
 }

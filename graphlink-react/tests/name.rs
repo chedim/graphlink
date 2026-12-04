@@ -1,6 +1,6 @@
 //! The mind's name (#1143): the prompt carries it, and while it is the default the mind is told to ask the person for a real one. The name is read from the graph (the `Setting:chat.name` a person
 //! writes, else the seat's `seat_name` fact), so it follows a rename with no restart; `system_prompt` renders it.
-use graphlink_react::handler::{subscriptions, system_prompt, user_message};
+use graphlink_react::handler::{owed_from, subscriptions, system_prompt, user_message};
 
 #[test]
 fn the_prompt_names_the_mind() {
@@ -30,4 +30,17 @@ fn a_message_is_doctrine_then_banner_then_changes() {
     let without = user_message(None, "-- rows");
     assert!(!without.contains("<banner>"), "no banner written: no banner block: {without}");
     assert_eq!(without, "<window>\n-- rows\n</window>");
+}
+
+#[test]
+fn a_waiting_message_is_found_in_the_replica_not_the_feed() {
+    use serde_json::json;
+    let m = |id: &str, prop: &str, v: serde_json::Value| (format!("membrane::Chat:main:message:{id}"), prop.to_string(), v);
+    let scan = vec![
+        m("p1", "queued", json!(true)), m("p1", "text", json!("are you there?")),
+        m("p2", "queued", json!(true)), m("p2", "delivered", json!(true)), m("p2", "text", json!("answered")),
+        m("c1-r1", "text", json!("a reply, never queued")),
+    ];
+    let owed = owed_from(&scan);
+    assert_eq!(owed, vec![("membrane::Chat:main:message:p1".to_string(), "are you there?".to_string())], "p1 waits; p2 is delivered; the reply is not queued");
 }
