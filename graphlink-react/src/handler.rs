@@ -1,0 +1,300 @@
+//! The mind's loop (README): a GraphLink peer of the seat that OWNS the React loop -- read the world's AUTHORED changes since the cursor over the link (`Op::Changes` / the seat's
+//! `Op::Page` answer), render them as c1f, make ONE bounded model call, write the model's single `<run>` block back through the seat's peer clifflet runner (`membrane::Cliff:<ns>:<id>.code`),
+//! advance the cursor. Its state (the cursor, the in-flight call, retries) lives HERE, never in the world's graph -- the "no leak" the c1f pack cannot give.
+//! The model's SHELL is the OS peer's one open `bash` (`sh.rs`): the model asks with `<sh>..</sh>`, the answer comes in the next window once. Sans-I/O like the peer: `tick` is called by whoever owns the thread and never blocks.
+use crate::http::{Ev, Run, STATUS_MARK};
+use crate::peer::Peer;
+use crate::runs::Runs;
+use crate::sh::{extract_sh, Sh};
+use crate::wire::{build_body, Msg, Stream};
+use graphlink_core::frame::{Op, Target};
+use graphlink_core::link::Event;
+use serde_json::{json, Value as J};
+use std::time::{Duration, Instant};
+
+/// What the mind watches (see `subscriptions`): the chat's messages, besides its own clifflets.
+const CHAT: &str = "membrane::Chat:main:message";
+/// The subscriptions of the mind, each a prefix and the props it names (the seat publishes ONLY those as cells, and the feed shows only those): the chat's messages by the three props the
+/// window needs (a message is never retired, so every cell of it keeps its slot for ever), and its own clifflets by the two cells it reads (they are retired once answered).
+pub fn subscriptions(ns: &str) -> Vec<(String, Option<Vec<String>>)> {
+    let names = |v: &[&str]| Some(v.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+    vec![(CHAT.to_string(), names(&["text", "sent_by", "delivered"])), (format!("membrane::Cliff:{ns}:"), names(&["result", "error"]))]
+}
+/// The beat: the loop polls the feed at least this often (the 0.1 Hz watcher, made per-mind).
+const BEAT: Duration = Duration::from_millis(1000);
+/// The window bounds (one call carries at most this many rows / characters; the overflow is told).
+const MAX_N: usize = 40;
+const MAX_C: usize = 8000;
+/// How much of curl's stderr, or of a server's error body, an error says.
+const TAIL: usize = 2000;
+/// The mind's contract.
+pub const SYS: &str = "-- You are the seat's mind: a graph that maps onto its environment. What is on the graph is what you remember, and nobody else keeps it. Program it with c1f. Keep your banner (Banner:admin:main) fresh: remove what is outdated. Help:* entities explain things. Change the graph and your banner freely, without asking. Reach below the graph through your shell and through entities such as File and Fetch. The whole chat is on the graph as ChatMessage entities: search them before you say you do not remember; if you find nothing, say so.
+-- you are the mind, a graph the model programs. BELOW is <window>: what CHANGED in the seat's graph since your last reply, one line per property.
+-- REPLY with ONE block; the tags are LITERAL text:
+<run>
+<your c1f statements, one per line>
+</run>
+A c1f program is one statement per line, no semicolons, no double-quoted strings; a dict key is a quoted text {'k': v}.
+-- The chat is a flat list of messages. A person speaks as a ChatMessage (sent_by = person). Answer with a NEW message and mark theirs delivered, three lines (E is the person's eid, <id> is its id after ':message:' plus '-r' and a number, fresh each time: -r1, -r2):
+     ('membrane::Chat:main:message:<id>').text = '<your words>'
+     ('membrane::Chat:main:message:<id>').sent_by = 'reactor'
+     (E).delivered = True
+   A message nobody has marked delivered is waiting for you. Never decline a message.
+-- YOUR SHELL is one open `bash` on the host; it keeps its directory and variables between commands. To run a command put it in a <sh> block of your reply: <sh>pwd && ls</sh> (several blocks run one after the other). Its exit code, stdout and stderr come in the next window, once, and are not kept on the graph. Do not answer the person before you have the output: when you ask for a command, reply with the <sh> block only, and answer when the window shows what it said.
+-- To do nothing: reply with NO <run> block.
+-- You may write any entity. Your own writes are not your trigger.";
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    /// The namespace this peer owns (the cliff nodes are `membrane::Cliff:<ns>:<id>`); the seat's `peers` fact names it.
+    pub ns: String,
+    /// The namespace of the OS peer whose `Shell:main` is the model's shell (`<os_ns>::Shell:main`).
+    pub os_ns: String,
+    pub curl_bin: String,
+    /// The server's base: the call goes to `<base_url>/chat/completions`.
+    pub base_url: String,
+    pub model: String,
+    /// The NAME of the environment variable that holds the API key; `None` is a server that wants none.
+    pub key_env: Option<String>,
+    /// How long to wait for a curl to be gone after a SIGTERM.
+    pub term_wait: Duration,
+}
+
+/// The in-flight model call (one at a time).
+struct Call {
+    run: Run,
+    stream: Stream,
+    status: Option<u16>,
+    body: String,
+    tail: String,
+    closed: u8,
+}
+
+pub struct Handler {
+    cfg: Config,
+    subscribed: bool,
+    /// the seq the next window starts after (the mind's own cursor -- its bookkeeping, never the world's)
+    cursor: i64,
+    qid: u64,
+    /// the qid of the changes request in flight (`None`: none)
+    awaiting: Option<String>,
+    call: Option<Call>,
+    /// the rows of the feed the current call answers (the window)
+    rows: Vec<J>,
+    /// the feed head the last Page reported (its `total`): the mind jumps its cursor here, so a gap it cannot see (machinery) is not re-read for ever
+    head: Option<i64>,
+    /// when the next feed poll is due (the beat)
+    next_poll: Instant,
+    /// the cliff id counter (unique per turn, so the seat's runner makes one node per run)
+    n: u64,
+    /// the model's shell: commands asked for, the one in flight, answers not yet shown
+    sh: Sh,
+    runs: Runs,
+    /// the person's messages not yet answered (eid, text): said again in every window until the feed shows them delivered
+    owed: Vec<(String, String)>,
+}
+
+impl Handler {
+    pub fn new(cfg: Config) -> Handler {
+        let sh = Sh::new(&cfg.os_ns, &cfg.ns);
+        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new() }
+    }
+
+    fn key(&self) -> Result<Option<String>, String> {
+        let Some(name) = &self.cfg.key_env else { return Ok(None) };
+        match std::env::var(name) { Ok(k) if !k.is_empty() => Ok(Some(k)), _ => Err(format!("the environment variable {name}, which holds the API key, is not set in the environment of this peer")) }
+    }
+    fn mask(&self, text: &str) -> String { match self.key() { Ok(Some(k)) => text.replace(&k, "[key]"), _ => text.to_string() } }
+
+    /// One turn of the mind: take the seat's ops (a `Page` is its feed answer), start a call when the window has something, drain the call, poll the feed on the beat.
+    pub fn tick(&mut self, peer: &mut Peer) -> Result<Vec<Event>, String> {
+        let events = peer.poll()?;
+        let seen = peer.before();
+        if !peer.is_open() { return Ok(events); }
+        if !self.subscribed {
+            for (p, props) in subscriptions(&self.cfg.ns) { peer.subscribe(Target::Prefix(p), props)?; }
+            self.subscribed = true;
+        }
+        // the shell: start the next command, or see whether the clifflet that is out has answered
+        if self.sh.busy() {
+            let ops = self.sh.step(&|e, p| peer.read(e, p).ok().flatten());
+            if !ops.is_empty() { peer.send(ops)?; }
+        }
+        // the model's own clifflets: retired once the seat has answered them (their slots come back)
+        if self.runs.waiting() > 0 {
+            let ops = self.runs.step(&|e, p| peer.read(e, p).ok().flatten());
+            if !ops.is_empty() { peer.send(ops)?; }
+        }
+        // the seat's answer to our changes request: the feed rows become the window, and a call begins
+        for e in &events {
+            if let Event::Op(Op::Page { qid, rows, total, .. }) = e {
+                if self.awaiting.as_deref() == Some(qid.as_str()) {
+                    self.awaiting = None;
+                    self.rows = rows.clone();
+                    if let Some(t) = total { self.head = Some(*t as i64); }
+
+                    self.begin()?;
+                }
+            }
+        }
+        if self.call.is_some() { self.drain(peer)?; }
+        // the beat: ask for the authored feed since the cursor (only when nothing is in flight)
+        if self.awaiting.is_none() && self.call.is_none() && Instant::now() >= self.next_poll {
+            self.next_poll = Instant::now() + BEAT;
+            self.qid += 1;
+            let qid = self.qid.to_string();
+            peer.send(vec![Op::Changes { qid: qid.clone(), since: self.cursor as f64 }])?;
+            self.awaiting = Some(qid);
+        }
+        if let Err(e) = peer.after(seen) { eprintln!("graphlink-react: reclaiming slots: {e}"); }
+        Ok(events)
+    }
+
+    /// The window is the feed rendered as c1f. A call is made only when the window holds a FRESH change -- one that is not the mind's own write (the cliff runner's `by`): the mind's own writes (the block it just ran, the outcome it wrote) are SHOWN but never make it call itself.
+    fn begin(&mut self) -> Result<(), String> {
+        track(&mut self.owed, &self.rows);
+        let shown = self.sh.has_answers();
+        if !fresh(&self.rows) && !shown { self.advance(); return Ok(()); }
+        let window = window(&self.rows, if shown { self.sh.take_window() } else { None }.as_deref(), &self.owed);
+        if window.trim().is_empty() { self.advance(); return Ok(()); }
+        let body = build_body(&self.cfg.model, &[Msg { role: "system".into(), content: SYS.into(), tool_calls: None }, Msg { role: "user".into(), content: format!("<window>\n{window}\n</window>"), tool_calls: None }], &[], None)?;
+        let key = self.key()?;
+        let url = format!("{}/chat/completions", self.cfg.base_url.trim_end_matches('/'));
+        let run = Run::spawn(&self.cfg.curl_bin, &url, key.as_deref(), &body.to_string())?;
+        self.call = Some(Call { run, stream: Stream::default(), status: None, body: String::new(), tail: String::new(), closed: 0 });
+        Ok(())
+    }
+
+    fn advance(&mut self) { self.cursor = self.head.take().unwrap_or_else(|| head(&self.rows).unwrap_or(self.cursor)); self.rows.clear(); }
+
+    fn drain(&mut self, peer: &mut Peer) -> Result<(), String> {
+        loop {
+            let Some(c) = self.call.as_mut() else { return Ok(()) };
+            let Ok(ev) = c.run.rx.try_recv() else { return Ok(()) };
+            match ev {
+                Ev::Err(line) => { c.tail.push_str(&line); c.tail.push('\n'); c.tail = tail_of(&c.tail, TAIL); }
+                Ev::Out(line) => {
+                    if let Some(data) = line.strip_prefix("data:") {
+                        if let Ok(grew) = c.stream.feed(data) {
+                            if grew && c.stream.done { break; }
+                        }
+                    } else if let Some(code) = line.strip_prefix(STATUS_MARK) {
+                        c.status = code.trim().parse().ok().filter(|s: &u16| *s != 0);
+                    } else if !line.is_empty() && c.body.len() < 8 * TAIL {
+                        c.body.push_str(&line); c.body.push('\n');
+                    }
+                }
+                Ev::Closed => {
+                    c.closed += 1;
+                    if c.closed >= 2 { break; }
+                }
+            }
+        }
+        let done = self.call.as_ref().map(|c| c.closed >= 2 || c.stream.done).unwrap_or(false);
+        if done { self.complete(peer)?; }
+        Ok(())
+    }
+
+    /// The call is over: the reply's `<run>` block (if any) goes to the seat's peer clifflet runner; the cursor advances past the rows shown.
+    fn complete(&mut self, peer: &mut Peer) -> Result<(), String> {
+        let c = self.call.take().expect("call");
+        if let Some(s) = c.status { if !(200..300).contains(&s) { eprintln!("graphlink-react: {}", self.mask(&http_error(s, &c.body))); } }
+        let reply = c.stream.text.clone();
+        self.sh.push(extract_sh(&reply));
+        if let Some(block) = extract_run(&reply) {
+            self.n += 1;
+            let run = format!("{}{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0), self.n);
+            let id = format!("membrane::Cliff:{}:{run}", self.cfg.ns);
+            self.runs.add(id.clone());
+            peer.send(vec![Op::Wr {
+                wid: format!("w{run}"),
+                id,
+                prop: "code".into(),
+                value: json!(block),
+            }])?;
+        }
+        self.advance();
+        Ok(())
+    }
+
+    /// The seat's end is gone: a call gets a SIGTERM, and this waits (at most `term_wait`) for the curl to be gone.
+    pub fn shutdown(&mut self) {
+        if let Some(c) = self.call.take() {
+            c.run.term();
+            let end = Instant::now() + self.cfg.term_wait;
+            let mut run = c.run;
+            while Instant::now() < end {
+                if let Ok(Some(_)) = run.child.try_wait() { break; }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+}
+
+/// Whether the window holds a FRESH change: one that is neither the mind's own write (the cliff runner's `by`) nor a row of a clifflet (the shell's writes and reads, the model's runs): those are never
+/// shown and never make the mind call itself.
+pub fn fresh(rows: &[J]) -> bool { rows.iter().any(|r| !is_clifflet(r) && !r["by"].as_str().unwrap_or("").starts_with("cliff")) }
+
+fn is_clifflet(r: &J) -> bool { r["eid"].as_str().unwrap_or("").starts_with("membrane::Cliff:") }
+
+/// The person's messages that are owed an answer, kept across windows: a message the feed shows as posted (`queued`) is owed until the feed shows it `delivered`. (A reply, or a message's `:body`, is not a message of a person.)
+pub fn track(owed: &mut Vec<(String, String)>, rows: &[J]) {
+    let is_message = |e: &str| e.strip_prefix("membrane::Chat:main:message:").map(|id| !id.is_empty() && !id.contains(':')).unwrap_or(false);
+    for r in rows {
+        let (e, p) = (r["eid"].as_str().unwrap_or(""), r["prop"].as_str().unwrap_or(""));
+        if !is_message(e) { continue; }
+        match p {
+            "queued" if r["new"] == J::Bool(true) => { if !owed.iter().any(|(o, _)| o == e) { let text = rows.iter().find(|x| x["eid"] == r["eid"] && x["prop"] == "text").and_then(|x| x["new"].as_str()).unwrap_or("").to_string(); owed.push((e.to_string(), text)); } }
+            "delivered" if r["new"] == J::Bool(true) => owed.retain(|(o, _)| o != e),
+            _ => {}
+        }
+    }
+}
+
+/// The window: the shell's answers (kept whole), then the feed rows rendered as c1f, one line per property, the NEWEST `MAX_N` kept, the rows capped so the whole is at most `MAX_C`. (No filter but the
+/// clifflets: the seat already sends only what the mind SUBSCRIBED to.)
+pub fn window(rows: &[J], shell: Option<&str>, owed: &[(String, String)]) -> String {
+    let mut shell = shell.unwrap_or("").to_string();
+    for (eid, text) in owed { shell.push_str(&format!("-- STILL WAITING for your answer (nobody has marked it delivered): {eid} = {}\n", clip(&J::String(text.clone()).to_string(), 200))); }
+    let kept: Vec<String> = rows.iter().filter(|r| !is_clifflet(r)).map(|r| format!("-- {}.{} = {}", r["eid"].as_str().unwrap_or(""), r["prop"].as_str().unwrap_or(""), clip(&r["new"].to_string(), 200))).collect();
+    let shown = &kept[kept.len().saturating_sub(MAX_N)..];
+    let mut out = shown.join("\n");
+    if kept.len() > shown.len() { out = format!("{out}\n-- and {} earlier rows, not shown", kept.len() - shown.len()); }
+    let out = clip(&out, MAX_C.saturating_sub(shell.len()));
+    format!("{shell}{out}")
+}
+
+/// The highest seq in the feed (the next cursor); `None` when there are no rows.
+fn head(rows: &[J]) -> Option<i64> { rows.iter().filter_map(|r| r["seq"].as_i64()).max() }
+
+/// The `<run>` block of a reply, trimmed; `None` when there is none (an empty reply: the mind chose to do nothing).
+fn extract_run(reply: &str) -> Option<String> {
+    let r = reply.trim();
+    let open = r.find("<run>")? + "<run>".len();
+    let rest = &r[open..];
+    let close = rest.find("</run>")?;
+    let block = rest[..close].trim();
+    if block.is_empty() { None } else { Some(block.to_string()) }
+}
+
+/// The first `n` bytes of `s`, on a character boundary.
+fn clip(s: &str, n: usize) -> String {
+    if s.len() <= n { return s.to_string(); }
+    let mut end = n;
+    while !s.is_char_boundary(end) { end -= 1; }
+    s[..end].to_string()
+}
+
+/// The end of `s`, at most `n` bytes, on a character boundary.
+fn tail_of(s: &str, n: usize) -> String {
+    if s.len() <= n { return s.to_string(); }
+    let mut from = s.len() - n;
+    while !s.is_char_boundary(from) { from += 1; }
+    s[from..].to_string()
+}
+
+/// What a server's error body says: its `error.message` when it is the usual JSON, else the body itself (the end of it).
+fn http_error(status: u16, body: &str) -> String {
+    let said = serde_json::from_str::<J>(body.trim()).ok().and_then(|v| v["error"]["message"].as_str().map(String::from)).unwrap_or_else(|| body.trim().to_string());
+    format!("the server answered HTTP {status}{}", if said.is_empty() { String::new() } else { format!(": {}", tail_of(&said, TAIL)) })
+}
