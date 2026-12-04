@@ -29,7 +29,7 @@ Every call is **doctrine, then banner, then changes**: the system message is the
 
 What wakes the mind: a person's message (or a message it has not marked `delivered`), a `<sh>` shell answer, **its own `<run>` block's answer**, and a **receipt** a `File`, `Fetch`, `Command`, `Channel`, `SqlSource`/`SqlQuery` or `Cron` write leaves (`<verb>_result`) — those entities are subscribed with all props. The mind's own writes (a `link:<ns>` writer) do not wake it.
 
-While the chat is idle the mind posts a nudge — how many minutes since the last message — at **1 minute, then 5, then every 15** (5 + 15k). A new message resets the schedule.
+While the chat is quiet the mind posts a nudge — how many minutes since the person's last message — at **1 minute, then 5, then every 15** (5 + 15k). A new message from the person resets the schedule; the mind's own replies and nudges never do, so it cannot loop. A start over an already-quiet chat does not nudge.
 
 `--os-ns <namespace>` names the OS peer (no default).
 
