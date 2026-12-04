@@ -25,6 +25,8 @@ world seat (the graph)  ──link──▶  graphlink-react (the mind)  ──l
 
 The contract opens with the mind's **name**, read from the world each turn (so a rename needs no restart): `Setting:chat.name.value` when a person set it, else the seat's `seat_name` fact (`Boot:seat.seat_name`), else the default `Bob`. While the name is still `Bob` the mind is told to ask the person for a real one and to save it by writing `('Setting:chat.name').set` in a `<run>` block.
 
+Every call is **doctrine, then banner, then changes**: the system message is the doctrine (the name + `SYS`), and the user message is the mind's **banner** (`Banner:admin:main.words`, what it left for itself, in `<banner>` tags) followed by `<window>`, the changes since the last reply. The banner is a stored prop, so the mind reads it back each turn and can rewrite it (`('Banner:admin:main').words = '<...>'`) — that is its continuity.
+
 `--os-ns <namespace>` names the OS peer (no default).
 
 ## What is built here

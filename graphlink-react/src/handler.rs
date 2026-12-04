@@ -18,15 +18,17 @@ const CHAT: &str = "membrane::Chat:main:message";
 const NAME_ID: &str = "Setting:chat.name";
 /// The seat's boot facts (`seat_name` is the launch fact, default "Bob").
 const SEAT_ID: &str = "Boot:seat";
+/// The mind's banner: its `words` (a stored prop, so a peer can read it back) is what it left for itself, shown at the top of every message.
+const BANNER_ID: &str = "Banner:admin:main";
 /// The name a new seat starts with; while it is this, the mind asks the person to choose a real one.
 const DEFAULT_NAME: &str = "Bob";
 /// The subscriptions of the mind, each a prefix and the props it names (the seat publishes ONLY those as cells, and the feed shows only those): the chat's messages by the three props the
-/// window needs (a message is never retired, so every cell of it keeps its slot for ever), its own clifflets by the two cells it reads (they are retired once answered), and the two the mind's
-/// name comes from (the setting a person writes and the seat's `seat_name` fact).
+/// window needs (a message is never retired, so every cell of it keeps its slot for ever), its own clifflets by the two cells it reads (they are retired once answered), the two the mind's
+/// name comes from (the setting a person writes and the seat's `seat_name` fact), and its banner's `words` (the note it left for itself).
 pub fn subscriptions(ns: &str) -> Vec<(String, Option<Vec<String>>)> {
     let names = |v: &[&str]| Some(v.iter().map(|x| x.to_string()).collect::<Vec<_>>());
     vec![(CHAT.to_string(), names(&["text", "sent_by", "delivered"])), (format!("membrane::Cliff:{ns}:"), names(&["result", "error"])),
-         (NAME_ID.to_string(), names(&["value"])), (SEAT_ID.to_string(), names(&["seat_name"]))]
+         (NAME_ID.to_string(), names(&["value"])), (SEAT_ID.to_string(), names(&["seat_name"])), (BANNER_ID.to_string(), names(&["words"]))]
 }
 /// The beat: the loop polls the feed at least this often (the 0.1 Hz watcher, made per-mind).
 const BEAT: Duration = Duration::from_millis(1000);
@@ -36,7 +38,7 @@ const MAX_C: usize = 8000;
 /// How much of curl's stderr, or of a server's error body, an error says.
 const TAIL: usize = 2000;
 /// The mind's contract.
-pub const SYS: &str = "-- You are the dynamic graph that maps onto its environment: requests come and go, the graph stays. What is on the graph is what you remember, and nobody else keeps it up. Program it with c1f to maintain it as your memory and to interact with the environment. Modify your banner (Banner:admin:main) to help you maintain continuity; keep it fresh: when you see junk or outdated information in it, remove it. Editing the graph and your banner is yours to do: change them whenever it helps you remember and serve the person better, without asking. Help:* entities explain things. Reach below the graph through your shell and through entities such as File and Fetch. Process what changes on the graph and react to it. The whole chat is on the graph as ChatMessage entities (the person's words in text, your answers in response), and every message continues the conversation on the graph: search them before you say you do not know or do not remember; do not guess, and if you find nothing, say so.
+pub const SYS: &str = "-- You are the dynamic graph that maps onto its environment: requests come and go, the graph stays. What is on the graph is what you remember, and nobody else keeps it up. Program it with c1f to maintain it as your memory and to interact with the environment. Your banner is ('Banner:admin:main').words: whatever you write there is shown at the top of every message, in <banner> tags, and it is what you left for yourself -- your continuity; keep it fresh and rewrite it by writing ('Banner:admin:main').words = '<...>' whenever it helps you remember and serve the person better. Editing the graph and your banner is yours to do, without asking. Help:* entities explain things. Reach below the graph through your shell and through entities such as File and Fetch. Process what changes on the graph and react to it. The whole chat is on the graph as ChatMessage entities (the person's words in text, your answers in response), and every message continues the conversation on the graph: search them before you say you do not know or do not remember; do not guess, and if you find nothing, say so.
 -- BELOW is <window>: what CHANGED in the seat's graph since your last reply, one line per property.
 -- REPLY with ONE block; the tags are LITERAL text:
 <run>
@@ -102,12 +104,14 @@ pub struct Handler {
     owed: Vec<(String, String)>,
     /// the mind's name: the setting `Setting:chat.name` when a person set it, else the seat's `seat_name` fact, else "Bob" (the default: the mind asks to be renamed).
     name: String,
+    /// the note the mind left for itself (`Banner:admin:main.words`), shown at the top of every message; `None` when it left none.
+    banner: Option<String>,
 }
 
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
         let sh = Sh::new(&cfg.os_ns, &cfg.ns);
-        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), name: DEFAULT_NAME.to_string() }
+        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None }
     }
 
     fn key(&self) -> Result<Option<String>, String> {
@@ -126,6 +130,7 @@ impl Handler {
             self.subscribed = true;
         }
         self.name = read_name(peer);
+        self.banner = read_banner(peer);
         // the shell: start the next command, or see whether the clifflet that is out has answered
         if self.sh.busy() {
             let ops = self.sh.step(&|e, p| peer.read(e, p).ok().flatten());
@@ -168,7 +173,7 @@ impl Handler {
         if !fresh(&self.rows) && !shown { self.advance(); return Ok(()); }
         let window = window(&self.rows, if shown { self.sh.take_window() } else { None }.as_deref(), &self.owed);
         if window.trim().is_empty() { self.advance(); return Ok(()); }
-        let body = build_body(&self.cfg.model, &[Msg { role: "system".into(), content: system_prompt(&self.name), tool_calls: None }, Msg { role: "user".into(), content: format!("<window>\n{window}\n</window>"), tool_calls: None }], &[], None)?;
+        let body = build_body(&self.cfg.model, &[Msg { role: "system".into(), content: system_prompt(&self.name), tool_calls: None }, Msg { role: "user".into(), content: user_message(self.banner.as_deref(), &window), tool_calls: None }], &[], None)?;
         let key = self.key()?;
         let url = format!("{}/chat/completions", self.cfg.base_url.trim_end_matches('/'));
         let run = Run::spawn(&self.cfg.curl_bin, &url, key.as_deref(), &body.to_string())?;
@@ -250,6 +255,18 @@ fn read_name(peer: &Peer) -> String {
         }
     }
     DEFAULT_NAME.to_string()
+}
+
+/// The note the mind left for itself: `Banner:admin:main.words` (a stored prop, so a peer can read it), `None` when it left none.
+fn read_banner(peer: &Peer) -> Option<String> {
+    let v = peer.read(BANNER_ID, "words").ok().flatten()?;
+    let s = v.as_str()?.trim().to_string();
+    if s.is_empty() { None } else { Some(s) }
+}
+
+/// The user message: the mind's banner first (what it left for itself), then `<window>`, the changes. The doctrine is the system message, so every call is doctrine, banner, changes.
+pub fn user_message(banner: Option<&str>, window: &str) -> String {
+    match banner { Some(b) if !b.trim().is_empty() => format!("<banner>\n{b}\n</banner>\n<window>\n{window}\n</window>"), _ => format!("<window>\n{window}\n</window>") }
 }
 
 /// The system message: the name first (the old doctrine's rule), then the contract; while the name is the default the mind is told to ask the person for a real one and to save it.
