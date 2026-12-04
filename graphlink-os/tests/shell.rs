@@ -52,3 +52,15 @@ fn a_shell_that_died_is_opened_again_by_the_next_write() {
     say(&mut seat, &mut b, "w3", "echo back again", "back again");
     assert_eq!(cell(&r, SHELL, "alive"), Some(json!(true)), "a fresh shell is alive");
 }
+
+#[test]
+fn what_the_shell_said_stays_on_the_cells_until_the_next_line() {
+    // a cell is state, not an event: a reader that comes later (a seat rule, a model's next read) still sees the last line's output
+    let (mut seat, mut b) = rig("sh-stay");
+    say(&mut seat, &mut b, "w1", "echo stays", "stays");
+    for _ in 0..20 { b.tick(1_000.0).unwrap(); seat.pump(); std::thread::sleep(Duration::from_millis(10)); }
+    let r = seat.reader();
+    assert!(cell(&r, SHELL, "out").and_then(|v| v.as_str().map(|s| s.contains("stays"))).unwrap_or(false), "the output was blanked by a later turn: {:?}", cell(&r, SHELL, "out"));
+    say(&mut seat, &mut b, "w2", "echo next", "next");
+    assert!(!cell(&r, SHELL, "out").unwrap().as_str().unwrap().contains("stays"), "a new line starts a new output");
+}

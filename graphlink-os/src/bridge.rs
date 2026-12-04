@@ -15,12 +15,14 @@ pub struct Bridge {
     sources: Vec<Box<dyn Source>>,
     warned: HashSet<String>,
     shell: Option<Shell>,
+    /// what the shell said since the LAST LINE was run (a cell is state: it holds until the next line replaces it)
+    said: (String, String),
 }
 
 impl Bridge {
     pub fn new(peer: Peer, ns: &str, sources: Vec<Box<dyn Source>>) -> Bridge {
         let shell = match Shell::open("bash") { Ok(s) => Some(s), Err(e) => { eprintln!("graphlink-os: no shell: {e}"); None } };
-        Bridge { peer, ns: ns.to_string(), sources, warned: HashSet::new(), shell }
+        Bridge { peer, ns: ns.to_string(), sources, warned: HashSet::new(), shell, said: (String::new(), String::new()) }
     }
 
     fn shell_eid(&self) -> String { format!("{}::Shell:main", self.ns) }
@@ -50,6 +52,7 @@ impl Bridge {
             }
             let Some(shell) = self.shell.as_ref() else { return Some("no shell is open on this host".into()) };
             let _ = shell.take();   // the output of the PREVIOUS line is dropped: the cells show the latest command's output
+            self.said = (String::new(), String::new());
             return shell.run(text).err();
         }
         Some(format!("{id} is read-only: it is a live reading of the host; only {} .cmd can be written", self.shell_eid()))
@@ -63,7 +66,8 @@ impl Bridge {
         for s in self.sources.iter_mut() { s.observe(&self.ns, now, &mut nodes); }
         if let Some(shell) = self.shell.as_ref() {
             let (out, err, rc) = shell.take();
-            let mut n = Node::new(self.shell_eid()).set("out", out).set("err", err).set("alive", rc.is_none());
+            self.said.0.push_str(&out); self.said.1.push_str(&err);
+            let mut n = Node::new(self.shell_eid()).set("out", self.said.0.clone()).set("err", self.said.1.clone()).set("alive", rc.is_none());
             if let Some(rc) = rc { n = n.set("rc", rc); }
             nodes.push(n);
         }
