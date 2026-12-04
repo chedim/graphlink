@@ -16,12 +16,14 @@ pub struct Serve {
     pub nap_ms: u64,
     /// The most processes mapped in one turn (a bounded collection): a host with more is capped, and the cap is reported.
     pub max_procs: usize,
+    /// The most bytes of one shell line's stdout (and of its stderr) that are published: a longer output is cut in the middle and says so. The owner's number, no default.
+    pub shell_cap: usize,
     pub die_with_parent: bool,
     /// The file holding the token the seat made for this peer (`<data dir>/peers/<name>.token`).
     pub token_file: Option<String>,
 }
 
-const VALUED: [&str; 11] = ["--peer", "--ns", "--slots", "--key-cap", "--val-cap", "--epoch", "--spins", "--depth", "--nap-ms", "--max-procs", "--token-file"];
+const VALUED: [&str; 12] = ["--shell-cap", "--peer", "--ns", "--slots", "--key-cap", "--val-cap", "--epoch", "--spins", "--depth", "--nap-ms", "--max-procs", "--token-file"];
 
 /// The namespace an instance owns when `--ns` is not given: `os.<host>`, so that two machines (or two instances) are told apart by their ids alone.
 pub fn default_ns() -> String { format!("os.{}", os::hostname()) }
@@ -46,7 +48,7 @@ pub fn parse(args: &[String]) -> Result<Serve, String> {
     let ns = got.get("--ns").filter(|v| !v.is_empty()).map(|v| v.to_string()).unwrap_or_else(default_ns);
     let max_procs = match got.get("--max-procs").filter(|v| !v.is_empty()) { Some(v) => v.parse::<usize>().map_err(|_| format!("--max-procs: {v:?} is not a number"))?, None => 512 };
     Ok(Serve {
-        peer: text("--peer")?, ns,
+        peer: text("--peer")?, ns, shell_cap: num(&got, "--shell-cap")?,
         numbers: Numbers { slots: num(&got, "--slots")?, key_cap: num(&got, "--key-cap")?, val_cap: num(&got, "--val-cap")?, epoch: num(&got, "--epoch")?, spins: num(&got, "--spins")?, depth: num(&got, "--depth")? },
         nap_ms: num(&got, "--nap-ms")?, max_procs, die_with_parent, token_file: got.get("--token-file").map(|v| v.to_string()),
     })
@@ -56,7 +58,7 @@ pub fn parse(args: &[String]) -> Result<Serve, String> {
 mod tests {
     use super::*;
 
-    fn base() -> Vec<String> { ["--peer", "os", "--slots", "4096", "--key-cap", "128", "--val-cap", "4096", "--epoch", "1", "--spins", "1000000", "--depth", "32", "--nap-ms", "1000"].iter().map(|s| s.to_string()).collect() }
+    fn base() -> Vec<String> { ["--peer", "os", "--slots", "4096", "--key-cap", "128", "--val-cap", "4096", "--epoch", "1", "--spins", "1000000", "--depth", "32", "--nap-ms", "1000", "--shell-cap", "1500"].iter().map(|s| s.to_string()).collect() }
 
     #[test]
     fn the_namespace_defaults_to_a_per_host_one() {
@@ -75,8 +77,15 @@ mod tests {
     }
 
     #[test]
+    fn the_shell_cap_has_no_default() {
+        let mut a = base(); a.retain(|x| x != "--shell-cap" && x != "1500");
+        assert!(parse(&a).is_err(), "the cap on a line's published output is the owner's number");
+        assert_eq!(parse(&base()).unwrap().shell_cap, 1500);
+    }
+
+    #[test]
     fn the_region_numbers_have_no_default() {
-        let mut a = base(); a.truncate(a.len() - 2);   // drop --nap-ms 1000
+        let mut a = base(); a.retain(|x| x != "--nap-ms" && x != "1000");
         assert!(parse(&a).is_err());
         let mut b = base();
         b.retain(|x| x != "--slots" && x != "4096");
