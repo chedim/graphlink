@@ -209,14 +209,12 @@ impl Handler {
         Ok(())
     }
 
-    /// Post the idle nudge as a new reactor message (direct writes, stamped `link:<ns>`, so the mind's own write does not wake it).
-    fn post_nudge(&mut self, peer: &mut Peer, now: f64, minutes: i64) -> Result<(), String> {
+    /// Post the idle note as ONE write to the mind's own peer node, `Vm:<ns>.lastchat` (overwritten each time): not a message, so it never clutters the chat, and one entity, not many.
+    fn post_nudge(&mut self, peer: &mut Peer, _now: f64, minutes: i64) -> Result<(), String> {
         self.n += 1;
-        let ms = (now * 1000.0) as u128;
-        let eid = format!("membrane::Chat:main:message:{ms}-nudge{}", self.n);
+        let eid = format!("Vm:{}", self.cfg.ns);
         let text = format!("It has been {} minute{} since the last message.", minutes, if minutes == 1 { "" } else { "s" });
-        let w = |k: u32, prop: &str, value: J| Op::Wr { wid: format!("n{}-{k}", self.n), id: eid.clone(), prop: prop.into(), value };
-        peer.send(vec![w(1, "text", json!(text)), w(2, "sent_by", json!("reactor")), w(3, "at", json!(now))])
+        peer.send(vec![Op::Wr { wid: format!("n{}", self.n), id: eid, prop: "lastchat".into(), value: json!(text) }])
     }
 
     fn begin(&mut self) -> Result<(), String> {
