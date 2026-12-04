@@ -15,16 +15,19 @@ pub fn key(eid: &str, prop: &str) -> String { format!("{eid}\u{1}{prop}") }
 pub struct FakeSeat { pub name: String, pub ctl: Shm, pub table: Cells, pub link: Link, pub events: Vec<Event> }
 
 impl FakeSeat {
-    pub fn start(tag: &str) -> FakeSeat {
+    pub fn start(tag: &str) -> FakeSeat { FakeSeat::start_with(tag, &NUMBERS) }
+    /// the same, with the capacities of the tables named (a small table is how a test fills one)
+    pub fn start_with(tag: &str, n: &Numbers) -> FakeSeat {
         let name = format!("sb{}{}", std::process::id() % 100000, tag);
         for r in ["ctl", "sc", "pc"] { let _ = remove_region(&format!("/gl-{name}-{r}")); }
         let mut ctl = Shm::create(format!("/gl-{name}-ctl"), 65536).expect("rings");
-        let table = Cells::create(format!("/gl-{name}-sc"), NUMBERS.slots, NUMBERS.key_cap, NUMBERS.val_cap, 1).expect("seat table");
+        let table = Cells::create(format!("/gl-{name}-sc"), n.slots, n.key_cap, n.val_cap, 1).expect("seat table");
         let mut link = Link::new(Me { ns: "membrane".into(), build: "fake seat".into(), epoch: 1.0, support: vec![VERSION], initiator: true });
         ctl.send(&link.open()).unwrap();
         FakeSeat { name, ctl, table, link, events: Vec::new() }
     }
-    pub fn peer(&self) -> Peer { Peer::attach(&self.name, NS, &NUMBERS).expect("peer attaches") }
+    pub fn peer(&self) -> Peer { self.peer_with(&NUMBERS) }
+    pub fn peer_with(&self, n: &Numbers) -> Peer { Peer::attach(&self.name, NS, n).expect("peer attaches") }
     /// the seat's link takes whatever the peer sent and answers it
     pub fn pump(&mut self) {
         while let Some(f) = self.ctl.recv().unwrap() {
