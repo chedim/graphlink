@@ -140,5 +140,5 @@ impl Peer {
     /// Before the turn: the count of the seat's removals, to acknowledge after it.
     pub fn before(&self) -> u64 { self.seat.as_ref().map(Reclaim::before).unwrap_or(0) }
     /// After the turn: say that the seat's removals up to `seen` have been seen, and reuse the slots of this table the seat has acknowledged.
-    pub fn after(&mut self, seen: u64) -> Result<(), String> { match self.seat.as_ref() { Some(seat) => self.reclaim.after(seen, seat, &mut self.own, self.spins, self.depth), None => Ok(()) } }
+    pub fn after(&mut self, seen: u64) -> Result<(), String> { if let Some(side) = self.side.as_mut() { return side.drive_now(&mut self.ctl, &mut self.link, false); } match self.seat.as_ref() { Some(seat) => self.reclaim.after(seen, seat, &mut self.own, self.spins, self.depth), None => Ok(()) } }
 }

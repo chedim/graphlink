@@ -141,9 +141,9 @@ impl Peer {
     /// Before reading the seat's table in a turn: the count of the seat's removals, to acknowledge after the pass.
     pub fn before(&self) -> u64 { self.seat.as_ref().map(Reclaim::before).unwrap_or(0) }
 
-    /// After the pass: say that the seat's removals up to `seen` have been seen, and reuse the slots of this table the seat has acknowledged. An acknowledgement that cannot be written
+    /// On a v2 link it also sends what this turn changed (so a change made during the turn does not wait for the next poll). After the pass: say that the seat's removals up to `seen` have been seen, and reuse the slots of this table the seat has acknowledged. An acknowledgement that cannot be written
     /// (this table has no slot left for it) is an error and is tried again next turn.
-    pub fn after(&mut self, seen: u64) -> Result<(), String> { match self.seat.as_ref() { Some(seat) => self.reclaim.after(seen, seat, &mut self.own, self.spins, self.depth), None => Ok(()) } }
+    pub fn after(&mut self, seen: u64) -> Result<(), String> { if let Some(side) = self.side.as_mut() { return side.drive_now(&mut self.ctl, &mut self.link, false); } match self.seat.as_ref() { Some(seat) => self.reclaim.after(seen, seat, &mut self.own, self.spins, self.depth), None => Ok(()) } }
 
     /// Asks the seat to publish a node (or a prefix) of its own to `/gl-<name>-sc`.
     pub fn subscribe(&mut self, target: Target, props: Option<Vec<String>>) -> Result<(), String> {
