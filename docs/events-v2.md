@@ -1,6 +1,6 @@
 # Protocol v2: events only (a DESIGN; nothing here is built; #1143)
 
-Status: **design, for the operator's decisions (section 8).** No code changes with this page, nothing is deleted: v1 (the cell table of `docs/shared-memory.md`, sections 2 to 4c) keeps working until section 6's migration is done. Grounded in the code of this repository at the time of writing (`graphlink-core/src/frame.rs`, `link.rs`, `order.rs`; `graphlink-shm/src/lib.rs`, `cells.rs`), in cliffvm's `src/peers.rs` (the seat's peer driver) and in the measurement `docs/shm-bench.md` (PR #50, branch `shm-bench`; numbers quoted from it). Where I have not verified something it says so.
+Status: **design; the operator's decisions are taken (section 8) and the library step is on branch `events-v2-core`.** Nothing of it is in a release. This page changes no code, nothing is deleted: v1 (the cell table of `docs/shared-memory.md`, sections 2 to 4c) keeps working until section 6's migration is done. Grounded in the code of this repository at the time of writing (`graphlink-core/src/frame.rs`, `link.rs`, `order.rs`; `graphlink-shm/src/lib.rs`, `cells.rs`), in cliffvm's `src/peers.rs` (the seat's peer driver) and in the measurement `docs/shm-bench.md` (PR #50, branch `shm-bench`; numbers quoted from it). Where I have not verified something it says so.
 
 ## 1. Why
 
@@ -33,21 +33,25 @@ A reader that stops reading must not make the owner's memory grow without limit.
 - It sends only while the transport has room: `pending_bytes` is zero, or below the bound of the next paragraph. What does not go stays in the set (cost: one entry per dirty key; the value is read from the owner's state when the frame is made, so the set holds keys, not values; the bench's version held values, which is why it queued 0.34 MB for 300 keys).
 - A write request (`wr`), its answer (`res`), `page`, `bye` and the rest are NOT coalescible (each is one event). They go through the same queue and obey the bound.
 
-**The bound.** Coalescing bounds the dirty set by the number of subscribed keys, not by the number of changes. The encoded `pending` buffer still needs its own bound, because a stalled reader can still take frames forever. Options at the bound:
-1. Stop encoding from the dirty set while `pending_bytes` is above the bound (so the queue stops growing and the set keeps absorbing changes); one-shot ops (`wr`, `res`, ...) still queue, and are few.
-2. As 1, and when the reader's `ack` has not advanced for a time the owner counts the link stalled: `bye {why: "overloaded"}`, drop the replica, the reader reconnects and resyncs by replay.
-3. Block the caller of `send` (refused: the owner's loop is the seat's loop; one slow peer would stall the seat).
-The bound's size, the time in option 2 and the window of unacknowledged frames (`docs/frames.md`: "not set here") are numbers for the operator: **decisions 1, 6 and 7**. The seat's own loop never waits for a peer.
+**The bound (decided).** Coalescing bounds the dirty set by the number of subscribed keys, not by the number of changes. The encoded `pending` buffer has its own bound, because a stalled reader could otherwise take frames for ever:
+- While `pending_bytes` is at or above the bound, the owner **stops encoding from the dirty set**. The queue stops growing and the set keeps absorbing changes (the latest value per `(eid, prop)` is read when a frame is made, so nothing is lost). One-shot ops (`wr`, `res`, `page`, `bye`, ...) still queue; they are few.
+- **A reader whose `ack` has not advanced for 60 seconds is stalled**: the owner sends `bye {why: "overloaded"}`, drops the replica and the dirty set, and the reader reconnects and resyncs by replay (section 2). The 60 s is the operator's number and is still a named parameter of the link (`stall`), not a constant in the code. No new op: the signal is the `ack` the link already carries.
+- **The limits are tight in bytes and generous in time.** The reader is on the same machine, but a slow reader is not only CPU starvation (the seat reads its rings between turns of its one loop; a peer may sit in a blocking call). A stall costs the owner only the keys, so the byte bound can be small; dropping the link costs a full replay, so the time is long.
+- Blocking the caller of `send` was refused: the owner's loop is the seat's loop, one slow peer would stall the seat.
+- **Owner's numbers, declared with the peer and with no default:** the queue bound in bytes (`queue_bytes`), the window of unacknowledged frames (`window`, `docs/frames.md`'s open item; the owner's signal for the bound), and `stall` (60 s here). A link made without them does not start.
 
 Also needed, not built: a heartbeat for a peer that dies without closing (`docs/shared-memory.md` lists it as not built); option 2 gives a stalled-reader rule from `ack` without a new op.
 
-## 4. Large values
+## 4. Large values: transparent chunking (decided)
 
-A frame must fit the ring: `Shm::send` returns an error when `4 + body.len() > ring` (verified in `graphlink-shm/src/lib.rs`), so today a value larger than about the ring cannot be sent at all; the cell table spilled such values over several slots (4c). Options:
-1. **A limit per value, refused beyond it.** The peer's declared `val_cap` becomes the limit of one prop's JSON text; a larger value is sent as `val {refused: "value larger than the limit"}` for that entity, as a cell the table could not hold was `Refused`. No new op.
-2. **Chunked `val`**: the value's JSON text cut into parts (`part`, `of`, a generation) reassembled by the replica before it is applied; the same idea as 4c's pieces, without the table.
-3. **Raise the ring**: not a solution (the ring is per peer and fixed in RAM).
-Pick: option 1 now (the reactor's windows and the chat's texts fit the 64 KB `val_cap` Memo's peers declare); option 2 only when a real value does not fit (**decisions 2 and 3**).
+A frame must fit the ring: `Shm::send` returns an error when `4 + body.len() > ring` (verified in `graphlink-shm/src/lib.rs`), so today a value larger than about the ring cannot be sent at all; the cell table spilled such values over several slots (4c).
+
+**Decided: the link layer chunks, and the peers never see it.**
+- A `val` whose encoded frame would not fit the frame limit is cut by the link into numbered parts of one generation (`chunk {gen, part, of}` carrying a piece of the value's JSON text) and reassembled before the replica is applied. The caller of `send` and the replica's sink see whole values only.
+- **Reassembly is bounded**: a reader holds at most the owner-declared number of bytes in half-received values (`reassembly_bytes`, no default); a value that would exceed it is refused as `val {refused: "value larger than the limit"}` for its entity, as a cell the table could not hold was `Refused`.
+- **The limit of one value is then a sanity limit** (the peer's declared `val_cap`), not the frame limit.
+- **A resync drops half-received chunks.** A newer generation of the same `(eid, prop)` replaces an older one still in flight.
+- Chunks of one value are sent in order but may be interleaved with other frames; the coalescer sends a value's chunks only while the transport has room (the bound of section 3 counts them).
 
 ## 5. Writes, the change feed, refusal: unchanged
 
@@ -76,13 +80,15 @@ From `docs/shm-bench.md`: only two processes on one Apple-silicon Mac, not idle 
 
 **Measurement to run on the first implementation** (on this machine, one at a time, and on Linux in CI): (1) the reactor against a seat, 1,000 and 10,000 messages and a churn of 30 clifflets: end-to-end time from a message to its reply, p50 and p99, v1 against v2; (2) three peers subscribed at once, change rate against CPU of the seat; (3) resync: a peer reconnecting to a seat with 10,000 entities subscribed, time to a settled replica; (4) the replica's resident memory per 1,000 entities and per 1,000 subscribed props; (5) a reader that stalls for 10 s under a steady change rate: peak `pending_bytes` with the bound and the coalescer on.
 
-## 8. Decisions for the operator (none is taken; no constant is chosen here)
+## 8. Decisions (taken by the operator; the numbers stay the owner's)
 
-1. **The bound of the sender's queue** (`pending_bytes`) and what happens at it. Options: stop encoding from the dirty set at the bound (1); plus drop the link as `overloaded` when `ack` stalls (2); block (3, refused above). Pick: 1 with 2; the number is yours (the bench's naive burst reached 10.9 MB over a 256 KiB ring, coalesced 0.34 MB, which only says the bound is far below the former).
-2. **The limit of one value** (and so of a frame; a frame can never exceed the ring). Options: the peer's declared `val_cap` as the limit, larger values refused (1); chunking (2). Pick: 1.
-3. **Chunked `val`** at all. Options: never; when a real value does not fit. Pick: when a real value does not fit.
-4. **CBOR on the ring.** Options: JSON text as now; CBOR frames via the existing `upgrade encoding`. The bench shows no difference up to 1 KB and CBOR about a third of the encode time at 64 KB. Pick: JSON for v2's first version, measure again in the implementation.
-5. **When v1 is removed.** Options: after every listed component has a v2 release and one release cycle; a date; never (keep both). Pick: after every component and one cycle; the date is yours.
-6. **The window of unacknowledged frames** (`docs/frames.md`, decision left open) which the bound of decision 1 can use as its signal. Pick: use it as the signal; the number is yours.
-7. **The time after which a reader whose `ack` has not advanced is a stalled link** (option 2 of decision 1). Pick: derive it from `ack` (no new op); the time is yours.
-8. **A cap on a replica's memory per peer.** Options: none (subscriptions are the pin; `sub.limit` already refuses a prefix that matches more than it); a byte cap that evicts and resubscribes. Pick: none first; measure (item 4 of section 7) before choosing.
+1. **Queue bound.** Stop encoding from the dirty set at the bound; drop the link as `overloaded` when `ack` stalls. Tight in bytes. The size is declared per peer (`queue_bytes`), no default.
+2. **The limit of one value.** A sanity limit (the peer's declared `val_cap`), not the frame limit; larger values refused. Chunking carries anything under it.
+3. **Chunking: adopted, transparent** to the peers (section 4). `reassembly_bytes` is declared per peer, no default.
+4. **CBOR on the ring.** JSON text for the first v2; measure again in the implementation (item 4 of section 7 and `docs/shm-bench.md`).
+5. **When v1 is removed.** After every listed component has a v2 release plus one release cycle. The date, if the operator wants one, is theirs.
+6. **The window of unacknowledged frames.** It is the owner's signal for the bound; declared per peer (`window`), no default.
+7. **The stalled-reader time: 60 seconds** without the reader's `ack` advancing; a named parameter (`stall`), derived from `ack` (no new op).
+8. **A cap on a replica's memory per peer.** None first (subscriptions are the pin, and `sub.limit` already refuses a prefix that matches too much); measure before choosing.
+
+**Numbers still to be declared by the owner of each peer** (the library has no defaults for them): `queue_bytes`, `window`, `reassembly_bytes`; `stall` is 60 s by decision 7. **Built so far:** nothing of this page is in a release; the library step (`support: [1, 2]` negotiation, `val`/`gone` events with the coalescer, the bounded queue, the `ack` window and the stall rule, resync by replay, chunking) is branch `events-v2-core`. **Not built:** the engine's and every peer's migration (section 6, steps 2 to 5), the removal of v1, and the measurements of section 7.
