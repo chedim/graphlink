@@ -8,12 +8,20 @@ fn row(eid: &str, prop: &str, new: serde_json::Value, by: &str) -> serde_json::V
 #[test]
 fn a_clifflet_row_is_not_a_fresh_change_and_is_not_shown() {
     let rows = vec![row("membrane::Cliff:mind:sw1x1", "code", json!("(...)"), "link:mind"), row("membrane::Cliff:mind:sw1x1", "result", json!("null"), "cliff")];
-    assert!(!fresh(&rows), "the mind's own clifflets do not wake it");
+    assert!(!fresh(&rows, "link:mind"), "the mind's own clifflets do not wake it");
     assert_eq!(window(&rows, None, &[]).trim(), "", "nor are they shown");
     let rows = vec![row("membrane::Cliff:mind:77", "code", json!("x"), "link:mind"), row("membrane::Chat:main:message:m1", "text", json!("hi"), "person")];
-    assert!(fresh(&rows), "a person's message is");
+    assert!(fresh(&rows, "link:mind"), "a person's message is");
     let w = window(&rows, None, &[]);
     assert!(w.contains("membrane::Chat:main:message:m1.text") && !w.contains("Cliff"), "{w}");
+}
+
+#[test]
+fn the_minds_own_writes_do_not_wake_it_but_a_receipt_does() {
+    let own = vec![row("membrane::Chat:main:message:1-nudge1", "text", json!("It has been 5 minutes since the last message."), "link:mind")];
+    assert!(!fresh(&own, "link:mind"), "the mind's own nudge (writer link:mind) does not wake it");
+    let receipt = vec![row("Command:build", "run_result", json!({"rc": 0}), "host:driver:command")];
+    assert!(fresh(&receipt, "link:mind"), "a driver's receipt wakes it");
 }
 
 #[test]

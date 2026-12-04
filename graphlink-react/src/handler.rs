@@ -20,15 +20,20 @@ const NAME_ID: &str = "Setting:chat.name";
 const SEAT_ID: &str = "Boot:seat";
 /// The mind's banner: its `words` (a stored prop, so a peer can read it back) is what it left for itself, shown at the top of every message.
 const BANNER_ID: &str = "Banner:admin:main";
+/// The entities whose receipts (a `<verb>_result` write from a driver) must wake the mind: the ports it reaches below the graph with, besides its shell -- a Command run, a File write, a Fetch, a
+/// SQL query, a Channel, a Cron. Subscribed with all props (no prop named), so whatever a driver writes back reaches the mind.
+const RECEIPTS: [&str; 8] = ["Command:", "File:", "Dir:", "Fetch:", "SqlSource:", "SqlQuery:", "Channel:", "Cron:"];
 /// The name a new seat starts with; while it is this, the mind asks the person to choose a real one.
 const DEFAULT_NAME: &str = "Bob";
 /// The subscriptions of the mind, each a prefix and the props it names (the seat publishes ONLY those as cells, and the feed shows only those): the chat's messages by the props the window needs
 /// and the owed check (a message is never retired, so every cell of it keeps its slot for ever), its own clifflets by the two cells it reads (they are retired once answered), the two the mind's
-/// name comes from (the setting a person writes and the seat's `seat_name` fact), and its banner's `words` (the note it left for itself).
+/// name comes from (the setting a person writes and the seat's `seat_name` fact), its banner's `words` (the note it left for itself), and the ports' entities (their receipts wake it).
 pub fn subscriptions(ns: &str) -> Vec<(String, Option<Vec<String>>)> {
     let names = |v: &[&str]| Some(v.iter().map(|x| x.to_string()).collect::<Vec<_>>());
-    vec![(CHAT.to_string(), names(&["text", "sent_by", "delivered", "queued"])), (format!("membrane::Cliff:{ns}:"), names(&["result", "error"])),
-         (NAME_ID.to_string(), names(&["value"])), (SEAT_ID.to_string(), names(&["seat_name"])), (BANNER_ID.to_string(), names(&["words"]))]
+    let mut s = vec![(CHAT.to_string(), names(&["text", "sent_by", "delivered", "queued"])), (format!("membrane::Cliff:{ns}:"), names(&["result", "error"])),
+         (NAME_ID.to_string(), names(&["value"])), (SEAT_ID.to_string(), names(&["seat_name"])), (BANNER_ID.to_string(), names(&["words"]))];
+    for p in RECEIPTS { s.push((p.to_string(), None)); }
+    s
 }
 /// The beat: the loop polls the feed at least this often (the 0.1 Hz watcher, made per-mind).
 const BEAT: Duration = Duration::from_millis(1000);
@@ -52,7 +57,7 @@ A c1f program is one statement per line, no semicolons, no double-quoted strings
    A message nobody has marked delivered is waiting for you. Never decline a message.
 -- YOUR SHELL is one open `bash` on the host; it keeps its directory and variables between commands. To run a command put it in a <sh> block of your reply: <sh>pwd && ls</sh> (several blocks run one after the other). Its exit code, stdout and stderr come in the next window, once, and are not kept on the graph. Do not answer the person before you have the output: when you ask for a command, reply with the <sh> block only, and answer when the window shows what it said.
 -- To do nothing: reply with NO <run> block.
--- You may write any entity. Your own writes are not your trigger.";
+-- You may write any entity. Your own writes are not your trigger; but your own <run> block's answer, and the receipt a File, Fetch, Command, Channel, SQL or Cron write leaves (`<verb>_result`), come back in the next window and DO wake you -- watch for them and react.";
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -108,12 +113,15 @@ pub struct Handler {
     banner: Option<String>,
     /// when a waiting message with no fresh change may retry the model
     next_retry: Instant,
+    /// the time (epoch seconds) of the newest message the mind counts as activity (its own nudges are not), and how many idle nudges it has sent since then
+    last_activity: f64,
+    nudge_level: usize,
 }
 
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
         let sh = Sh::new(&cfg.os_ns, &cfg.ns);
-        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now() }
+        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), last_activity: 0.0, nudge_level: 0 }
     }
 
     fn key(&self) -> Result<Option<String>, String> {
@@ -133,7 +141,9 @@ impl Handler {
         }
         self.name = read_name(peer);
         self.banner = read_banner(peer);
-        self.owed = owed_from(&peer.scan(CHAT).unwrap_or_default());
+        let scan = peer.scan(CHAT).unwrap_or_default();
+        self.owed = owed_from(&scan);
+        self.nudge(peer, &scan)?;
         // the shell: start the next command, or see whether the clifflet that is out has answered
         if self.sh.busy() {
             let ops = self.sh.step(&|e, p| peer.read(e, p).ok().flatten());
@@ -170,14 +180,46 @@ impl Handler {
     }
 
     /// The window is the feed rendered as c1f. A call is made only when the window holds a FRESH change -- one that is not the mind's own write (the cliff runner's `by`): the mind's own writes (the block it just ran, the outcome it wrote) are SHOWN but never make it call itself.
+    /// The idle nudge (#1143): after the chat goes quiet, the mind posts how long it has been -- at 1 minute, then 5, then every 15 (5 + 15k). A new message resets the schedule (the mind's own
+    /// nudges, whose ids carry `nudge`, are not counted as activity).
+    fn nudge(&mut self, peer: &mut Peer, scan: &[(String, String, J)]) -> Result<(), String> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+        let mut last = 0.0f64;
+        for (eid, prop, val) in scan {
+            if prop != "at" || eid.contains("nudge") { continue; }
+            if let Some(t) = val.as_f64() { if t > last { last = t; } }
+        }
+        if last <= 0.0 { return Ok(()); }
+        if last > self.last_activity { self.last_activity = last; self.nudge_level = 0; }
+        let idle_min = (now - last) / 60.0;
+        if idle_min >= nudge_threshold(self.nudge_level) {
+            self.nudge_level += 1;
+            self.post_nudge(peer, now, idle_min.floor() as i64)?;
+        }
+        Ok(())
+    }
+
+    /// Post the idle nudge as a new reactor message (direct writes, stamped `link:<ns>`, so the mind's own write does not wake it).
+    fn post_nudge(&mut self, peer: &mut Peer, now: f64, minutes: i64) -> Result<(), String> {
+        self.n += 1;
+        let ms = (now * 1000.0) as u128;
+        let eid = format!("membrane::Chat:main:message:{ms}-nudge{}", self.n);
+        let text = format!("It has been {} minute{} since the last message.", minutes, if minutes == 1 { "" } else { "s" });
+        let w = |k: u32, prop: &str, value: J| Op::Wr { wid: format!("n{}-{k}", self.n), id: eid.clone(), prop: prop.into(), value };
+        peer.send(vec![w(1, "text", json!(text)), w(2, "sent_by", json!("reactor")), w(3, "at", json!(now))])
+    }
+
     fn begin(&mut self) -> Result<(), String> {
-        let shown = self.sh.has_answers();
-        let fresh_now = fresh(&self.rows);
+        let shown = self.sh.has_answers() || self.runs.has_answers();
+        let fresh_now = fresh(&self.rows, &format!("link:{}", self.cfg.ns));
         if !fresh_now && !shown && self.owed.is_empty() { self.advance(); return Ok(()); }
         if !fresh_now && !shown && Instant::now() < self.next_retry { self.advance(); return Ok(()); }   // a waiting message with no change: retry on the next beat, but not hammer the model
         if !fresh_now && !shown { self.next_retry = Instant::now() + Duration::from_secs(10); }
         else { self.next_retry = Instant::now(); }
-        let window = window(&self.rows, if shown { self.sh.take_window() } else { None }.as_deref(), &self.owed);
+        let mut notes = String::new();
+        if let Some(s) = self.sh.take_window() { notes.push_str(&s); }
+        for a in self.runs.take_answers() { notes.push_str(&a); notes.push('\n'); }
+        let window = window(&self.rows, if notes.is_empty() { None } else { Some(&notes) }, &self.owed);
         if window.trim().is_empty() { self.advance(); return Ok(()); }
         let body = build_body(&self.cfg.model, &[Msg { role: "system".into(), content: system_prompt(&self.name), tool_calls: None }, Msg { role: "user".into(), content: user_message(self.banner.as_deref(), &window), tool_calls: None }], &[], None)?;
         let key = self.key()?;
@@ -300,9 +342,19 @@ pub fn system_prompt(name: &str) -> String {
     s
 }
 
-/// Whether the window holds a FRESH change: one that is neither the mind's own write (the cliff runner's `by`) nor a row of a clifflet (the shell's writes and reads, the model's runs): those are never
-/// shown and never make the mind call itself.
-pub fn fresh(rows: &[J]) -> bool { rows.iter().any(|r| !is_clifflet(r) && !r["by"].as_str().unwrap_or("").starts_with("cliff")) }
+/// The idle minutes at which the nth nudge fires: 1, then 5, then every 15 (20, 35, 50, ...).
+pub fn nudge_threshold(level: usize) -> f64 {
+    match level { 0 => 1.0, 1 => 5.0, n => 5.0 + 15.0 * (n as f64 - 1.0) }
+}
+
+/// Whether the window holds a FRESH change the mind did not make: not its own clifflets (the shell's writes and reads, the model's runs) and not its own direct writes (`own`, the `link:<ns>` writer).
+pub fn fresh(rows: &[J], own: &str) -> bool {
+    rows.iter().any(|r| {
+        if is_clifflet(r) { return false; }
+        let by = r["by"].as_str().unwrap_or("");
+        !by.starts_with("cliff") && by != own
+    })
+}
 
 fn is_clifflet(r: &J) -> bool { r["eid"].as_str().unwrap_or("").starts_with("membrane::Cliff:") }
 
