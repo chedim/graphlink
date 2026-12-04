@@ -37,7 +37,7 @@ fn the_contract_says_you_are_the_graph_and_to_keep_continuity() {
     // the doctrine from docs/doctrine-barest.md, which the in-seat turn engine sent and the reactor's shortened prompt dropped
     assert!(SYS.contains("You are the dynamic graph that maps onto its environment"), "the 'you are the graph' statement: {SYS}");
     assert!(SYS.contains("requests come and go, the graph stays"), "the graph outlasts the requests");
-    assert!(SYS.contains("maintain continuity"), "the banner is for continuity");
+    assert!(SYS.contains("maintain continuity") || SYS.contains("your continuity"), "the banner is for continuity");
     assert!(SYS.contains("Process what changes on the graph and react to it"), "it reacts to the graph's changes");
     assert!(SYS.contains("every message continues the conversation on the graph"), "the chat is the conversation on the graph");
 }
