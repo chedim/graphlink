@@ -26,9 +26,11 @@ pub struct Serve {
     pub die_with_parent: bool,
     /// The file holding the token the seat made for this peer (`<data dir>/peers/<name>.token`).
     pub token_file: Option<String>,
+    /// the four numbers of protocol v2 (docs/events-v2.md), all or none: with them this peer lists version 2 in its hello; none given, it speaks version 1 only
+    pub v2: Option<graphlink_shm::v2::V2Params>,
 }
 
-const VALUED: [&str; 16] = ["--peer", "--ns", "--os-ns", "--curl-bin", "--base-url", "--model", "--key-env", "--slots", "--key-cap", "--val-cap", "--epoch", "--spins", "--depth", "--nap-ms", "--term-wait-ms", "--token-file"];
+const VALUED: [&str; 20] = ["--peer", "--ns", "--os-ns", "--curl-bin", "--base-url", "--model", "--key-env", "--slots", "--key-cap", "--val-cap", "--epoch", "--spins", "--depth", "--nap-ms", "--term-wait-ms", "--token-file", "--queue-bytes", "--window", "--stall-s", "--reassembly-bytes"];
 
 pub fn parse(args: &[String]) -> Result<Serve, String> {
     let mut got: HashMap<&str, &str> = HashMap::new();
@@ -47,7 +49,9 @@ pub fn parse(args: &[String]) -> Result<Serve, String> {
         let v = got.get(o).ok_or_else(|| format!("missing {o} (no default: it is the owner's number)"))?;
         v.parse::<T>().map_err(|_| format!("{o}: {v:?} is not a number"))
     }
+    let v2 = graphlink_shm::v2::V2Params::parse(&|o| got.get(o).map(|v| v.to_string()))?;
     Ok(Serve {
+        v2,
         peer: text("--peer")?, ns: text("--ns")?, os_ns: text("--os-ns")?, curl_bin: text("--curl-bin")?, base_url: text("--base-url")?, model: text("--model")?,
         key_env: got.get("--key-env").filter(|v| !v.is_empty()).map(|v| v.to_string()),
         numbers: Numbers { slots: num(&got, "--slots")?, key_cap: num(&got, "--key-cap")?, val_cap: num(&got, "--val-cap")?, epoch: num(&got, "--epoch")?, spins: num(&got, "--spins")?, depth: num(&got, "--depth")? },
