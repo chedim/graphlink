@@ -1,0 +1,23 @@
+[package]
+name = "graphlink-os"
+version.workspace = true
+edition.workspace = true
+description = "graphlink-os: a read-only, reactive window of a host's OS (host, CPU, memory, mounts, network, processes) onto a GraphLink seat, joined over shared memory"
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "graphlink-os"
+path = "src/main.rs"
+
+[dependencies]
+graphlink-core = { workspace = true }
+graphlink-shm = { workspace = true }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+libc = "0.2"
