@@ -67,6 +67,24 @@ impl Link {
         Ok(self.outbox.frame(self.version, &self.inbox, ops))
     }
 
+    /// The version this link speaks (the highest both sides listed).
+    pub fn version(&self) -> u32 { self.version }
+
+    /// Frames sent and not yet acknowledged by the peer.
+    pub fn unacked(&self) -> u64 { self.outbox.unacked() }
+
+    /// The highest of our frames the peer has acknowledged.
+    pub fn peer_acked(&self) -> u64 { self.outbox.acked_n() }
+
+    /// A frame with no ops: it carries only the `ack` of what this side has taken (a reader that has nothing to say still says it took the frames).
+    pub fn ack_frame(&mut self) -> Result<Frame, String> { self.send(vec![]) }
+
+    /// Say `bye` and close this side of the link (`why` is text the peer shows, e.g. `overloaded`).
+    pub fn bye(&mut self, why: &str) -> Frame {
+        self.state = State::Closed;
+        self.outbox.frame(self.version, &self.inbox, vec![Op::Bye { why: why.to_string() }])
+    }
+
     /// Propose moving the link to another transport or encoding. Until the peer answers, `send` is an error (the caller holds its frames); on `Event::Upgraded` it switches.
     pub fn propose(&mut self, p: Proposal) -> Result<Frame, String> {
         if self.state != State::Open { return Err("the link is not open".into()); }
