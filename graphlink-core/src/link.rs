@@ -49,6 +49,9 @@ impl Link {
     /// The credential this side puts in its `hello` (a JWT string); the receiving side checks it, the link only carries it.
     pub fn with_token(mut self, token: String) -> Link { self.token = Some(token); self }
 
+    /// The versions this side speaks (what its `hello` lists): a peer that runs v2 adds 2 before it opens the link.
+    pub fn offer(&mut self, support: Vec<u32>) { self.me.support = support; }
+
     pub fn is_open(&self) -> bool { self.state == State::Open }
 
     fn highest(&self) -> u32 { self.me.support.iter().copied().max().unwrap_or(VERSION) }

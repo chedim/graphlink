@@ -5,6 +5,7 @@
 #![cfg(unix)]
 
 pub mod cells;
+pub mod v2;
 
 use std::ffi::CString;
 use std::fs::File;
