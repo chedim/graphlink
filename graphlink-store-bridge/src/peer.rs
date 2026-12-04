@@ -2,10 +2,11 @@
 //! should move into a shared crate and be used by all of them). The seat makes the control rings `/gl-<name>-ctl` and its cell table `/gl-<name>-sc` and sends its hello first; the peer attaches both, answers, and makes
 //! its own cell table `/gl-<name>-pc` (it is the only writer; the seat maps it read-only). Sans-I/O: `poll` is called by whoever owns the thread; nothing here blocks or starts a thread.
 //! Unlike the claude peer this one reads nothing of the seat's table and writes only what changed (`publish` skips a value it already shows, so an unchanged cell keeps its revision).
-use graphlink_core::frame::{Op, VERSION};
+use graphlink_core::frame::{Op, V2, VERSION};
 use graphlink_core::link::{Event, Link, Me};
 use graphlink_core::transport::Transport;
 use graphlink_shm::cells::{CellState, Cells, CellsReader, Reclaim};
+use graphlink_shm::v2::{Side, V2Params};
 use graphlink_shm::Shm;
 use serde_json::Value as J;
 use std::collections::{HashMap, HashSet};
@@ -18,7 +19,12 @@ pub struct Peer {
     ctl: Shm,
     link: Link,
     own: Cells,
-    seat: CellsReader,
+    /// the seat's cell table: v1 links use it (reclamation); a peer that can speak v2 attaches it only if the seat made it
+    seat: Option<CellsReader>,
+    /// the v2 numbers, when this peer may speak v2 (the four options of the command line)
+    params: Option<V2Params>,
+    /// the v2 side, once the link has agreed version 2
+    side: Option<Side>,
     revs: HashMap<String, f64>,
     shown: HashMap<String, J>,
     nodes: HashSet<String>,
@@ -34,13 +40,18 @@ impl Peer {
     /// The token the seat made for this peer; it goes in the hello (the seat refuses a hello without one). The token names no grants, so the seat does not forward a write of its own to this peer's nodes.
     pub fn with_token(mut self, token: String) -> Peer { self.link = self.link.with_token(token); self }
 
-    pub fn attach(name: &str, ns: &str, n: &Numbers) -> Result<Peer, String> {
+    pub fn attach(name: &str, ns: &str, n: &Numbers) -> Result<Peer, String> { Peer::attach_with(name, ns, n, None) }
+
+    /// `v2`: the owner's four numbers for protocol v2 (docs/events-v2.md). With them this peer lists version 2 in its hello and, on a link that agrees it, publishes events (the seat's cell table is
+    /// then optional); without them it speaks version 1 only, as before.
+    pub fn attach_with(name: &str, ns: &str, n: &Numbers, v2: Option<V2Params>) -> Result<Peer, String> {
         let ctl = Shm::attach(format!("/gl-{name}-ctl"))?;
         let _ = graphlink_shm::remove_region(&format!("/gl-{name}-pc"));   // an old table of a peer that died
         let own = Cells::create(format!("/gl-{name}-pc"), n.slots, n.key_cap, n.val_cap, n.epoch)?;
-        let seat = CellsReader::attach(format!("/gl-{name}-sc"))?;
-        let link = Link::new(Me { ns: ns.into(), build: format!("graphlink-store-bridge {}", env!("CARGO_PKG_VERSION")), epoch: n.epoch as f64, support: vec![VERSION], initiator: false });
-        Ok(Peer { ctl, link, own, seat, revs: HashMap::new(), shown: HashMap::new(), nodes: HashSet::new(), reclaim: Reclaim::new(), hello_sent: false, spins: n.spins, depth: n.depth })
+        let seat = if v2.is_some() { CellsReader::attach(format!("/gl-{name}-sc")).ok() } else { Some(CellsReader::attach(format!("/gl-{name}-sc"))?) };
+        let mut link = Link::new(Me { ns: ns.into(), build: format!("graphlink-store-bridge {}", env!("CARGO_PKG_VERSION")), epoch: n.epoch as f64, support: vec![VERSION], initiator: false });
+        if v2.is_some() { link.offer(vec![VERSION, V2]); }
+        Ok(Peer { ctl, link, own, seat, params: v2, side: None, revs: HashMap::new(), shown: HashMap::new(), nodes: HashSet::new(), reclaim: Reclaim::new(), hello_sent: false, spins: n.spins, depth: n.depth })
     }
 
     /// Takes the frames that arrived, answers what the link answers, and returns the events. A write the seat forwards is refused at once (a read-only peer): the refusal goes back in the same turn.
@@ -64,8 +75,21 @@ impl Peer {
             let frame = self.link.send(refusals)?;
             self.ctl.send(&frame).map_err(|e| format!("the control rings: {e:?}"))?;
         }
+        if let Some(p) = self.params {
+            if self.side.is_none() && events.iter().any(|e| matches!(e, Event::Opened { version, .. } if *version >= V2)) { self.side = Some(Side::new(p, self.ctl.frame_limit(), V2, 0.0)); }
+            if let Some(side) = self.side.as_mut() {
+                for e in &events { if let Event::Op(op) = e { side.on_op(op); } }
+                side.drive_now(&mut self.ctl, &mut self.link, !events.is_empty())?;
+            }
+        }
         Ok(events)
     }
+
+    /// The version the link agreed (1 until the seat's hello is taken).
+    pub fn version(&self) -> u32 { self.link.version() }
+
+    /// Whether this link runs protocol v2 (events, no cells).
+    pub fn speaks_v2(&self) -> bool { self.side.is_some() }
 
     pub fn is_open(&self) -> bool { self.link.is_open() }
     /// Whether the seat's end of the control rings has been dropped (the seat stopped): the peer should end.
@@ -74,6 +98,8 @@ impl Peer {
     /// Writes one cell of this peer's table when its value is not the one already shown. The first cell of a node also makes the node's own cell (the node's id and an empty prop), which the seat's driver reads first.
     /// On an error nothing is recorded as shown, so the next turn tries again.
     pub fn publish(&mut self, eid: &str, prop: &str, value: &J) -> Result<(), String> {
+        if let Some(side) = self.side.as_mut() { side.publish(eid, prop, value); return Ok(()); }
+        if self.params.is_some() && !self.link.is_open() { return Err("the link is not open yet (version 1 or 2 is not agreed)".into()); }
         let key = cell_key(eid, prop);
         if self.shown.get(&key) == Some(value) { return Ok(()); }
         if !self.nodes.contains(eid) {
@@ -94,6 +120,7 @@ impl Peer {
 
     /// A node this peer owns goes away: the node's own cell and every cell of it become Gone, and their slots can be reused once the seat has acknowledged.
     pub fn retire(&mut self, eid: &str) -> Result<(), String> {
+        if let Some(side) = self.side.as_mut() { side.retire(eid); return Ok(()); }
         if !self.nodes.contains(eid) { return Ok(()); }
         let prefix = cell_key(eid, "");
         let mut keys: Vec<String> = self.revs.keys().filter(|k| k.starts_with(&prefix)).cloned().collect();
@@ -109,10 +136,10 @@ impl Peer {
     }
 
     /// The ids of the nodes this peer shows now.
-    pub fn nodes(&self) -> Vec<String> { let mut v: Vec<String> = self.nodes.iter().cloned().collect(); v.sort(); v }
+    pub fn nodes(&self) -> Vec<String> { if let Some(side) = &self.side { return side.nodes(); } let mut v: Vec<String> = self.nodes.iter().cloned().collect(); v.sort(); v }
 
     /// Before the turn: the count of the seat's removals, to acknowledge after it.
-    pub fn before(&self) -> u64 { Reclaim::before(&self.seat) }
+    pub fn before(&self) -> u64 { self.seat.as_ref().map(Reclaim::before).unwrap_or(0) }
     /// After the turn: say that the seat's removals up to `seen` have been seen, and reuse the slots of this table the seat has acknowledged.
-    pub fn after(&mut self, seen: u64) -> Result<(), String> { self.reclaim.after(seen, &self.seat, &mut self.own, self.spins, self.depth) }
+    pub fn after(&mut self, seen: u64) -> Result<(), String> { match self.seat.as_ref() { Some(seat) => self.reclaim.after(seen, seat, &mut self.own, self.spins, self.depth), None => Ok(()) } }
 }
