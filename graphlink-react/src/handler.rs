@@ -82,12 +82,14 @@ pub struct Handler {
     n: u64,
     /// the model's shell: commands asked for, the one in flight, answers not yet shown
     sh: Sh,
+    /// the person's messages not yet answered (eid, text): said again in every window until the feed shows them delivered
+    owed: Vec<(String, String)>,
 }
 
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
         let sh = Sh::new(&cfg.os_ns, &cfg.ns);
-        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh }
+        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, owed: Vec::new() }
     }
 
     fn key(&self) -> Result<Option<String>, String> {
@@ -138,9 +140,10 @@ impl Handler {
 
     /// The window is the feed rendered as c1f. A call is made only when the window holds a FRESH change -- one that is not the mind's own write (the cliff runner's `by`): the mind's own writes (the block it just ran, the outcome it wrote) are SHOWN but never make it call itself.
     fn begin(&mut self) -> Result<(), String> {
+        track(&mut self.owed, &self.rows);
         let shown = self.sh.has_answers();
         if !fresh(&self.rows) && !shown { self.advance(); return Ok(()); }
-        let window = window(&self.rows, if shown { self.sh.take_window() } else { None }.as_deref());
+        let window = window(&self.rows, if shown { self.sh.take_window() } else { None }.as_deref(), &self.owed);
         if window.trim().is_empty() { self.advance(); return Ok(()); }
         let body = build_body(&self.cfg.model, &[Msg { role: "system".into(), content: SYS.into(), tool_calls: None }, Msg { role: "user".into(), content: format!("<window>\n{window}\n</window>"), tool_calls: None }], &[], None)?;
         let key = self.key()?;
@@ -220,10 +223,25 @@ pub fn fresh(rows: &[J]) -> bool { rows.iter().any(|r| !is_clifflet(r) && !r["by
 
 fn is_clifflet(r: &J) -> bool { r["eid"].as_str().unwrap_or("").starts_with("membrane::Cliff:") }
 
+/// The person's messages that are owed an answer, kept across windows: a message the feed shows as posted (`queued`) is owed until the feed shows it `delivered`. (A reply, or a message's `:body`, is not a message of a person.)
+pub fn track(owed: &mut Vec<(String, String)>, rows: &[J]) {
+    let is_message = |e: &str| e.strip_prefix("membrane::Chat:main:message:").map(|id| !id.is_empty() && !id.contains(':')).unwrap_or(false);
+    for r in rows {
+        let (e, p) = (r["eid"].as_str().unwrap_or(""), r["prop"].as_str().unwrap_or(""));
+        if !is_message(e) { continue; }
+        match p {
+            "queued" if r["new"] == J::Bool(true) => { if !owed.iter().any(|(o, _)| o == e) { let text = rows.iter().find(|x| x["eid"] == r["eid"] && x["prop"] == "text").and_then(|x| x["new"].as_str()).unwrap_or("").to_string(); owed.push((e.to_string(), text)); } }
+            "delivered" if r["new"] == J::Bool(true) => owed.retain(|(o, _)| o != e),
+            _ => {}
+        }
+    }
+}
+
 /// The window: the shell's answers (kept whole), then the feed rows rendered as c1f, one line per property, the NEWEST `MAX_N` kept, the rows capped so the whole is at most `MAX_C`. (No filter but the
 /// clifflets: the seat already sends only what the mind SUBSCRIBED to.)
-pub fn window(rows: &[J], shell: Option<&str>) -> String {
-    let shell = shell.unwrap_or("");
+pub fn window(rows: &[J], shell: Option<&str>, owed: &[(String, String)]) -> String {
+    let mut shell = shell.unwrap_or("").to_string();
+    for (eid, text) in owed { shell.push_str(&format!("-- STILL WAITING for your answer (nobody has marked it delivered): {eid} = {}\n", clip(&J::String(text.clone()).to_string(), 200))); }
     let kept: Vec<String> = rows.iter().filter(|r| !is_clifflet(r)).map(|r| format!("-- {}.{} = {}", r["eid"].as_str().unwrap_or(""), r["prop"].as_str().unwrap_or(""), clip(&r["new"].to_string(), 200))).collect();
     let shown = &kept[kept.len().saturating_sub(MAX_N)..];
     let mut out = shown.join("\n");

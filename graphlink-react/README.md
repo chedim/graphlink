@@ -1,6 +1,6 @@
 # graphlink-react: the mind — a node that owns the React loop between a seat and a model
 
-Status: **scaffold** (this crate is forked from `graphlink-openai`'s peer plumbing; the loop is the next slice). Not in any seat's `peers` fact yet.
+Status: **built on branch `mind-as-peer`, unreleased** (forked from `graphlink-openai`'s peer plumbing). Declared in a seat's `peers` fact (see the membrane repository's docs/messenger.md).
 
 The seat (the *world*) is the source of truth: a graph the model programs. `graphlink-react` is the **mind** — a GraphLink peer of the world that owns the loop the c1f pack `membrane/packs/react.c1f` runs today, but **out of the world's namespace**, so none of its bookkeeping (cursor, in-flight call, retries) ever enters the world's graph or its change feed.
 
@@ -15,20 +15,24 @@ world seat (the graph)  ──link──▶  graphlink-react (the mind)  ──l
 - **Model side**: it drives a model module (`graphlink-openai`; it is that module's initiator — it creates the regions and starts it).
 - **Its own state** (the cursor, the in-flight call, retries) lives on the node, in its own namespace — the "no leak" property the c1f pack cannot give.
 
-## The loop (the next slice)
+## The loop (built; run against a scratch seat, not yet released)
 
-1. **Read the world's changes** since the cursor — the authored ones (outside + setter-origin; getter recomputes and `VIRTUAL` excluded), exposed over the link by the engine. Rendered as c1f: one absolute line per changed node.
-2. **One call**: a bounded window (`max_n`/`max_c`, overflow told), a c1f-comment contract, no banner — the model is stateless and the mind graph is its memory.
-3. **Write back**: the model's single `<run>` block, applied to the world through the world's peer clifflet runner (`membrane::Cliff:<ns>:<id>.code`), which is privileged — so the model may write any class, including `Pack:` (it can rewrite the seat's own behaviour).
-4. **Advance the cursor**; retry on error / a call that never returns.
+1. **Read the world's changes** since the cursor: the authored ones (`Op::Changes`), filtered to what the mind subscribed to (the chat's messages and its own clifflets). Rendered as c1f comments, one line per property.
+2. **One call** when the window holds a fresh change (a person's message, or the shell's answer): a bounded window (`MAX_N`/`MAX_C`, overflow told), the reactor contract (`SYS` in `src/handler.rs`), no banner. A message nobody has marked delivered is said again in every window (`STILL WAITING ...`) until the feed shows it delivered: a window that held only a shell answer and nothing of the question left the model nothing to answer.
+3. **Write back**: the model's `<run>` block goes to the seat's clifflet runner (`membrane::Cliff:<ns>:<id>.code`); the chat's answer is a new message (`<id>-r<n>`, `sent_by = 'reactor'`) and the person's message marked `delivered`.
+4. **The shell**: `<sh>cmd</sh>` blocks (any number, run in order) go to the OS peer's ONE open shell, `<os>::Shell:main` (`graphlink-os`), by clifflets: one writes `.cmd = {'id': <ours>, 'text': <cmd>}`, others read `.done` and the OS peer's link until the answer with our id arrives. Each clifflet is retired when it has answered. The answer (exit code, stdout, stderr) goes into the next window once and is kept nowhere else. No timeout is chosen here: a peer that is not up, or a refused write, ends the command with the reason; a line that never ends is waited for (not built: interrupting it).
+5. **Advance the cursor**; retry on error / a call that never returns (curl's own connect and max times).
+
+`--os-ns <namespace>` names the OS peer (no default).
 
 ## What is built here
 
-- the peer plumbing (attach, hello, sub/unsub, the cell table) — forked from `graphlink-openai`;
-- `serve` (the program the world starts from its `peers` fact) and the CLI.
+- the peer plumbing (attach, hello, sub/unsub, the cell table, reading the seat's cells);
+- the loop above, `serve` (the program the world starts from its `peers` fact) and the CLI;
+- tests: `tests/sh.rs` (the shell's state machine, sans-I/O), `tests/window.rs` (the window and the contract).
 
 ## What is not built
 
-- the loop above (this crate's handler still carries the OpenAI request-answer behaviour and must be rewritten to the loop);
-- the engine-side authored change feed over the link (`cliffvm`, the `reconcile`/0.5.1 line and on): the mind cannot read the world's *authored* changes over the link until that exists;
-- the embedding of a cliffhanger VM in the mind (so the mind's own memory is itself a graph the model programs). This slice keeps the mind's state in the node.
+- interrupting a shell line that never ends; partial output of a line still running;
+- retiring the clifflets of the model's own `<run>` blocks;
+- the embedding of a cliffhanger VM in the mind (the mind's state is in the node).
