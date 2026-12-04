@@ -51,6 +51,7 @@ fn a_shell_that_died_is_opened_again_by_the_next_write() {
     }
     say(&mut seat, &mut b, "w3", "echo back again", "back again");
     assert_eq!(cell(&r, SHELL, "alive"), Some(json!(true)), "a fresh shell is alive");
+    assert!(matches!(cell(&r, SHELL, "rc"), None | Some(J::Null)), "the dead shell's exit code is not the fresh shell's: {:?}", cell(&r, SHELL, "rc"));
 }
 
 #[test]

@@ -68,7 +68,7 @@ impl Bridge {
             let (out, err, rc) = shell.take();
             self.said.0.push_str(&out); self.said.1.push_str(&err);
             let mut n = Node::new(self.shell_eid()).set("out", self.said.0.clone()).set("err", self.said.1.clone()).set("alive", rc.is_none());
-            if let Some(rc) = rc { n = n.set("rc", rc); }
+            n = n.set("rc", rc.map(J::from).unwrap_or(J::Null));
             nodes.push(n);
         }
         let mut live: HashSet<String> = HashSet::new();
