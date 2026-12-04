@@ -30,7 +30,7 @@ const DEFAULT_NAME: &str = "Bob";
 /// name comes from (the setting a person writes and the seat's `seat_name` fact), its banner's `words` (the note it left for itself), and the ports' entities (their receipts wake it).
 pub fn subscriptions(ns: &str) -> Vec<(String, Option<Vec<String>>)> {
     let names = |v: &[&str]| Some(v.iter().map(|x| x.to_string()).collect::<Vec<_>>());
-    let mut s = vec![(CHAT.to_string(), names(&["text", "sent_by", "delivered", "queued"])), (format!("membrane::Cliff:{ns}:"), names(&["result", "error"])),
+    let mut s = vec![(CHAT.to_string(), names(&["at", "text", "sent_by", "delivered", "queued"])), (format!("membrane::Cliff:{ns}:"), names(&["result", "error"])),
          (NAME_ID.to_string(), names(&["value"])), (SEAT_ID.to_string(), names(&["seat_name"])), (BANNER_ID.to_string(), names(&["words"]))];
     for p in RECEIPTS { s.push((p.to_string(), None)); }
     s

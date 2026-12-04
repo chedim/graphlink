@@ -7,7 +7,7 @@ use graphlink_react::handler::subscriptions;
 fn the_chat_is_subscribed_by_the_props_the_window_needs_only() {
     let subs = subscriptions("react");
     let chat = subs.iter().find(|(p, _)| p == "membrane::Chat:main:message").expect("the chat's messages");
-    assert_eq!(chat.1.as_deref(), Some(&["text".to_string(), "sent_by".to_string(), "delivered".to_string(), "queued".to_string()][..]), "the window's three props, and `queued` so the owed check sees a waiting message");
+    assert_eq!(chat.1.as_deref(), Some(&["at".to_string(), "text".to_string(), "sent_by".to_string(), "delivered".to_string(), "queued".to_string()][..]), "the window's props, `queued` for the owed check, and `at` for the idle nudge");
 }
 
 #[test]
