@@ -14,11 +14,19 @@ use std::time::{Duration, Instant};
 
 /// What the mind watches (see `subscriptions`): the chat's messages, besides its own clifflets.
 const CHAT: &str = "membrane::Chat:main:message";
+/// The setting a person writes to name the mind (`Setting:chat.name.set`); its `value` holds the chosen name once set.
+const NAME_ID: &str = "Setting:chat.name";
+/// The seat's boot facts (`seat_name` is the launch fact, default "Bob").
+const SEAT_ID: &str = "Boot:seat";
+/// The name a new seat starts with; while it is this, the mind asks the person to choose a real one.
+const DEFAULT_NAME: &str = "Bob";
 /// The subscriptions of the mind, each a prefix and the props it names (the seat publishes ONLY those as cells, and the feed shows only those): the chat's messages by the three props the
-/// window needs (a message is never retired, so every cell of it keeps its slot for ever), and its own clifflets by the two cells it reads (they are retired once answered).
+/// window needs (a message is never retired, so every cell of it keeps its slot for ever), its own clifflets by the two cells it reads (they are retired once answered), and the two the mind's
+/// name comes from (the setting a person writes and the seat's `seat_name` fact).
 pub fn subscriptions(ns: &str) -> Vec<(String, Option<Vec<String>>)> {
     let names = |v: &[&str]| Some(v.iter().map(|x| x.to_string()).collect::<Vec<_>>());
-    vec![(CHAT.to_string(), names(&["text", "sent_by", "delivered"])), (format!("membrane::Cliff:{ns}:"), names(&["result", "error"]))]
+    vec![(CHAT.to_string(), names(&["text", "sent_by", "delivered"])), (format!("membrane::Cliff:{ns}:"), names(&["result", "error"])),
+         (NAME_ID.to_string(), names(&["value"])), (SEAT_ID.to_string(), names(&["seat_name"]))]
 }
 /// The beat: the loop polls the feed at least this often (the 0.1 Hz watcher, made per-mind).
 const BEAT: Duration = Duration::from_millis(1000);
@@ -92,12 +100,14 @@ pub struct Handler {
     runs: Runs,
     /// the person's messages not yet answered (eid, text): said again in every window until the feed shows them delivered
     owed: Vec<(String, String)>,
+    /// the mind's name: the setting `Setting:chat.name` when a person set it, else the seat's `seat_name` fact, else "Bob" (the default: the mind asks to be renamed).
+    name: String,
 }
 
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
         let sh = Sh::new(&cfg.os_ns, &cfg.ns);
-        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new() }
+        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), name: DEFAULT_NAME.to_string() }
     }
 
     fn key(&self) -> Result<Option<String>, String> {
@@ -115,6 +125,7 @@ impl Handler {
             for (p, props) in subscriptions(&self.cfg.ns) { peer.subscribe(Target::Prefix(p), props)?; }
             self.subscribed = true;
         }
+        self.name = read_name(peer);
         // the shell: start the next command, or see whether the clifflet that is out has answered
         if self.sh.busy() {
             let ops = self.sh.step(&|e, p| peer.read(e, p).ok().flatten());
@@ -157,7 +168,7 @@ impl Handler {
         if !fresh(&self.rows) && !shown { self.advance(); return Ok(()); }
         let window = window(&self.rows, if shown { self.sh.take_window() } else { None }.as_deref(), &self.owed);
         if window.trim().is_empty() { self.advance(); return Ok(()); }
-        let body = build_body(&self.cfg.model, &[Msg { role: "system".into(), content: SYS.into(), tool_calls: None }, Msg { role: "user".into(), content: format!("<window>\n{window}\n</window>"), tool_calls: None }], &[], None)?;
+        let body = build_body(&self.cfg.model, &[Msg { role: "system".into(), content: system_prompt(&self.name), tool_calls: None }, Msg { role: "user".into(), content: format!("<window>\n{window}\n</window>"), tool_calls: None }], &[], None)?;
         let key = self.key()?;
         let url = format!("{}/chat/completions", self.cfg.base_url.trim_end_matches('/'));
         let run = Run::spawn(&self.cfg.curl_bin, &url, key.as_deref(), &body.to_string())?;
@@ -229,6 +240,23 @@ impl Handler {
             }
         }
     }
+}
+
+/// The mind's name: the setting a person wrote (`Setting:chat.name.value`), else the seat's `seat_name` fact (`Boot:seat.seat_name`), else the default "Bob".
+fn read_name(peer: &Peer) -> String {
+    for (eid, prop) in [(NAME_ID, "value"), (SEAT_ID, "seat_name")] {
+        if let Ok(Some(v)) = peer.read(eid, prop) {
+            if let Some(s) = v.as_str() { let s = s.trim(); if !s.is_empty() { return s.to_string(); } }
+        }
+    }
+    DEFAULT_NAME.to_string()
+}
+
+/// The system message: the name first (the old doctrine's rule), then the contract; while the name is the default the mind is told to ask the person for a real one and to save it.
+pub fn system_prompt(name: &str) -> String {
+    let mut s = format!("-- Your name is {name}.\n{SYS}");
+    if name == DEFAULT_NAME { s.push_str("\n-- Bob is only the default name: work with the person to choose yours, and save it in one <run> block with: ('Setting:chat.name').set = '<the name>'"); }
+    s
 }
 
 /// Whether the window holds a FRESH change: one that is neither the mind's own write (the cliff runner's `by`) nor a row of a clifflet (the shell's writes and reads, the model's runs): those are never

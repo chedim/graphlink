@@ -17,11 +17,13 @@ world seat (the graph)  ──link──▶  graphlink-react (the mind)  ──l
 
 ## The loop (built; run against a scratch seat, not yet released)
 
-1. **Read the world's changes** since the cursor: the authored ones (`Op::Changes`), filtered to what the mind subscribed to (the chat's messages and its own clifflets). Rendered as c1f comments, one line per property.
+1. **Read the world's changes** since the cursor: the authored ones (`Op::Changes`), filtered to what the mind subscribed to (the chat's messages, its own clifflets, and the two name sources). Rendered as c1f comments, one line per property.
 2. **One call** when the window holds a fresh change (a person's message, or the shell's answer): a bounded window (`MAX_N`/`MAX_C`, overflow told), the reactor contract (`SYS` in `src/handler.rs`), no banner. A message nobody has marked delivered is said again in every window (`STILL WAITING ...`) until the feed shows it delivered: a window that held only a shell answer and nothing of the question left the model nothing to answer.
 3. **Write back**: the model's `<run>` block goes to the seat's clifflet runner (`membrane::Cliff:<ns>:<id>.code`); the chat's answer is a new message (`<id>-r<n>`, `sent_by = 'reactor'`) and the person's message marked `delivered`.
 4. **The shell**: `<sh>cmd</sh>` blocks (any number, run in order) go to the OS peer's ONE open shell, `<os>::Shell:main` (`graphlink-os`), by clifflets: one writes `.cmd = {'id': <ours>, 'text': <cmd>}`, others read `.done` and the OS peer's link until the answer with our id arrives. Each clifflet is retired when it has answered. The answer (exit code, stdout, stderr) goes into the next window once and is kept nowhere else. No timeout is chosen here: a peer that is not up, or a refused write, ends the command with the reason; a line that never ends is waited for (not built: interrupting it).
 5. **Advance the cursor**; retry on error / a call that never returns (curl's own connect and max times).
+
+The contract opens with the mind's **name**, read from the world each turn (so a rename needs no restart): `Setting:chat.name.value` when a person set it, else the seat's `seat_name` fact (`Boot:seat.seat_name`), else the default `Bob`. While the name is still `Bob` the mind is told to ask the person for a real one and to save it by writing `('Setting:chat.name').set` in a `<run>` block.
 
 `--os-ns <namespace>` names the OS peer (no default).
 
@@ -29,7 +31,7 @@ world seat (the graph)  ──link──▶  graphlink-react (the mind)  ──l
 
 - the peer plumbing (attach, hello, sub/unsub, the cell table, reading the seat's cells);
 - the loop above, `serve` (the program the world starts from its `peers` fact) and the CLI;
-- tests: `tests/sh.rs` (the shell's state machine, sans-I/O), `tests/window.rs` (the window and the contract).
+- tests: `tests/sh.rs` (the shell's state machine, sans-I/O), `tests/window.rs` (the window and the contract), `tests/name.rs` (the name in the prompt).
 
 ## What is not built
 
