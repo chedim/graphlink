@@ -175,6 +175,9 @@ impl Shm {
         for (i, o) in out.iter_mut().enumerate() { *o = unsafe { *self.base.add(ring + RING_DATA + ((pos + i as u64) % size) as usize) }; }
     }
 
+    /// The most bytes of one encoded frame this ring takes (its size less the 4-byte length): the `frame_limit` an owner declares for a link over it.
+    pub fn frame_limit(&self) -> usize { self.ring - 4 }
+
     /// How many bytes of frames still wait on this end because the ring was full. They go out when the reader makes room AND this end calls `flush`, `send` or `recv`: an end that
     /// stops calling leaves them queued, so a sender that is finished keeps flushing until this is zero.
     pub fn pending_bytes(&self) -> usize { self.pending.len() }

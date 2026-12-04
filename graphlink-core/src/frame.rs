@@ -7,6 +7,9 @@ use serde_json::{json, Map, Value as J};
 /// The protocol version this crate writes by default.
 pub const VERSION: u32 = 1;
 
+/// Protocol v2, events only (docs/events-v2.md): `val` events with a replica per side, coalescing and chunks. Offered in `hello`'s `support` next to 1; a link speaks the highest both list.
+pub const V2: u32 = 2;
+
 /// What a `sub` or `unsub` names: one entity, or every entity under a prefix.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target { Id(String), Prefix(String) }
@@ -50,6 +53,8 @@ pub enum Op {
     Upgrade(Proposal),
     Upgraded(Proposal),
     UpgradeRefused { why: String },
+    /// v2: one piece of the JSON text of ONE prop's value that does not fit a frame; the link reassembles the pieces (`gen` names the value, `part` counts from 0 up to `of` - 1) before the replica sees a whole value
+    Chunk { id: String, r: f64, prop: String, gen: u64, part: u32, of: u32, data: String },
     /// an op this version does not know, kept as it came
     Unknown(J),
 }
@@ -177,11 +182,18 @@ impl Op {
             "changes" => Op::Changes { qid: text(m, name, "qid")?, since: number(m, name, "since")? },
             "resync" => Op::Resync { have: have(m, name)? },
             "pause" => Op::Pause { have: have(m, name)? },
+            "chunk" => {
+                let n = |k: &str| m.get(k).and_then(J::as_u64).ok_or_else(|| format!("`chunk` needs `{k}` (a non-negative integer)"));
+                let (part, of) = (u32::try_from(n("part")?).map_err(|_| "`part` is too big".to_string())?, u32::try_from(n("of")?).map_err(|_| "`of` is too big".to_string())?);
+                if of == 0 || part >= of { return Err("`chunk` needs `part` < `of`".into()); }
+                Op::Chunk { id: text(m, name, "id")?, r: number(m, name, "r")?, prop: text(m, name, "prop")?, gen: n("gen")?, part, of, data: text(m, name, "data")? }
+            }
             _ => Op::Unknown(j.clone()),
         })
     }
 
-    fn encode(&self) -> J {
+    /// The op as the JSON object the wire carries.
+    pub fn encode(&self) -> J {
         let mut m = Map::new();
         let op = |name: &str, m: &mut Map<String, J>| { let mut o = Map::new(); o.insert("op".into(), json!(name)); o.extend(std::mem::take(m)); J::Object(o) };
         match self {
@@ -232,6 +244,11 @@ impl Op {
             Op::Changes { qid, since } => { m.insert("qid".into(), json!(qid)); m.insert("since".into(), json!(since)); op("changes", &mut m) }
             Op::Resync { have } => { put_have(&mut m, have); op("resync", &mut m) }
             Op::Pause { have } => { put_have(&mut m, have); op("pause", &mut m) }
+            Op::Chunk { id, r, prop, gen, part, of, data } => {
+                m.insert("id".into(), json!(id)); m.insert("r".into(), json!(r)); m.insert("prop".into(), json!(prop)); m.insert("gen".into(), json!(gen));
+                m.insert("part".into(), json!(part)); m.insert("of".into(), json!(of)); m.insert("data".into(), json!(data));
+                op("chunk", &mut m)
+            }
             Op::Unknown(j) => j.clone(),
         }
     }

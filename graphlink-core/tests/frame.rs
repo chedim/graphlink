@@ -126,3 +126,10 @@ fn a_query_names_a_prefix_or_a_class_never_both() {
     assert!(Frame::decode(&json!({"v":1,"n":1,"ack":0,"ops":[{"op":"q","qid":"q"}]})).is_err());
     assert!(Frame::decode(&json!({"v":1,"n":1,"ack":0,"ops":[{"op":"q","qid":"q","prefix":"a","class":"B"}]})).is_err());
 }
+
+#[test]
+fn a_chunk_op_survives_encode_then_decode_and_has_its_wire_shape() {
+    let f = Frame { v: 2, n: 1, ack: 0, ops: vec![Op::Chunk { id: "a::B:c".into(), r: 5.0, prop: "text".into(), gen: 3, part: 1, of: 4, data: "piece".into() }] };
+    assert_eq!(roundtrip(&f), f);
+    assert_eq!(f.encode()["ops"][0], json!({"op": "chunk", "id": "a::B:c", "r": 5.0, "prop": "text", "gen": 3, "part": 1, "of": 4, "data": "piece"}));
+}

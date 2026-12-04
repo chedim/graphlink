@@ -43,6 +43,8 @@ impl Outbox {
         self.acked = ack;
         true
     }
+    /// The highest of our frames the peer has acknowledged.
+    pub fn acked_n(&self) -> u64 { self.acked }
     /// Frames sent and not yet acknowledged.
     pub fn unacked(&self) -> u64 { self.sent - self.acked }
 }
