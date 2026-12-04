@@ -187,6 +187,57 @@ fn a_reader_that_does_not_acknowledge_for_the_stall_time_is_dropped_as_overloade
 }
 
 #[test]
+fn acknowledgements_of_empty_frames_do_not_hide_unacknowledged_data() {
+    let (mut ol, mut rl) = connect(vec![1, 2], vec![1, 2]);
+    let mut w = World::default();
+    let mut owner = Owner::new(OwnerLimits { window: 1, ..limits() }, 2, 0.0);
+    let _ = ol.receive(rl.ack_frame().unwrap());
+    assert!(owner.check_stall(&mut ol, 0.0).is_none());
+    let empty1 = ol.ack_frame().unwrap();
+    let empty2 = ol.ack_frame().unwrap();
+    assert_eq!((empty1.n, empty2.n), (2, 3));
+    assert!(rl.receive(empty1).0.is_empty());
+    let partial_ack = rl.ack_frame().unwrap();
+    assert_eq!(partial_ack.ack, 2);
+    assert!(rl.receive(empty2).0.is_empty());
+    w.set("o::K:1", "v", json!(1));
+    sub_all(&mut owner, &w);
+    let data = owner.pump(&w, &mut ol, 0, 100.0);
+    assert_eq!(data.len(), 1);
+    assert_eq!(data[0].n, 4);
+    assert!(ol.receive(partial_ack).0.is_empty());
+    assert!(owner.check_stall(&mut ol, 159.0).is_none());
+    assert!(owner.check_stall(&mut ol, 160.0).is_some());
+}
+
+#[test]
+fn cumulative_ack_across_empty_frames_releases_only_covered_data() {
+    let (mut ol, mut rl) = connect(vec![1, 2], vec![1, 2]);
+    let mut w = World::default();
+    w.set("o::K:1", "v", json!(1)); w.set("o::K:2", "v", json!(2));
+    let mut owner = Owner::new(OwnerLimits { window: 1, ..limits() }, 2, 0.0);
+    let _ = ol.receive(rl.ack_frame().unwrap());
+    sub_all(&mut owner, &w);
+    let first = owner.pump(&w, &mut ol, 0, 0.0);
+    assert_eq!(first.len(), 1);
+    assert!(owner.pump(&w, &mut ol, 0, 1.0).is_empty());
+    let empty = ol.ack_frame().unwrap();
+    assert_eq!(empty.n, first[0].n + 1);
+    let mut replica = Replica::new(reader_limits());
+    deliver(first, &mut rl, &mut replica);
+    assert!(rl.receive(empty).0.is_empty());
+    let ack = rl.ack_frame().unwrap();
+    assert_eq!(ack.ack, 3);
+    assert!(ol.receive(ack).0.is_empty());
+    assert_eq!(ol.peer_acked(), 3);
+    let second = owner.pump(&w, &mut ol, 0, 2.0);
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].n, 4);
+    deliver(second, &mut rl, &mut replica);
+    assert_eq!(replica.get("o::K:2").unwrap().props["v"], json!(2));
+}
+
+#[test]
 fn a_value_larger_than_a_frame_is_chunked_by_the_owner_and_reassembled_whole_by_the_replica() {
     let (mut ol, mut rl) = connect(vec![1, 2], vec![1, 2]);
     let mut w = World::default(); let mut replica = Replica::new(reader_limits());

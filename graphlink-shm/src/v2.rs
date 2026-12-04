@@ -112,14 +112,11 @@ impl Side {
         out
     }
 
-    /// One turn: the frames the dirty set makes (while the ring's queue is under the bound and the window is open), an ack-only frame when frames were taken and nothing else went out, and the
-    /// stall rule. `took`: whether frames arrived from the seat this turn. A stall is an error (the seat was told `bye overloaded`).
-    pub fn drive(&mut self, ctl: &mut Shm, link: &mut Link, now: f64, took: bool) -> Result<(), String> {
+    pub fn drive(&mut self, ctl: &mut Shm, link: &mut Link, now: f64, _took: bool) -> Result<(), String> {
         let io = |e: String| format!("the control rings: {e}");
         let frames = self.owner.pump(&self.world, link, ctl.pending_bytes(), now);
-        let sent = !frames.is_empty();
         for f in frames { ctl.send(&f).map_err(io)?; }
-        if took && !sent && link.is_open() { let f = link.ack_frame()?; ctl.send(&f).map_err(io)?; }
+        if link.ack_due() && link.is_open() { let f = link.ack_frame()?; ctl.send(&f).map_err(io)?; }
         ctl.flush();
         if let Some(bye) = self.owner.check_stall(link, now) { let _ = ctl.send(&bye); ctl.flush(); return Err("the seat did not acknowledge frames for too long: overloaded".into()); }
         Ok(())

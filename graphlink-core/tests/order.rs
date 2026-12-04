@@ -44,6 +44,39 @@ fn an_outbox_numbers_its_frames_from_one_and_carries_what_the_inbox_has_taken() 
 }
 
 #[test]
+fn cumulative_ack_counts_nonempty_frames_without_losing_wire_counters() {
+    let inbox = Inbox::default();
+    let mut out = Outbox::default();
+    for ops in [vec![], vec![Op::Bye { why: "a".into() }], vec![], vec![Op::Bye { why: "b".into() }], vec![]] {
+        out.frame(VERSION, &inbox, ops);
+    }
+    assert_eq!((out.unacked(), out.outstanding(), out.acked_nonempty()), (5, 2, 0));
+    assert!(out.acked(1));
+    assert_eq!((out.unacked(), out.outstanding(), out.acked_nonempty()), (4, 2, 0));
+    assert!(out.acked(3));
+    assert_eq!((out.unacked(), out.outstanding(), out.acked_nonempty()), (2, 1, 1));
+    assert!(!out.acked(2));
+    assert!(!out.acked(6));
+    assert_eq!((out.unacked(), out.outstanding(), out.acked_nonempty()), (2, 1, 1));
+    assert!(out.acked(5));
+    assert_eq!((out.unacked(), out.outstanding(), out.acked_nonempty()), (0, 0, 2));
+}
+
+#[test]
+fn partial_ack_trims_a_merged_range_and_is_idempotent_across_multiple_ranges() {
+    let inbox = Inbox::default();
+    let mut out = Outbox::default();
+    for n in 1..=8 {
+        let ops = if n == 4 || n == 7 { vec![] } else { vec![Op::Bye { why: "test".into() }] };
+        assert_eq!(out.frame(VERSION, &inbox, ops).n, n);
+    }
+    for (ack, outstanding, acked) in [(2, 4, 2), (2, 4, 2), (5, 2, 4), (5, 2, 4), (8, 0, 6), (8, 0, 6)] {
+        assert!(out.acked(ack));
+        assert_eq!((out.acked_n(), out.unacked(), out.outstanding(), out.acked_nonempty()), (ack, 8 - ack, outstanding, acked));
+    }
+}
+
+#[test]
 fn the_outbox_counts_how_many_frames_the_peer_has_not_acknowledged() {
     let inbox = Inbox::default();
     let mut out = Outbox::default();

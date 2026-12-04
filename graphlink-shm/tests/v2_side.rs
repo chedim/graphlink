@@ -121,6 +121,41 @@ fn what_the_seat_sends_is_read_from_the_replica_and_an_ack_is_sent_with_nothing_
 }
 
 #[test]
+fn unknown_only_frame_is_acknowledged_without_an_event_or_ack_loop() {
+    let mut r = rig("unknown");
+    let mut side = Side::new(params(), r.peer_ring.frame_limit(), 2, 0.0);
+    r.seat_says(vec![Op::Unknown(json!({"op": "future"}))]);
+    r.peer_turn(&mut side, 0.0).unwrap();
+    assert_eq!(r.seat_takes(), (1, 0, 0));
+    assert_eq!(r.seat.outstanding(), 0);
+    r.seat_says(vec![]);
+    r.peer_turn(&mut side, 1.0).unwrap();
+    assert_eq!(r.seat_takes(), (0, 0, 0));
+}
+
+#[test]
+fn ack_only_idle_then_published_data_works_with_small_and_normal_windows() {
+    for window in [1, 64] {
+        let mut r = rig(&format!("idle{window}"));
+        let mut side = Side::new(V2Params { window, stall_s: 5.0, ..params() }, r.peer_ring.frame_limit(), 2, 0.0);
+        r.seat_says(vec![Op::Sub { target: Target::Prefix("p::".into()), props: None, limit: None }]);
+        r.peer_turn(&mut side, 0.0).unwrap();
+        assert_eq!(r.seat_takes(), (1, 0, 0));
+        r.peer_turn(&mut side, 10.0).unwrap();
+        assert_eq!(r.seat_takes(), (0, 0, 0));
+        side.publish("p::Doc:1", "n", &json!(1));
+        r.peer_turn(&mut side, 11.0).unwrap();
+        assert_eq!(r.seat_takes(), (1, 1, 1));
+        assert_eq!(r.replica.get("p::Doc:1").unwrap().props["n"], json!(1));
+        r.seat_says(vec![]);
+        r.peer_turn(&mut side, 12.0).unwrap();
+        assert_eq!(r.seat_takes(), (0, 0, 0));
+        r.peer_turn(&mut side, 20.0).unwrap();
+        assert_eq!(r.seat_takes(), (0, 0, 0));
+    }
+}
+
+#[test]
 fn a_seat_that_stops_acknowledging_is_dropped_as_overloaded_after_stall_s() {
     let mut r = rig("stall");
     let mut side = Side::new(V2Params { stall_s: 5.0, ..params() }, r.peer_ring.frame_limit(), 2, 0.0);

@@ -34,13 +34,14 @@ The unit of ordering is the **frame**, a JSON object (the CBOR encoding for devi
 - **Unknown is ignored, never an error.** A receiver ignores unknown fields of a known op, and keeps an op it does not know as `Op::Unknown` (the original JSON) so it can pass it on or drop it. A device that does not implement an op answers `refused: unsupported` when the op expects an answer.
 - **A frame that is not a JSON object with an `ops` array, or an op that is not an object with an `op` string, or a known op with a required field missing or of the wrong type, is a decode error** (the receiver closes the link with `bye`).
 - **Version negotiation.** A `hello` lists every version its sender speaks in `support`. The receiver picks the HIGHEST version both speak and writes every later frame in that version. If there is none, it answers `failed` with its own `support` and closes; the sender may retry with a version from that list. The `hello` itself is written in the highest version its sender speaks, so a peer that speaks only older versions can still decode it (a `hello` is decodable by every version: it is the one op whose shape never changes).
-- This slice has one version, `1`. A second version, events only between local peers (shared state as `val` events instead of the cell table), is a design: [events-v2.md](events-v2.md); it would use this negotiation (`support: [1, 2]`) and change none of the ops above.
+- Version 1 remains the default. Version 2 is offered by configured peers (`support: [1, 2]`); its event transport and migration status are in [events-v2.md](events-v2.md).
 
 ## Ordering (`n` and `ack`)
 
 - Each side numbers the frames it sends 1, 2, 3, ... (`n`) and puts the highest `n` it has taken from the peer in `ack` (0 before any). Frames of one link are processed in `n` order.
 - A frame whose `n` is not above the highest taken is a **duplicate** (a retried request) and is dropped. A frame whose `n` skips one is a **gap**: it is not taken, and the receiver is told which `n` was expected. What a gap means (ask again, resync, close) is the engine's decision; the counters only report it.
-- `ack` only moves forward and never names a frame that was not sent; an ack that does either is ignored by the sender (`Outbox::acked` says so).
+- `ack` only moves forward and never names a frame that was not sent; an ack that does either is ignored by the sender (`Outbox::acked` says so). It cumulatively covers all frames up to that number, including empty frames.
+- An accepted nonempty v2 frame needs an acknowledgement even if all its ops are unknown and no events are emitted. An ACK-only frame has empty `ops`, consumes a sequence number and is not itself answered with an ACK-only frame. `unacked()` counts every frame not yet acknowledged; `outstanding()` counts only nonempty frames. The v2 owner's window and stall rule use the latter; progress means acknowledging a nonempty frame.
 - How many frames may be unacknowledged before the sender stops (the window) is not set here: it is a number for the operator.
 
 ## Upgrade (moving a link to another transport or encoding)

@@ -94,10 +94,10 @@ impl Owner {
     /// The frames to send now: while the transport's queue (`pending_bytes`, what it holds unsent) is under `queue_bytes` and fewer than `window` frames are unacknowledged, the next
     /// piece of a chunked value or the next dirty entity, as its CURRENT value. What does not go stays dirty and is read again when it is its turn.
     pub fn pump(&mut self, state: &dyn State, link: &mut Link, pending_bytes: usize, now: f64) -> Vec<Frame> {
-        if link.unacked() == 0 { self.progress_at = now; }
+        if link.outstanding() == 0 { self.progress_at = now; self.last_acked = link.acked_nonempty(); }
         let mut out = vec![];
         let mut bytes = pending_bytes;
-        while bytes < self.limits.queue_bytes && link.unacked() < self.limits.window {
+        while bytes < self.limits.queue_bytes && link.outstanding() < self.limits.window {
             let frames_ops: Vec<Vec<Op>> = if let Some(c) = self.chunks.pop_front() { vec![vec![c]] }
                 else if let Some(eid) = self.dirty.iter().next().cloned() { self.dirty.remove(&eid); self.entity_ops(state, &eid) }
                 else { break };
@@ -163,9 +163,9 @@ impl Owner {
     /// The stalled-reader rule, on the caller's clock: with frames outstanding and the peer's `ack` not advancing for `stall_s`, the `bye {overloaded}` frame to send (the link is closed;
     /// the reader reconnects and resyncs by replay). Nothing outstanding is never a stall.
     pub fn check_stall(&mut self, link: &mut Link, now: f64) -> Option<Frame> {
-        let acked = link.peer_acked();
+        let acked = link.acked_nonempty();
         if acked > self.last_acked { self.last_acked = acked; self.progress_at = now; }
-        if link.unacked() == 0 { self.progress_at = now; return None; }
+        if link.outstanding() == 0 { self.progress_at = now; return None; }
         if now - self.progress_at >= self.limits.stall_s { Some(link.bye("overloaded")) } else { None }
     }
 }

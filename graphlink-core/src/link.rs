@@ -41,10 +41,10 @@ enum State { Idle, Opening, Open, Closed }
 #[derive(Clone, Debug, PartialEq)]
 enum Upgrade { None, Proposed(Proposal), Incoming(Proposal) }
 
-pub struct Link { token: Option<String>, me: Me, state: State, version: u32, hello_seen: bool, inbox: Inbox, outbox: Outbox, upgrade: Upgrade }
+pub struct Link { token: Option<String>, me: Me, state: State, version: u32, hello_seen: bool, inbox: Inbox, outbox: Outbox, received_nonempty: u64, upgrade: Upgrade }
 
 impl Link {
-    pub fn new(me: Me) -> Link { Link { token: None, me, state: State::Idle, version: VERSION, hello_seen: false, inbox: Inbox::default(), outbox: Outbox::default(), upgrade: Upgrade::None } }
+    pub fn new(me: Me) -> Link { Link { token: None, me, state: State::Idle, version: VERSION, hello_seen: false, inbox: Inbox::default(), outbox: Outbox::default(), received_nonempty: 0, upgrade: Upgrade::None } }
 
     /// The credential this side puts in its `hello` (a JWT string); the receiving side checks it, the link only carries it.
     pub fn with_token(mut self, token: String) -> Link { self.token = Some(token); self }
@@ -75,6 +75,12 @@ impl Link {
 
     /// Frames sent and not yet acknowledged by the peer.
     pub fn unacked(&self) -> u64 { self.outbox.unacked() }
+
+    pub fn ack_due(&self) -> bool { self.received_nonempty > self.outbox.carried_ack() }
+
+    pub fn outstanding(&self) -> u64 { self.outbox.outstanding() }
+
+    pub fn acked_nonempty(&self) -> u64 { self.outbox.acked_nonempty() }
 
     /// The highest of our frames the peer has acknowledged.
     pub fn peer_acked(&self) -> u64 { self.outbox.acked_n() }
@@ -121,6 +127,7 @@ impl Link {
             Take::Accept => {}
         }
         self.outbox.acked(frame.ack);
+        if !frame.ops.is_empty() { self.received_nonempty = frame.n; }
         let mut events = vec![];
         let mut reply = None;
         for op in frame.ops {
