@@ -49,6 +49,7 @@ Not built yet: CBOR encoding of whole frames (the value coder itself is built; t
 | `graphlink-anthropic` | `graphlink-anthropic serve --peer <name> ...`: the Anthropic Messages API, called directly (no CLI), as a model backend of a seat, a peer over shared memory (the request, tool, turn, response cycle only; no loop). One HTTP call per round through the system `curl`. Written, tested against a fake server only, not yet published: [docs/anthropic-peer.md](docs/anthropic-peer.md) |
 | `graphlink-openai` | `graphlink-openai serve --peer <name> ...`: any OpenAI-compatible chat completions server as a model backend of a seat, a peer over shared memory (the request, tool, turn, response cycle only; the call is made by the system `curl`). Written, tested against a fake server only, not yet published: [docs/openai-peer.md](docs/openai-peer.md) |
 | `graphlink-store-bridge` | a library: a read-only window of a store made with the crates.io crate `graphlink` (Rylan12's in-memory typed store, **not this project**; this project's crates are `graphlink-core`, `-shm`, ...) onto a seat, a peer over shared memory: each row is an entity `<ns>::<Model>:<id>`, each field a cell, a relation the id of the related entity. The schema is a compile-time macro, so the owner of the schema writes a small `Mirror` for it; `examples/library` does it for that crate's README store. Written, tested against a fake seat only, not yet published: [docs/store-bridge.md](docs/store-bridge.md) |
+| `graphlink-os` | `graphlink-os serve --peer <name> ...`: a read-only, reactive window of the HOST's OS onto a seat, a peer over shared memory. The host itself, its CPUs, memory, mounts (filesystems), network interfaces and processes are entities `<ns>::<Class>:<key>` (one per observed thing), each with `observed_at`/`source`; only what changed is published (an unchanged cell keeps its revision) and what is gone is retired. The namespace defaults to a per-host `os.<host>`, so several instances (several machines) never collide. Read-only except `Shell:main.cmd`, the host's one open `bash` (its state persists, it is opened again if it dies; its output is `Shell:main.out`). Written, tested on macOS, not yet published: [docs/osgraph.md](docs/osgraph.md) |
 
 ## The `graphlink` tool
 
@@ -70,6 +71,7 @@ cargo install graphlink-bridge       # the bridge between a seat and a remote
 cargo install graphlink-claude       # Claude Code as a seat's model, a peer over shared memory (not yet released)
 cargo install graphlink-anthropic    # the Anthropic Messages API as a seat's model, a peer over shared memory (not yet released)
 cargo install graphlink-openai       # an OpenAI-compatible server as a seat's model, a peer over shared memory (not yet released)
+cargo install graphlink-os           # the host's OS (cpu, memory, mounts, network, processes) as a read-only peer of a seat (not yet released)
 ```
 
 Or as a git dependency pinned to a commit: `graphlink-core = { git = "https://github.com/chedim/graphlink", rev = "<commit>" }`.

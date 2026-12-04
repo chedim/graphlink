@@ -261,6 +261,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "graphlink-os"
+version = "0.1.6"
+dependencies = [
+ "graphlink-core",
+ "graphlink-shm",
+ "libc",
+ "serde_json",
+]
+
+[[package]]
 name = "graphlink-react"
 version = "0.1.6"
 dependencies = [
