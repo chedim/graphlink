@@ -4,6 +4,7 @@
 //! The model's SHELL is the OS peer's one open `bash` (`sh.rs`): the model asks with `<sh>..</sh>`, the answer comes in the next window once. Sans-I/O like the peer: `tick` is called by whoever owns the thread and never blocks.
 use crate::http::{Ev, Run, STATUS_MARK};
 use crate::peer::Peer;
+use crate::runs::Runs;
 use crate::sh::{extract_sh, Sh};
 use crate::wire::{build_body, Msg, Stream};
 use graphlink_core::frame::{Op, Target};
@@ -82,6 +83,7 @@ pub struct Handler {
     n: u64,
     /// the model's shell: commands asked for, the one in flight, answers not yet shown
     sh: Sh,
+    runs: Runs,
     /// the person's messages not yet answered (eid, text): said again in every window until the feed shows them delivered
     owed: Vec<(String, String)>,
 }
@@ -89,7 +91,7 @@ pub struct Handler {
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
         let sh = Sh::new(&cfg.os_ns, &cfg.ns);
-        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, owed: Vec::new() }
+        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new() }
     }
 
     fn key(&self) -> Result<Option<String>, String> {
@@ -111,6 +113,11 @@ impl Handler {
         // the shell: start the next command, or see whether the clifflet that is out has answered
         if self.sh.busy() {
             let ops = self.sh.step(&|e, p| peer.read(e, p).ok().flatten());
+            if !ops.is_empty() { peer.send(ops)?; }
+        }
+        // the model's own clifflets: retired once the seat has answered them (their slots come back)
+        if self.runs.waiting() > 0 {
+            let ops = self.runs.step(&|e, p| peer.read(e, p).ok().flatten());
             if !ops.is_empty() { peer.send(ops)?; }
         }
         // the seat's answer to our changes request: the feed rows become the window, and a call begins
@@ -192,9 +199,11 @@ impl Handler {
         if let Some(block) = extract_run(&reply) {
             self.n += 1;
             let run = format!("{}{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0), self.n);
+            let id = format!("membrane::Cliff:{}:{run}", self.cfg.ns);
+            self.runs.add(id.clone());
             peer.send(vec![Op::Wr {
                 wid: format!("w{run}"),
-                id: format!("membrane::Cliff:{}:{run}", self.cfg.ns),
+                id,
                 prop: "code".into(),
                 value: json!(block),
             }])?;
