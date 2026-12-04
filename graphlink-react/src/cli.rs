@@ -9,6 +9,8 @@ pub struct Serve {
     pub peer: String,
     /// The namespace this peer owns (`<ns>::Reply:<id>`, `<ns>::Chunk:<id>:<k>`).
     pub ns: String,
+    /// The namespace of the OS peer whose `Shell:main` is the model's shell (no default: the seat's `peers` fact names it).
+    pub os_ns: String,
     /// The `curl` executable.
     pub curl_bin: String,
     /// The server's base URL: calls go to `<base-url>/chat/completions`.
@@ -26,7 +28,7 @@ pub struct Serve {
     pub token_file: Option<String>,
 }
 
-const VALUED: [&str; 15] = ["--peer", "--ns", "--curl-bin", "--base-url", "--model", "--key-env", "--slots", "--key-cap", "--val-cap", "--epoch", "--spins", "--depth", "--nap-ms", "--term-wait-ms", "--token-file"];
+const VALUED: [&str; 16] = ["--peer", "--ns", "--os-ns", "--curl-bin", "--base-url", "--model", "--key-env", "--slots", "--key-cap", "--val-cap", "--epoch", "--spins", "--depth", "--nap-ms", "--term-wait-ms", "--token-file"];
 
 pub fn parse(args: &[String]) -> Result<Serve, String> {
     let mut got: HashMap<&str, &str> = HashMap::new();
@@ -46,7 +48,7 @@ pub fn parse(args: &[String]) -> Result<Serve, String> {
         v.parse::<T>().map_err(|_| format!("{o}: {v:?} is not a number"))
     }
     Ok(Serve {
-        peer: text("--peer")?, ns: text("--ns")?, curl_bin: text("--curl-bin")?, base_url: text("--base-url")?, model: text("--model")?,
+        peer: text("--peer")?, ns: text("--ns")?, os_ns: text("--os-ns")?, curl_bin: text("--curl-bin")?, base_url: text("--base-url")?, model: text("--model")?,
         key_env: got.get("--key-env").filter(|v| !v.is_empty()).map(|v| v.to_string()),
         numbers: Numbers { slots: num(&got, "--slots")?, key_cap: num(&got, "--key-cap")?, val_cap: num(&got, "--val-cap")?, epoch: num(&got, "--epoch")?, spins: num(&got, "--spins")?, depth: num(&got, "--depth")? },
         nap_ms: num(&got, "--nap-ms")?, term_wait_ms: num(&got, "--term-wait-ms")?, die_with_parent, token_file: got.get("--token-file").map(|v| v.to_string()),

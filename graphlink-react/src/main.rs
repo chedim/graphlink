@@ -22,7 +22,7 @@ fn serve(args: &[String]) -> ! {
         let token = std::fs::read_to_string(path).unwrap_or_else(|e| fail(&format!("cannot read the token file {path}: {e}")));
         peer = peer.with_token(token.trim().to_string());   // never printed
     }
-    let mut handler = Handler::new(Config { ns: cfg.ns.clone(), curl_bin: cfg.curl_bin.clone(), base_url: cfg.base_url.clone(), model: cfg.model.clone(), key_env: cfg.key_env.clone(), term_wait: Duration::from_millis(cfg.term_wait_ms) });
+    let mut handler = Handler::new(Config { ns: cfg.ns.clone(), os_ns: cfg.os_ns.clone(), curl_bin: cfg.curl_bin.clone(), base_url: cfg.base_url.clone(), model: cfg.model.clone(), key_env: cfg.key_env.clone(), term_wait: Duration::from_millis(cfg.term_wait_ms) });
     eprintln!("graphlink-react: serving {} as {} (model {} at {})", cfg.peer, cfg.ns, cfg.model, cfg.base_url);
     loop {
         if let Err(e) = handler.tick(&mut peer) { handler.shutdown(); fail(&e); }
@@ -35,6 +35,6 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("serve") => serve(&args[1..]),
-        _ => fail("usage: graphlink-react serve --peer <name> --ns <namespace> --curl-bin <path> --base-url <url> --model <name> [--key-env <VAR>] --slots <n> --key-cap <n> --val-cap <n> --epoch <n> --spins <n> --depth <n> --nap-ms <n> --term-wait-ms <n> [--token-file <path>] [--die-with-parent]"),
+        _ => fail("usage: graphlink-react serve --peer <name> --ns <namespace> --os-ns <the OS peer's namespace> --curl-bin <path> --base-url <url> --model <name> [--key-env <VAR>] --slots <n> --key-cap <n> --val-cap <n> --epoch <n> --spins <n> --depth <n> --nap-ms <n> --term-wait-ms <n> [--token-file <path>] [--die-with-parent]"),
     }
 }
