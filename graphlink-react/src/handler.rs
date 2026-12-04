@@ -114,19 +114,17 @@ pub struct Handler {
     /// when a waiting message with no fresh change may retry the model
     next_retry: Instant,
     /// the time (epoch seconds) of the newest message the mind counts as activity (its own nudges are not), and how many idle nudges it has sent since then
-    /// the time (epoch seconds) of the newest activity the mind counts as a message: a chat message's `at`, or the mind's own last answer (`last_action`); and the idle schedule that hangs off it.
+    /// the time (epoch seconds) of the person's last message, and the idle schedule that hangs off it (the mind's own replies and nudges never move it).
     last_activity: f64,
     nudge_level: usize,
-    /// the time (epoch seconds) of the mind's own last answer (its replies carry no `at` of their own), counted as activity.
-    last_action: f64,
-    /// true once the mind has seen a message arrive while it ran: only then may it nudge, so a start on an already-quiet chat does not fire.
+    /// true once the person has spoken while the mind ran: only then may it nudge, so a start on an already-quiet chat does not fire.
     seen_live: bool,
 }
 
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
         let sh = Sh::new(&cfg.os_ns, &cfg.ns);
-        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), last_activity: 0.0, nudge_level: 0, last_action: 0.0, seen_live: false }
+        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), last_activity: 0.0, nudge_level: 0, seen_live: false }
     }
 
     fn key(&self) -> Result<Option<String>, String> {
@@ -184,20 +182,25 @@ impl Handler {
         Ok(events)
     }
 
-    /// The idle nudge (#1143): after the chat goes quiet, the mind posts how long it has been -- at 1 minute, then 5, then every 15 (5 + 15k). "Activity" is the newest of a chat message's `at`
-    /// and the mind's own last answer; a start on an already-quiet chat does not nudge (`seen_live`), and the mind's own nudges are not activity.
+    /// The idle nudge (#1143): after the chat goes quiet, the mind posts how long it has been -- at 1 minute, then 5, then every 15 (5 + 15k). "Quiet" is the time since the PERSON's last message
+    /// (the mind's own replies and nudges do not reset it, so it cannot loop); a start on an already-quiet chat does not nudge (`seen_live`).
     fn nudge(&mut self, peer: &mut Peer, scan: &[(String, String, J)]) -> Result<(), String> {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
-        let mut msg = 0.0f64;
+        let mut msgs: std::collections::BTreeMap<String, (f64, Option<String>)> = std::collections::BTreeMap::new();
         for (eid, prop, val) in scan {
-            if prop != "at" || eid.contains("nudge") { continue; }
-            if let Some(t) = val.as_f64() { if t > msg { msg = t; } }
+            if eid.contains("nudge") { continue; }
+            let e = msgs.entry(eid.clone()).or_insert((0.0, None));
+            match prop.as_str() {
+                "at" => { if let Some(t) = val.as_f64() { e.0 = t; } }
+                "sent_by" => { e.1 = val.as_str().map(str::to_string); }
+                _ => {}
+            }
         }
-        let reference = msg.max(self.last_action);
+        let reference = msgs.values().filter(|(_, by)| by.is_none()).map(|(at, _)| *at).fold(0.0f64, f64::max);   // the person's last message
         if reference <= 0.0 { return Ok(()); }
         if self.last_activity == 0.0 { self.last_activity = reference; return Ok(()); }   // startup: take the baseline, do not nudge
-        if reference > self.last_activity { self.last_activity = reference; self.nudge_level = 0; self.seen_live = true; return Ok(()); }   // a new message (or the mind answered): reset
-        if !self.seen_live { return Ok(()); }   // started on a quiet chat: never nudge until it has seen activity
+        if reference > self.last_activity { self.last_activity = reference; self.nudge_level = 0; self.seen_live = true; return Ok(()); }   // the person spoke: reset
+        if !self.seen_live { return Ok(()); }   // started on a quiet chat: never nudge until the person has spoken
         let idle_min = (now - reference) / 60.0;
         if idle_min >= nudge_threshold(self.nudge_level) {
             while idle_min >= nudge_threshold(self.nudge_level) { self.nudge_level += 1; }   // skip every threshold already crossed: nudge once, then resume the schedule
@@ -269,7 +272,6 @@ impl Handler {
     /// The call is over: the reply's `<run>` block (if any) goes to the seat's peer clifflet runner; the cursor advances past the rows shown.
     fn complete(&mut self, peer: &mut Peer) -> Result<(), String> {
         let c = self.call.take().expect("call");
-        self.last_action = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);   // the mind answered: that is activity for the idle nudge
         if let Some(s) = c.status { if !(200..300).contains(&s) { eprintln!("graphlink-react: {}", self.mask(&http_error(s, &c.body))); } }
         let reply = c.stream.text.clone();
         self.sh.push(extract_sh(&reply));
