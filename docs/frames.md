@@ -34,7 +34,7 @@ The unit of ordering is the **frame**, a JSON object (the CBOR encoding for devi
 - **Unknown is ignored, never an error.** A receiver ignores unknown fields of a known op, and keeps an op it does not know as `Op::Unknown` (the original JSON) so it can pass it on or drop it. A device that does not implement an op answers `refused: unsupported` when the op expects an answer.
 - **A frame that is not a JSON object with an `ops` array, or an op that is not an object with an `op` string, or a known op with a required field missing or of the wrong type, is a decode error** (the receiver closes the link with `bye`).
 - **Version negotiation.** A `hello` lists every version its sender speaks in `support`. The receiver picks the HIGHEST version both speak and writes every later frame in that version. If there is none, it answers `failed` with its own `support` and closes; the sender may retry with a version from that list. The `hello` itself is written in the highest version its sender speaks, so a peer that speaks only older versions can still decode it (a `hello` is decodable by every version: it is the one op whose shape never changes).
-- This slice has one version, `1`.
+- This slice has one version, `1`. A second version, events only between local peers (shared state as `val` events instead of the cell table), is a design: [events-v2.md](events-v2.md); it would use this negotiation (`support: [1, 2]`) and change none of the ops above.
 
 ## Ordering (`n` and `ack`)
 
