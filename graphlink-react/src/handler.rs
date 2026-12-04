@@ -190,10 +190,10 @@ impl Handler {
             if let Some(t) = val.as_f64() { if t > last { last = t; } }
         }
         if last <= 0.0 { return Ok(()); }
-        if last > self.last_activity { self.last_activity = last; self.nudge_level = 0; }
+        if last > self.last_activity { self.last_activity = last; self.nudge_level = 0; return Ok(()); }   // a newer message (or the replica filling in at the start): reset, do not nudge this tick
         let idle_min = (now - last) / 60.0;
         if idle_min >= nudge_threshold(self.nudge_level) {
-            self.nudge_level += 1;
+            while idle_min >= nudge_threshold(self.nudge_level) { self.nudge_level += 1; }   // skip every threshold already crossed: nudge once, then resume the schedule
             self.post_nudge(peer, now, idle_min.floor() as i64)?;
         }
         Ok(())
