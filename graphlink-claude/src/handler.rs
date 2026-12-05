@@ -91,6 +91,10 @@ pub struct Handler {
 /// the characters kept at each end of a tool result handed to the CLI: the number the seat's door used (`mc_w_cap`, 8192, operator 2026-11-13), moved here
 const RESULT_CAP: usize = 8192;
 
+/// how long, before a new round re-arms, the peer waits for a second tool call of the step a CLI made two calls in: it arrives while the first is held (child -> shim -> the peer), and is errored. The measured CLI
+/// calls one at a time, so this window sees nothing on the usual path (an operator's number, flagged).
+const LATE_CALL_WINDOW: Duration = Duration::from_millis(50);
+
 struct Req { rid: String, mid: String, n: u32, model: Option<String>, system: String, user: Option<String>, specs: Vec<J>, results: Vec<String> }
 enum Read { Wait, Aborted, Failed(String), Ready(Req) }
 
@@ -220,6 +224,17 @@ impl Handler {
         if req.results.len() != a.held.len() {
             return Err(format!("round {} ends with {} tool results but the run holds {} calls", req.n, req.results.len(), a.held.len()));
         }
+        // A CLI that called two tools at once (not the measured one) sent the second call while the first was held: it belongs to the step that just ended, so it is errored, never held in this new
+        // round. The measured CLI sends its next call only AFTER its first result, so nothing is pending here; give a brief window for a concurrent one to arrive (child -> shim -> us) before re-arming.
+        let until = Instant::now() + LATE_CALL_WINDOW;
+        loop {
+            let ev = { let a = self.active.get_mut(&req.mid).expect("active"); a.session.rx.try_recv() };
+            match ev {
+                Ok(ev) => { self.event(peer, &req.mid, ev)?; }
+                Err(_) => { if Instant::now() >= until { break; } std::thread::sleep(Duration::from_millis(2)); }
+            }
+        }
+        let a = self.active.get_mut(&req.mid).expect("active");
         for (id, text) in a.held.iter().zip(req.results.iter()) { a.session.answer(*id, &crate::cap::cap_result(text, RESULT_CAP), false)?; }
         a.held.clear(); a.calls.clear(); a.awaiting = false;
         a.req = eid.to_string(); a.round = Round::new(req.n, req.rid.clone());
