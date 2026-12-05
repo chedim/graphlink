@@ -49,6 +49,9 @@ impl Shell {
     /// Whether the process is still there (it has not exited).
     pub fn alive(&self) -> bool { self.child.lock().unwrap_or_else(|x| x.into_inner()).try_wait().ok().flatten().is_none() }
 
+    /// The shell process id: a running line's processes are its children, so signalling them cannot touch the shell itself.
+    pub fn pid(&self) -> i32 { self.child.lock().unwrap_or_else(|x| x.into_inner()).id() as i32 }
+
     /// Whether `text` parses as shell (`bash -n`): `Ok`, or the parser's words.
     pub fn parses(text: &str) -> Result<(), String> {
         let o = Command::new("bash").arg("-n").arg("-c").arg(text).stdin(Stdio::null()).output().map_err(|e| format!("cannot check the line: {e}"))?;

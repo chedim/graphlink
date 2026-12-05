@@ -9,6 +9,7 @@ use graphlink_core::link::Event;
 use crate::shell::Said;
 use serde_json::{json, Value as J};
 use std::collections::{HashSet, VecDeque};
+use std::time::{Duration, Instant};
 
 pub struct Bridge {
     pub peer: Peer,
@@ -18,6 +19,11 @@ pub struct Bridge {
     shell: Option<Shell>,
     /// the lines handed to the shell and not answered, in order: (the sequence number, the writer's id for it)
     pending: VecDeque<(i64, String)>,
+    /// how long one line may run before its processes are signalled (the seat is otherwise left waiting for ever on a line that never ends)
+    line_timeout: Duration,
+    /// the line at the front of `pending` and when it started, and the one already signalled (so it is not signalled every turn)
+    running_since: Option<(i64, Instant)>,
+    signalled: Option<i64>,
     /// the sequence of the last line numbered: it starts at the wall clock (milliseconds), so a peer that started later numbers later and a reader waiting for a line never mistakes an old answer for its own
     seq: i64,
     /// the most bytes of one line's stdout and of its stderr that are published (the owner's number: a long output is cut in the middle and says so)
@@ -30,11 +36,14 @@ impl Bridge {
     pub fn new(peer: Peer, ns: &str, sources: Vec<Box<dyn Source>>) -> Bridge {
         let shell = match Shell::open("bash") { Ok(s) => Some(s), Err(e) => { eprintln!("graphlink-os: no shell: {e}"); None } };
         let seq = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
-        Bridge { peer, ns: ns.to_string(), sources, warned: HashSet::new(), shell, pending: VecDeque::new(), seq, cap: usize::MAX, last: None }
+        Bridge { peer, ns: ns.to_string(), sources, warned: HashSet::new(), shell, pending: VecDeque::new(), line_timeout: Duration::from_secs(60), running_since: None, signalled: None, seq, cap: usize::MAX, last: None }
     }
 
     /// The most bytes of one line's stdout (and of its stderr) that are published.
     pub fn with_shell_cap(mut self, bytes: usize) -> Bridge { self.cap = bytes; self }
+
+    /// How long one line may run before the bridge signals its processes (so a line that never ends does not leave the seat waiting for ever).
+    pub fn with_line_timeout(mut self, d: Duration) -> Bridge { self.line_timeout = d; self }
 
     fn shell_eid(&self) -> String { format!("{}::Shell:main", self.ns) }
 
@@ -48,9 +57,26 @@ impl Bridge {
                 self.peer.reply(wid, refused)?;
             }
         }
-        if self.peer.is_open() { self.sync(now); }
+        if self.peer.is_open() { self.watch_timeout(); self.sync(now); }
         if let Err(e) = self.peer.after(seen) { self.warn("reclaim", &format!("reclaiming slots: {e}")); }
         Ok(())
+    }
+
+    /// A line that runs past the owner's time: signal the processes of the line at the front of `pending` (the shell's children, never the shell), ONCE, so the shell finishes the line (with what it
+    /// said and the signal's code) and the seat is answered instead of waiting for ever.
+    fn watch_timeout(&mut self) {
+        let now = Instant::now();
+        let Some(&(seq, _)) = self.pending.front() else { self.running_since = None; self.signalled = None; return; };
+        if self.running_since.map(|(s, _)| s) != Some(seq) { self.running_since = Some((seq, now)); self.signalled = None; }
+        let since = self.running_since.map(|(_, t)| t).unwrap_or(now);
+        if self.signalled == Some(seq) { return; }
+        if now.duration_since(since) >= self.line_timeout {
+            self.signalled = Some(seq);
+            if let Some(pid) = self.shell.as_ref().map(Shell::pid) {
+                let _ = std::process::Command::new("pkill").args(["-TERM", "-P", &pid.to_string()]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+                self.warn("timeout", &format!("a shell line ran past {} s: its processes were signalled; it is answered with what it said", self.line_timeout.as_secs()));
+            }
+        }
     }
 
     /// A forwarded write: the shell runs a `cmd` line (the receipt is `ok`); the answer is published on later turns. `cmd` is a text (a line), or `{"id": <text>, "text": <the line>}` -- the id comes

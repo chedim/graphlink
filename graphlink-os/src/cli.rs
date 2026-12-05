@@ -23,9 +23,11 @@ pub struct Serve {
     pub token_file: Option<String>,
     /// the four numbers of protocol v2 (docs/events-v2.md), all or none: with them this peer lists version 2 in its hello; none given, it speaks version 1 only
     pub v2: Option<graphlink_shm::v2::V2Params>,
+    /// how long one shell line may run before its processes are signalled (so a line that never ends does not leave the seat waiting for ever). The owner's number; 60 when not given.
+    pub line_timeout_s: f64,
 }
 
-const VALUED: [&str; 16] = ["--shell-cap", "--peer", "--ns", "--slots", "--key-cap", "--val-cap", "--epoch", "--spins", "--depth", "--nap-ms", "--max-procs", "--token-file", "--queue-bytes", "--window", "--stall-s", "--reassembly-bytes"];
+const VALUED: [&str; 17] = ["--shell-cap", "--peer", "--ns", "--slots", "--key-cap", "--val-cap", "--epoch", "--spins", "--depth", "--nap-ms", "--max-procs", "--token-file", "--queue-bytes", "--window", "--stall-s", "--reassembly-bytes", "--line-timeout-s"];
 
 /// The namespace an instance owns when `--ns` is not given: `os.<host>`, so that two machines (or two instances) are told apart by their ids alone.
 pub fn default_ns() -> String { format!("os.{}", os::hostname()) }
@@ -50,8 +52,9 @@ pub fn parse(args: &[String]) -> Result<Serve, String> {
     let ns = got.get("--ns").filter(|v| !v.is_empty()).map(|v| v.to_string()).unwrap_or_else(default_ns);
     let max_procs = match got.get("--max-procs").filter(|v| !v.is_empty()) { Some(v) => v.parse::<usize>().map_err(|_| format!("--max-procs: {v:?} is not a number"))?, None => 512 };
     let v2 = graphlink_shm::v2::V2Params::parse(&|o| got.get(o).map(|v| v.to_string()))?;
+    let line_timeout_s = match got.get("--line-timeout-s").filter(|v| !v.is_empty()) { Some(v) => v.parse::<f64>().ok().filter(|n| *n > 0.0).ok_or_else(|| format!("--line-timeout-s: {v:?} must be a number of seconds above zero"))?, None => 60.0 };
     Ok(Serve {
-        v2,
+        v2, line_timeout_s,
         peer: text("--peer")?, ns, shell_cap: num(&got, "--shell-cap")?,
         numbers: Numbers { slots: num(&got, "--slots")?, key_cap: num(&got, "--key-cap")?, val_cap: num(&got, "--val-cap")?, epoch: num(&got, "--epoch")?, spins: num(&got, "--spins")?, depth: num(&got, "--depth")? },
         nap_ms: num(&got, "--nap-ms")?, max_procs, die_with_parent, token_file: got.get("--token-file").map(|v| v.to_string()),
@@ -78,6 +81,15 @@ mod tests {
         assert_eq!(parse(&a).unwrap().ns, "os.laptop");
         let mut b = base(); b.extend(["--max-procs", "7"].iter().map(|s| s.to_string()));
         assert_eq!(parse(&b).unwrap().max_procs, 7);
+    }
+
+    #[test]
+    fn the_line_timeout_defaults_to_a_minute_and_takes_a_number() {
+        assert_eq!(parse(&base()).unwrap().line_timeout_s, 60.0);
+        let mut a = base(); a.extend(["--line-timeout-s", "12.5"].iter().map(|s| s.to_string()));
+        assert_eq!(parse(&a).unwrap().line_timeout_s, 12.5);
+        let mut b = base(); b.extend(["--line-timeout-s", "0"].iter().map(|s| s.to_string()));
+        assert!(parse(&b).is_err(), "zero is not a timeout");
     }
 
     #[test]
