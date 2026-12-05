@@ -37,6 +37,13 @@ fn the_idle_nudge_schedule_is_one_then_five_then_every_fifteen() {
 }
 
 #[test]
+fn several_run_blocks_are_all_taken_in_order() {
+    use graphlink_react::handler::extract_runs;
+    assert_eq!(extract_runs("x <run>a = 1</run> mid <run>b = 2</run> y <sh>ls</sh>"), vec!["a = 1".to_string(), "b = 2".to_string()]);
+    assert!(extract_runs("no blocks here, only <sh>ls</sh>").is_empty(), "an empty reply is nothing to run");
+}
+
+#[test]
 fn a_message_is_doctrine_then_banner_then_changes() {
     let with = user_message(Some("doing: X\nnext: Y"), "-- rows");
     assert!(with.starts_with("<banner>\ndoing: X\nnext: Y\n</banner>\n<window>\n-- rows\n</window>"), "{with}");
