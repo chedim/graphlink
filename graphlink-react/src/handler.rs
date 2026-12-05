@@ -35,8 +35,10 @@ pub fn subscriptions(ns: &str) -> Vec<(String, Option<Vec<String>>)> {
     for p in RECEIPTS { s.push((p.to_string(), None)); }
     s
 }
-/// The beat: the loop polls the feed at least this often (the 0.1 Hz watcher, made per-mind).
+/// The beat: the loop polls the feed at least this often, so a person's message is seen within about a second (shared memory has no doorbell to wake it).
 const BEAT: Duration = Duration::from_millis(1000);
+/// The 0.1 Hz batching: a change with no person waiting wakes the mind at most once per this interval; a person's message, a shell answer or a `<run>`/receipt answer calls at once.
+const BATCH: Duration = Duration::from_secs(10);
 /// The window bounds (one call carries at most this many rows / characters; the overflow is told).
 const MAX_N: usize = 40;
 const MAX_C: usize = 8000;
@@ -113,6 +115,8 @@ pub struct Handler {
     banner: Option<String>,
     /// when a waiting message with no fresh change may retry the model
     next_retry: Instant,
+    /// when the next change-driven (batched) call may happen: 0.1 Hz, so a burst of changes makes one call
+    next_batch: Instant,
     /// the time (epoch seconds) of the newest message the mind counts as activity (its own nudges are not), and how many idle nudges it has sent since then
     /// the time (epoch seconds) of the person's last message, and the idle schedule that hangs off it (the mind's own replies and nudges never move it).
     last_activity: f64,
@@ -126,7 +130,7 @@ pub struct Handler {
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
         let sh = Sh::new(&cfg.os_ns, &cfg.ns);
-        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false }
+        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false }
     }
 
     fn key(&self) -> Result<Option<String>, String> {
@@ -221,10 +225,13 @@ impl Handler {
     fn begin(&mut self) -> Result<(), String> {
         let shown = self.sh.has_answers() || self.runs.has_answers();
         let fresh_now = fresh(&self.rows, &format!("link:{}", self.cfg.ns));
-        if !fresh_now && !shown && self.owed.is_empty() { self.advance(); return Ok(()); }
-        if !fresh_now && !shown && Instant::now() < self.next_retry { self.advance(); return Ok(()); }   // a waiting message with no change: retry on the next beat, but not hammer the model
-        if !fresh_now && !shown { self.next_retry = Instant::now() + Duration::from_secs(10); }
-        else { self.next_retry = Instant::now(); }
+        let waiting = !self.owed.is_empty();
+        let now = Instant::now();
+        if !fresh_now && !shown && !waiting { self.advance(); return Ok(()); }   // nothing happened
+        if !shown && !waiting && fresh_now && now < self.next_batch { return Ok(()); }   // a change only: batch to 0.1 Hz -- keep the rows (do not advance), so the window grows until the next batch
+        if !shown && !fresh_now && waiting && now < self.next_retry { self.advance(); return Ok(()); }   // a waiting message with no change: retry on the beat, not every tick
+        self.next_retry = now;   // a call is being made
+        self.next_batch = now + BATCH;
         let mut notes = String::new();
         if let Some(s) = self.sh.take_window() { notes.push_str(&s); }
         for a in self.runs.take_answers() { notes.push_str(&a); notes.push('\n'); }
