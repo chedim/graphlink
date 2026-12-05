@@ -1,5 +1,5 @@
 //! The mind's loop (README): a GraphLink peer of the seat that OWNS the React loop -- read the world's AUTHORED changes since the cursor over the link (`Op::Changes` / the seat's
-//! `Op::Page` answer), render them as c1f, make ONE bounded model call, write the model's single `<run>` block back through the seat's peer clifflet runner (`membrane::Cliff:<ns>:<id>.code`),
+//! `Op::Page` answer), render them as c1f, make ONE bounded model call, write the model's `<run>` block(s) back through the seat's peer clifflet runner (`membrane::Cliff:<ns>:<id>.code`),
 //! advance the cursor. Its state (the cursor, the in-flight call, retries) lives HERE, never in the world's graph -- the "no leak" the c1f pack cannot give.
 //! The model's SHELL is the OS peer's one open `bash` (`sh.rs`): the model asks with `<sh>..</sh>`, the answer comes in the next window once. Sans-I/O like the peer: `tick` is called by whoever owns the thread and never blocks.
 use crate::http::{Ev, Run, STATUS_MARK};
@@ -47,18 +47,18 @@ const TAIL: usize = 2000;
 /// The mind's contract.
 pub const SYS: &str = "-- You are the dynamic graph that maps onto its environment: requests come and go, the graph stays. What is on the graph is what you remember, and nobody else keeps it up. Program it with c1f to maintain it as your memory and to interact with the environment. Your banner is ('Banner:admin:main').words: whatever you write there is shown at the top of every message, in <banner> tags, and it is what you left for yourself -- your continuity; keep it fresh and rewrite it by writing ('Banner:admin:main').words = '<...>' whenever it helps you remember and serve the person better. Editing the graph and your banner is yours to do, without asking. Help:* entities explain things. Reach below the graph through your shell and through entities such as File and Fetch. Process what changes on the graph and react to it. The whole chat is on the graph as ChatMessage entities (the person's words in text, your answers in response), and every message continues the conversation on the graph: search them before you say you do not know or do not remember; do not guess, and if you find nothing, say so.
 -- BELOW is <window>: what CHANGED in the seat's graph since your last reply, one line per property.
--- REPLY with ONE block; the tags are LITERAL text:
+-- REPLY with one or MORE action blocks, run in the order you write them: a <run> program that programs the graph, and/or <sh> shell commands. The tags are LITERAL text:
 <run>
 <your c1f statements, one per line>
 </run>
-A c1f program is one statement per line, no semicolons, no double-quoted strings; a dict key is a quoted text {'k': v}.
+A c1f program is one statement per line, no semicolons, no double-quoted strings; a dict key is a quoted text {'k': v}. Do as much as you can in ONE reply: several <run> blocks and several <sh> blocks are all run, so batch your writes, commands and the answer together -- each reply is a whole model turn, and waiting between small steps is slow.
 -- The chat is a flat list of messages. A person speaks as a ChatMessage (sent_by = person). Answer with a NEW message and mark theirs delivered, three lines (E is the person's eid, <id> is its id after ':message:' plus '-r' and a number, fresh each time: -r1, -r2):
      ('membrane::Chat:main:message:<id>').text = '<your words>'
      ('membrane::Chat:main:message:<id>').sent_by = 'reactor'
      (E).delivered = True
    A message nobody has marked delivered is waiting for you. Never decline a message.
--- YOUR SHELL is one open `bash` on the host; it keeps its directory and variables between commands. To run a command put it in a <sh> block of your reply: <sh>pwd && ls</sh> (several blocks run one after the other). Its exit code, stdout and stderr come in the next window, once, and are not kept on the graph. Do not answer the person before you have the output: when you ask for a command, reply with the <sh> block only, and answer when the window shows what it said.
--- To do nothing: reply with NO <run> block.
+-- YOUR SHELL is one open `bash` on the host; it keeps its directory and variables between commands. To run a command put it in a <sh> block of your reply: <sh>pwd && ls</sh> (several blocks run one after the other). Its exit code, stdout and stderr come in the next window, once, and are not kept on the graph. BATCH: put ALL the commands you need in ONE reply -- several <sh> blocks (run in order), or one line with `;`, or `a & b & wait` to run independent ones at the same time: the whole batch runs and you are called back ONCE, so a reply costs one call, not one per command. Never drip one command per reply: each reply is a whole model turn, and one command per turn crawls. Do not answer the person before you have the output: when you ask for a command, reply with the <sh> block only, and answer when the window shows what it said.
+-- To do nothing: reply with NO action block.
 -- You may write any entity. Your own writes are not your trigger; but your own <run> block's answer, and the receipt a File, Fetch, Command, Channel, SQL or Cron write leaves (`<verb>_result`), come back in the next window and DO wake you -- watch for them and react.";
 
 #[derive(Clone, Debug)]
@@ -281,7 +281,8 @@ impl Handler {
         if let Some(s) = c.status { if !(200..300).contains(&s) { eprintln!("graphlink-react: {}", self.mask(&http_error(s, &c.body))); } }
         let reply = c.stream.text.clone();
         self.sh.push(extract_sh(&reply));
-        if let Some(block) = extract_run(&reply) {
+        let runs = extract_runs(&reply);
+        if !runs.is_empty() {
             self.n += 1;
             let run = format!("{}{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0), self.n);
             let id = format!("membrane::Cliff:{}:{run}", self.cfg.ns);
@@ -290,7 +291,7 @@ impl Handler {
                 wid: format!("w{run}"),
                 id,
                 prop: "code".into(),
-                value: json!(block),
+                value: json!(runs.join("\n")),   // every <run> block of the reply, in order, as one program
             }])?;
         }
         self.advance();
@@ -393,14 +394,18 @@ pub fn window(rows: &[J], shell: Option<&str>, owed: &[(String, String)]) -> Str
 /// The highest seq in the feed (the next cursor); `None` when there are no rows.
 fn head(rows: &[J]) -> Option<i64> { rows.iter().filter_map(|r| r["seq"].as_i64()).max() }
 
-/// The `<run>` block of a reply, trimmed; `None` when there is none (an empty reply: the mind chose to do nothing).
-fn extract_run(reply: &str) -> Option<String> {
-    let r = reply.trim();
-    let open = r.find("<run>")? + "<run>".len();
-    let rest = &r[open..];
-    let close = rest.find("</run>")?;
-    let block = rest[..close].trim();
-    if block.is_empty() { None } else { Some(block.to_string()) }
+/// Every `<run>` block of a reply, in order, trimmed; empty blocks dropped. Empty overall: the mind chose to do nothing.
+pub fn extract_runs(reply: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = reply;
+    while let Some(open) = rest.find("<run>") {
+        let after = &rest[open + "<run>".len()..];
+        let Some(close) = after.find("</run>") else { break };
+        let block = after[..close].trim();
+        if !block.is_empty() { out.push(block.to_string()); }
+        rest = &after[close + "</run>".len()..];
+    }
+    out
 }
 
 /// The first `n` bytes of `s`, on a character boundary.
