@@ -8,8 +8,8 @@ observed thing, and publishes only what changed (an unchanged cell keeps its rev
 writes, except `Shell:main.cmd`: the host's ONE long-lived `bash` (state kept between lines, opened again by the next write if it died), whose answers are published as `Shell:main.done` (one cell: `{id, seq, out, err, rc}` of the line that last finished), mirrored for a reader's eye on `.out/.err/.rc`, and `.alive`.
 `.cmd` is a text, or `{id, text}`: the `id` comes back on `done`, so a writer finds ITS line's answer. Each line is followed by markers the shell prints itself, so what is between two markers is that line's output and nothing else;
 the line runs in a brace group with its input from `/dev/null` (state stays; a `cat` cannot eat the next line), and a line that does not `bash -n` parse is answered (rc 2, the parser's words) and never sent. A shell that ends answers the line that was running (its output so far, the shell's exit code) and is opened again by the next write.
-`seq` starts at the wall clock in milliseconds, so it keeps growing across a restart of the peer. A writer sends its next line after it has seen its last answer (the cell holds the latest only). `--shell-cap <bytes>` (the owner's number, no default) is the most one line's stdout, and its stderr, may publish: longer is cut in the middle and says so.
-Not built: a way to interrupt a line that never ends, partial output of a line that is still running.
+`seq` starts at the wall clock in milliseconds, so it keeps growing across a restart of the peer. A writer sends its next line after it has seen its last answer (the cell holds the latest only). `--shell-cap <bytes>` (the owner's number, no default) is the most one line's stdout, and its stderr, may publish: longer is cut in the middle and says so. `--line-timeout-s <seconds>` (60 by default) is how long one line may run: a line past it has its processes signalled (never the shell itself), so it ends and is answered with what it said, instead of the seat waiting for ever.
+Not built: partial output of a line that is still running.
 
 ```
 graphlink-os serve --peer os --ns os.laptop \

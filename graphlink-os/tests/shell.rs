@@ -157,3 +157,18 @@ fn the_sequence_does_not_restart_with_the_peer() {
     let s2 = say(&mut seat2, &mut b2, "w1", "q2", "true")["seq"].as_i64().unwrap();
     assert!(s2 > s1, "a peer that started later numbers later ({s1} then {s2})");
 }
+
+#[test]
+fn a_line_that_runs_too_long_is_signalled_and_answered_instead_of_being_waited_for() {
+    // the seat waits for a line's answer for ever otherwise: a line that runs past the owner's timeout has its processes signalled (the shell itself is not touched), so the line ends and is answered
+    let mut seat = FakeSeat::start("sh-timeout");
+    let peer = seat.peer();
+    let mut b = Bridge::new(peer, NS, Vec::new()).with_shell_cap(CAP).with_line_timeout(Duration::from_millis(300));
+    for _ in 0..30 { b.tick(1_000.0).unwrap(); seat.pump(); }
+    seat.write("w1", SHELL, "cmd", json!({"id": "slow", "text": "sleep 30"}));
+    let d = wait_done(&mut seat, &mut b, "slow");
+    assert!(d["rc"].as_i64().unwrap() != 0, "the interrupted line is answered with a non-zero code, not left running: {d}");
+    // the shell survives the signal: the next line runs on the SAME shell (its state is kept)
+    let d = say(&mut seat, &mut b, "w2", "after", "echo alive");
+    assert_eq!(d["out"], json!("alive"), "the shell was not killed by the timeout: {d}");
+}
