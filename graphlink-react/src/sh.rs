@@ -60,6 +60,8 @@ impl Sh {
     pub fn push(&mut self, cmds: Vec<String>) { self.queue.extend(cmds); }
     /// A command is waiting for its turn or for its answer.
     pub fn busy(&self) -> bool { self.active.is_some() || !self.queue.is_empty() }
+    /// The command line in flight (the status shows it), `None` when the shell is idle at the prompt.
+    pub fn current(&self) -> Option<&str> { self.active.as_ref().map(|a| a.cmd.as_str()) }
     /// Answers are waiting to be shown (and nothing is left to run).
     pub fn has_answers(&self) -> bool { !self.busy() && !self.answers.is_empty() }
 
