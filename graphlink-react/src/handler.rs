@@ -35,10 +35,10 @@ pub fn subscriptions(ns: &str) -> Vec<(String, Option<Vec<String>>)> {
     for p in RECEIPTS { s.push((p.to_string(), None)); }
     s
 }
-/// The reactor's own schedule (docs/messenger.md): it polls the authored feed every 10 s (0.1 Hz). A person's message does NOT wait for it -- the replica (a `val` the owner pushes) shows it within a tick and `begin` runs every tick, so a message is answered at once; a shell or `<run>` answer calls at once too.
-const BEAT: Duration = Duration::from_secs(10);
+/// The reactor's own schedule (docs/messenger.md): it polls the authored feed every 5 s (0.2 Hz). A person's message does NOT wait for it -- the replica (a `val` the owner pushes) shows it within a tick and `begin` runs every tick, so a message is answered at once; a shell or `<run>` answer calls at once too.
+const BEAT: Duration = Duration::from_secs(5);
 /// The 0.1 Hz batching: a change with no person waiting wakes the mind at most once per this interval; a person's message, a shell answer or a `<run>`/receipt answer calls at once.
-const BATCH: Duration = Duration::from_secs(10);
+const BATCH: Duration = Duration::from_secs(5);
 /// The window bounds (one call carries at most this many rows / characters; the overflow is told).
 const MAX_N: usize = 40;
 const MAX_C: usize = 8000;
@@ -127,12 +127,16 @@ pub struct Handler {
     seen_live: bool,
     /// the epoch second of the mind's last model call: the window says how long it has been since, so the model knows the time.
     last_call_at: f64,
+    /// the status published on `Vm:<ns>` for the Log tab: what the mind is doing now, and why it last woke (set by `begin`, written by `publish_status`).
+    status_doing: String,
+    status_woke: String,
+    pending_woke: String,
 }
 
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
         let sh = Sh::new(&cfg.os_ns, &cfg.ns);
-        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0 }
+        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), pending_woke: String::new() }
     }
 
     fn key(&self) -> Result<Option<String>, String> {
@@ -188,8 +192,32 @@ impl Handler {
             peer.send(vec![Op::Changes { qid: qid.clone(), since: self.cursor as f64 }])?;
             self.awaiting = Some(qid);
         }
+        self.publish_status(peer)?;
         if let Err(e) = peer.after(seen) { eprintln!("graphlink-react: reclaiming slots: {e}"); }
         Ok(events)
+    }
+
+    /// The mind's status on its own peer node `Vm:<ns>`, for the Log tab: `doing` while it changes, and `woke`+`at` once per turn. Writes are the mind's own (`link:<ns>`), so they do not wake it.
+    fn publish_status(&mut self, peer: &mut Peer) -> Result<(), String> {
+        let doing = if self.call.is_some() { format!("calling {}", self.cfg.model) }
+            else if let Some(c) = self.sh.current() { format!("shell: {c}") }
+            else if self.sh.busy() { "shell: queued".into() }
+            else { "idle".into() };
+        let eid = format!("Vm:{}", self.cfg.ns);
+        let mut ops = vec![];
+        if doing != self.status_doing {
+            self.n += 1;
+            ops.push(Op::Wr { wid: format!("s{}d", self.n), id: eid.clone(), prop: "doing".into(), value: json!(doing) });
+            self.status_doing = doing;
+        }
+        if !self.pending_woke.is_empty() {
+            self.n += 1;
+            ops.push(Op::Wr { wid: format!("s{}w", self.n), id: eid.clone(), prop: "woke".into(), value: json!(self.pending_woke) });
+            ops.push(Op::Wr { wid: format!("s{}a", self.n), id: eid, prop: "at".into(), value: json!(now_epoch()) });
+            self.status_woke = std::mem::take(&mut self.pending_woke);
+        }
+        if !ops.is_empty() { peer.send(ops)?; }
+        Ok(())
     }
 
     /// The idle heartbeat (#1143): after the chat goes quiet, the mind writes how long it has been to `Vm:<ns>.lastchat` -- at 1 minute, then 5, then every 15 (5 + 15k). "Quiet" is the time since the
@@ -227,7 +255,8 @@ impl Handler {
     }
 
     fn begin(&mut self) -> Result<(), String> {
-        let shown = self.sh.has_answers() || self.runs.has_answers();
+        let run_ans = self.runs.has_answers();
+        let shown = self.sh.has_answers() || run_ans;
         let fresh_now = fresh(&self.rows, &format!("link:{}", self.cfg.ns));
         let waiting = !self.owed.is_empty();
         let now = Instant::now();
@@ -236,6 +265,7 @@ impl Handler {
         if !shown && !fresh_now && waiting && now < self.next_retry { self.advance(); return Ok(()); }   // a waiting message with no change: retry on the beat, not every tick
         self.next_retry = now;   // a call is being made
         self.next_batch = now + BATCH;
+        self.pending_woke = if run_ans { "a <run> block answered" } else if self.sh.has_answers() { "a shell command answered" } else if waiting { "a person's message" } else { "a graph change" }.into();
         let mut notes = String::new();
         if let Some(s) = self.sh.take_window() { notes.push_str(&s); }
         for a in self.runs.take_answers() { notes.push_str(&a); notes.push('\n'); }
