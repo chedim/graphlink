@@ -125,12 +125,14 @@ pub struct Handler {
     started_at: f64,
     /// true once a message newer than `started_at` has arrived: only then may the mind beat.
     seen_live: bool,
+    /// the epoch second of the mind's last model call: the window says how long it has been since, so the model knows the time.
+    last_call_at: f64,
 }
 
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
         let sh = Sh::new(&cfg.os_ns, &cfg.ns);
-        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false }
+        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0 }
     }
 
     fn key(&self) -> Result<Option<String>, String> {
@@ -239,6 +241,12 @@ impl Handler {
         for a in self.runs.take_answers() { notes.push_str(&a); notes.push('\n'); }
         let window = window(&self.rows, if notes.is_empty() { None } else { Some(&notes) }, &self.owed);
         if window.trim().is_empty() { self.advance(); return Ok(()); }
+        // the time, so the model knows when it is and how long it has been: since its last turn, and since the person's last message
+        let wall = now_epoch();
+        let ago = |t: f64| if t > 0.0 { format!("{} s", (wall - t).max(0.0) as i64) } else { "?".into() };
+        let when = format!("-- NOW {} UTC: {} since your last turn, {} since the person's last message.\n", clock(wall), ago(self.last_call_at), ago(self.last_activity));
+        let window = format!("{when}{window}");
+        self.last_call_at = wall;
         let body = build_body(&self.cfg.model, &[Msg { role: "system".into(), content: system_prompt(&self.name), tool_calls: None }, Msg { role: "user".into(), content: user_message(self.banner.as_deref(), &window), tool_calls: None }], &[], None)?;
         let key = self.key()?;
         let url = format!("{}/chat/completions", self.cfg.base_url.trim_end_matches('/'));
@@ -362,6 +370,9 @@ pub fn system_prompt(name: &str) -> String {
 }
 
 /// The host clock in epoch seconds (the seat's `at` and the mind's clock agree: both epoch), the reference for the idle heartbeat.
+/// The epoch second as a UTC clock `HH:MM:SS` (the time the model is told).
+pub fn clock(epoch: f64) -> String { let s = epoch.max(0.0) as i64; format!("{:02}:{:02}:{:02}", (s / 3600) % 24, (s / 60) % 60, s % 60) }
+
 fn now_epoch() -> f64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0) }
 
 /// The idle minutes at which the nth nudge fires: 1, then 5, then every 15 (20, 35, 50, ...).
