@@ -35,8 +35,8 @@ pub fn subscriptions(ns: &str) -> Vec<(String, Option<Vec<String>>)> {
     for p in RECEIPTS { s.push((p.to_string(), None)); }
     s
 }
-/// The beat: the loop polls the feed at least this often, so a person's message is seen within about a second (shared memory has no doorbell to wake it).
-const BEAT: Duration = Duration::from_millis(1000);
+/// The reactor's own schedule (docs/messenger.md): it polls the authored feed every 10 s (0.1 Hz). A person's message does NOT wait for it -- the replica (a `val` the owner pushes) shows it within a tick and `begin` runs every tick, so a message is answered at once; a shell or `<run>` answer calls at once too.
+const BEAT: Duration = Duration::from_secs(10);
 /// The 0.1 Hz batching: a change with no person waiting wakes the mind at most once per this interval; a person's message, a shell answer or a `<run>`/receipt answer calls at once.
 const BATCH: Duration = Duration::from_secs(10);
 /// The window bounds (one call carries at most this many rows / characters; the overflow is told).
@@ -151,7 +151,9 @@ impl Handler {
         self.name = read_name(peer);
         self.banner = read_banner(peer);
         let scan = peer.scan(CHAT).unwrap_or_default();
+        let owed_before = self.owed.clone();
         self.owed = owed_from(&scan);
+        if self.owed.iter().any(|(e, _)| !owed_before.iter().any(|(o, _)| o == e)) { self.next_retry = Instant::now(); }   // a new person's message: answered at once, not at the next beat
         self.nudge(peer, &scan)?;
         // the shell: start the next command, or see whether the clifflet that is out has answered
         if self.sh.busy() {
@@ -163,19 +165,19 @@ impl Handler {
             let ops = self.runs.step(&|e, p| peer.read(e, p).ok().flatten());
             if !ops.is_empty() { peer.send(ops)?; }
         }
-        // the seat's answer to our changes request: the feed rows become the window, and a call begins
+        // the seat's answer to our changes request: the feed rows become the window (the call itself is decided below, on ANY tick)
         for e in &events {
             if let Event::Op(Op::Page { qid, rows, total, .. }) = e {
                 if self.awaiting.as_deref() == Some(qid.as_str()) {
                     self.awaiting = None;
                     self.rows = rows.clone();
                     if let Some(t) = total { self.head = Some(*t as i64); }
-
-                    self.begin()?;
                 }
             }
         }
         if self.call.is_some() { self.drain(peer)?; }
+        // a call may start on any tick: a person's message (the replica), a shell answer or a `<run>`/receipt answer -- the 10 s schedule is the feed's, not the mind's reaction time
+        if self.awaiting.is_none() && self.call.is_none() { self.begin()?; }
         // the beat: ask for the authored feed since the cursor (only when nothing is in flight)
         if self.awaiting.is_none() && self.call.is_none() && Instant::now() >= self.next_poll {
             self.next_poll = Instant::now() + BEAT;
