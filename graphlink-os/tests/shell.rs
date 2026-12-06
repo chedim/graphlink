@@ -172,3 +172,12 @@ fn a_line_that_runs_too_long_is_signalled_and_answered_instead_of_being_waited_f
     let d = say(&mut seat, &mut b, "w2", "after", "echo alive");
     assert_eq!(d["out"], json!("alive"), "the shell was not killed by the timeout: {d}");
 }
+
+#[test]
+fn a_line_waits_for_what_it_backgrounds_so_nothing_is_orphaned() {
+    // without this a line `cmd &` ended at once and left the command running for ever, untracked (so the line timeout could not see it)
+    let (mut seat, mut b) = rig("sh-bg");
+    let d = say(&mut seat, &mut b, "w1", "bg", "(sleep 1; echo done) & echo now");
+    assert!(d["out"].as_str().unwrap().contains("now"), "{d}");
+    assert!(d["out"].as_str().unwrap().contains("done"), "the backgrounded job was waited for before the line ended: {d}");
+}
