@@ -61,7 +61,8 @@ impl Shell {
     /// Run one line as number `seq`: it goes to the shell's input inside a brace group, followed by the markers. What it says is collected by `finished`, never here.
     pub fn run(&self, seq: i64, text: &str) -> Result<(), String> {
         let m = &self.mark;
-        let script = format!("{{\n{text}\n}} </dev/null\n__gl_rc=$?; printf '\\n%s %s %s\\n' '{m}' {seq} \"$__gl_rc\"; printf '\\n%s %s\\n' '{m}' {seq} >&2; unset __gl_rc\n");
+        // the line's exit code is kept, then `wait` reaps its background jobs BEFORE the marker: a line that backgrounds (`cmd &`) does not end (and cannot orphan a process) until what it started is done -- and the owner's line timeout then applies to it like to any other line
+        let script = format!("{{\n{text}\n__gl_rc=$?\nwait\n}} </dev/null\nprintf '\\n%s %s %s\\n' '{m}' {seq} \"$__gl_rc\"; printf '\\n%s %s\\n' '{m}' {seq} >&2; unset __gl_rc\n");
         let mut g = self.stdin.lock().unwrap_or_else(|e| e.into_inner());
         match g.as_mut() {
             Some(w) => {
