@@ -64,3 +64,11 @@ fn a_waiting_message_is_found_in_the_replica_not_the_feed() {
     let owed = owed_from(&scan);
     assert_eq!(owed, vec![("membrane::Chat:main:message:p1".to_string(), "are you there?".to_string())], "p1 waits; p2 is delivered; the reply is not queued");
 }
+
+#[test]
+fn the_clock_is_a_utc_hhmmss() {
+    use graphlink_react::handler::clock;
+    assert_eq!(clock(0.0), "00:00:00");
+    assert_eq!(clock(3661.0), "01:01:01");
+    assert_eq!(clock(86399.0), "23:59:59");
+}
