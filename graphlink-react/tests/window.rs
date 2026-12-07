@@ -124,7 +124,7 @@ fn the_contract_says_you_are_the_graph_and_to_keep_continuity() {
     assert!(SYS.contains("maintain continuity") || SYS.contains("your continuity"), "the banner is for continuity");
     assert!(SYS.contains("Process what changes on the graph and react to it"), "it reacts to the graph's changes");
     assert!(SYS.contains("every message continues the conversation on the graph"), "the chat is the conversation on the graph");
-    assert!(SYS.contains("the message waiting") && SYS.contains("<run>"), "the doctrine answers the one waiting message with ONE run block");
+    assert!(SYS.contains("SPEAK TO THE PERSON UNPROMPTED"), "the doctrine lets the mind speak out of turn (when it has something worth saying)");
 }
 
 #[test]
