@@ -26,8 +26,12 @@ The unit of ordering is the **frame**, a JSON object (the CBOR encoding for devi
 | `bye` | `why` | close |
 | `q` | `qid`, `prefix` or `class` (exactly one), `after?`, `limit?` | a paged query: the entities under a prefix or of a class, after the id `after` |
 | `page` | `qid`, `rows`, `next?`, `total?` | the answer to a `q`; `rows` are JSON objects the owner chooses, `next` the `after` for the following page (absent on the last), `total` the count when the owner knows it |
+| `changes` | `qid`, `since` | a mind asking the owner for its AUTHORED change feed since `since` (a seq), answered by `page` with the same `qid` (each row `{seq, eid, prop, new, by}`): the raw churn, filtered by what the mind subscribed to. This is a POLL; `signals` below is the push a mind reacts to |
 | `resync` | `have` | after a reconnect: the revision held per subscribed id; the owner sends only the nodes whose revision differs (a changed `epoch` in the owner's `hello` means resend all) |
 | `pause` | `have` | the peer is hidden: the owner stops sending `val` and keeps only revisions; a `resync` wakes it. Read from babyseat `docs/graph-link.md` ("a hidden page sends `pause` (a `hello` with `have`)"): the op carries the same `have` as `resync` |
+| `signals` | `since` | subscribe to the owner's SIGNAL channel from `since` (the last `seq` acked; 0 to start). The channel carries the OWNER's **uncovered getters** — a getter nothing else handles — whose new value is a signal for a mind. The owner PUSHES `signal` ops and holds un-acked ones, re-sending them on `signals` (one-shot, **at-least-once per subscribed client**) |
+| `signal` | `seq`, `eid`, `cls`, `prop`, `value`, `by?` | one signal, pushed (owner → peer): the uncovered getter `prop` of `eid` (class `cls`) changed to `value`; `seq` is monotonic per owner; `by` is the CAUSE, the round-origin writer, so a mind ignores its own consequences |
+| `ack` | `seq` | the peer has consumed every signal up to `seq`: the owner may drop them (the channel's one-shot rule) |
 
 ## Rules
 

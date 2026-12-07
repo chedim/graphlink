@@ -45,6 +45,13 @@ pub enum Op {
     Page { qid: String, rows: Vec<J>, next: Option<String>, total: Option<u64> },
     /// the owner's AUTHORED change feed since `since` (a seq), answered by `Page` with the same `qid` (each row {seq, eid, prop, new, by}): the input of a mind that batches what changed
     Changes { qid: String, since: f64 },
+    /// subscribe to the owner's SIGNAL channel from `since` (docs/signals.md): the OWNER pushes one `signal` per change of a getter nothing else handles.
+    /// One-shot and acked: the owner holds un-acked signals and re-sends them on `signals` (at-least-once per subscribed client); `since` is the last `seq` the peer acked (0 to start)
+    Signals { since: f64 },
+    /// one signal, pushed: a getter that NOTHING handles changed. `seq` is monotonic per owner; `by` is the CAUSE (the round-origin writer) so a mind ignores its own consequences; `value` the new value
+    Signal { seq: f64, eid: String, cls: String, prop: String, value: J, by: String },
+    /// the peer has consumed every signal up to `seq`: the owner may drop them
+    Ack { seq: f64 },
     /// after a reconnect: the revision held per subscribed id, so the owner sends only what differs
     Resync { have: BTreeMap<String, f64> },
     /// the peer is hidden: the owner stops sending `val` and keeps only revisions; `Resync` wakes it
@@ -180,6 +187,16 @@ impl Op {
                 total: m.get("total").and_then(J::as_u64),
             },
             "changes" => Op::Changes { qid: text(m, name, "qid")?, since: number(m, name, "since")? },
+            "signals" => Op::Signals { since: number(m, name, "since")? },
+            "signal" => Op::Signal {
+                seq: number(m, name, "seq")?,
+                eid: text(m, name, "eid")?,
+                cls: text(m, name, "cls")?,
+                prop: text(m, name, "prop")?,
+                value: m.get("value").cloned().ok_or("`signal` needs `value`")?,
+                by: m.get("by").and_then(J::as_str).unwrap_or("").to_string(),
+            },
+            "ack" => Op::Ack { seq: number(m, name, "seq")? },
             "resync" => Op::Resync { have: have(m, name)? },
             "pause" => Op::Pause { have: have(m, name)? },
             "chunk" => {
@@ -242,6 +259,14 @@ impl Op {
                 op("page", &mut m)
             }
             Op::Changes { qid, since } => { m.insert("qid".into(), json!(qid)); m.insert("since".into(), json!(since)); op("changes", &mut m) }
+            Op::Signals { since } => { m.insert("since".into(), json!(since)); op("signals", &mut m) }
+            Op::Signal { seq, eid, cls, prop, value, by } => {
+                m.insert("seq".into(), json!(seq)); m.insert("eid".into(), json!(eid)); m.insert("cls".into(), json!(cls));
+                m.insert("prop".into(), json!(prop)); m.insert("value".into(), value.clone());
+                if !by.is_empty() { m.insert("by".into(), json!(by)); }
+                op("signal", &mut m)
+            }
+            Op::Ack { seq } => { m.insert("seq".into(), json!(seq)); op("ack", &mut m) }
             Op::Resync { have } => { put_have(&mut m, have); op("resync", &mut m) }
             Op::Pause { have } => { put_have(&mut m, have); op("pause", &mut m) }
             Op::Chunk { id, r, prop, gen, part, of, data } => {
