@@ -1,7 +1,7 @@
 //! What the mind shows the model (#1143): the seat's changes GROUPED by entity and then by cause, with the shell's answers on top, the
 //! CONVERSATION (both sides, so the mind sees its own answers and does not forget it replied), and the chat's "waiting" line. The chat's
 //! per-prop rows are not shown as changes (the conversation is context); the mind's own clifflets are neither a fresh change nor shown.
-use graphlink_react::handler::{already_answered, conversation_from, fresh, message_run, owed_from, person_messages, take_send, visible, window, SYS};
+use graphlink_react::handler::{already_answered, conversation_from, fresh, message_run, owed_from, person_messages, take_sends, visible, window, SYS};
 use serde_json::json;
 
 fn row(eid: &str, prop: &str, new: serde_json::Value, by: &str) -> serde_json::Value { json!({"eid": eid, "prop": prop, "new": new, "by": by, "seq": 1}) }
@@ -50,7 +50,7 @@ fn the_chat_is_the_conversation_both_sides_not_changed_rows() {
     assert!(w.contains("you: hi there"), "the mind sees its OWN lines (continuity): {w}");
     assert!(!w.contains("person: hello"), "the person's earlier messages are not shown (it could re-answer them): {w}");
     let w2 = window(&[], None, &[("e".into(), "what is 2+2?".into())], &conversation_from(&scan));
-    assert!(w2.contains("the message waiting: \"what is 2+2?\"") && w2.contains("PRIORITY -- THE CHAT"), "the chat is the priority in the one window: {w2}");
+    assert!(w2.contains("message waiting: \"what is 2+2?\"") && w2.contains("PRIORITY -- THE CHAT"), "the chat is the priority in the one window: {w2}");
     assert!(!w2.contains("you: hi there"), "while a message waits the mind's own lines are NOT shown (it paraphrased them instead of answering): {w2}");
 }
 
@@ -63,16 +63,16 @@ fn a_reactor_message_carries_a_semtext_body_like_any_message() {
 }
 
 #[test]
-fn the_answer_is_taken_out_of_the_runs_and_the_rest_kept() {
+fn every_answer_is_taken_out_of_the_runs_and_the_rest_kept() {
     let mut runs = vec![
         "membrane::Chat:main.send = 'Madrid.'\n('Banner:admin:main').words = 'x'".to_string(),
-        "membrane::Chat:main.send = 'ignored second'".to_string(),
+        "membrane::Chat:main.send = 'second'".to_string(),
     ];
-    let send = take_send(&mut runs);
-    assert_eq!(send.as_deref(), Some("'Madrid.'"), "the FIRST send expression is taken (the rest fed to the direct write)");
+    let sends = take_sends(&mut runs);
+    assert_eq!(sends, vec!["'Madrid.'".to_string(), "'second'".to_string()], "EVERY send expression is taken (AIAO: one line answers the whole batch)");
     assert_eq!(runs, vec!["('Banner:admin:main').words = 'x'".to_string()], "the send lines are dropped, the other lines kept, empty blocks gone");
     let mut none = vec!["x = 1".to_string()];
-    assert_eq!(take_send(&mut none), None, "no send: nothing taken");
+    assert!(take_sends(&mut none).is_empty(), "no send: nothing taken");
 }
 
 #[test]
@@ -94,7 +94,7 @@ fn a_late_reactor_line_does_not_hide_a_newer_person_message_after_boot() {
 #[test]
 fn the_chat_is_the_priority_at_the_top_of_the_one_window() {
     let one = window(&[], None, &[("e1".to_string(), "only".to_string())], &[]);
-    assert!(one.contains("PRIORITY -- THE CHAT") && one.contains("the message waiting: \"only\""), "the waiting chat is the priority, at the top: {one}");
+    assert!(one.contains("PRIORITY -- THE CHAT") && one.contains("message waiting: \"only\""), "the waiting chat is the priority, at the top: {one}");
     // the chat block is FIRST: it precedes the changes
     let withchange = vec![row("T:a", "x", json!(1), "w")];
     let w = window(&withchange, None, &[("e1".to_string(), "hi".to_string())], &[]);
