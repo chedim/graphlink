@@ -122,6 +122,10 @@ pub struct Handler {
     beat_fresh: bool,
     /// THE RECALL: `Vm:<ns>.recall`, the `SemText.recall` of the last message, pushed as a SIGNAL; shown in the window so the mind remembers.
     recall: Option<J>,
+    /// VISIBILITY (the seat holds it): the last few turns, `[{at, woke, reply}]`, written to `Vm:<ns>.turns` so the seat and its page can show what the mind did.
+    turns: Vec<J>,
+    /// the reason the turn in flight woke (kept from `begin`, since `complete` runs before the next `begin`): stored in `Vm:<ns>.turns`.
+    turn_woke: String,
     /// THE CONVERSATION (`sent_by`, `text`), most recent last: shown to the mind as context so it SEES what was said -- including its own
     /// answers -- and does not answer a message again because it forgot it already had. Built each turn from the replica scan.
     chat: Vec<(String, String)>,
@@ -163,7 +167,7 @@ pub struct Handler {
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
         let sh = Sh::new(&cfg.os_ns, &cfg.ns);
-        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), inbox: Vec::new(), chat: Vec::new(), unprocessed: None, beat: None, beat_fresh: false, recall: None, answered: std::collections::HashSet::new(), answering: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), pending_woke: String::new(), sig_head: 0, sig_acked: 0, sig_fresh: false }
+        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), inbox: Vec::new(), chat: Vec::new(), unprocessed: None, beat: None, beat_fresh: false, recall: None, turns: Vec::new(), turn_woke: String::new(), answered: std::collections::HashSet::new(), answering: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), pending_woke: String::new(), sig_head: 0, sig_acked: 0, sig_fresh: false }
     }
 
     fn key(&self) -> Result<Option<String>, String> {
@@ -332,6 +336,7 @@ impl Handler {
         self.next_retry = now;   // a call is being made
         self.next_batch = now + BATCH;
         self.pending_woke = if chat_waiting { "a person's message" } else if waiting { "the inbox" } else if self.beat_fresh { "the heartbeat" } else if run_ans { "a <run> block answered" } else { "a shell command answered" }.into();
+        self.turn_woke = self.pending_woke.clone();   // kept for this turn's record in `Vm:<ns>.turns`
         self.beat_fresh = false;   // consumed: the next beat is the next minute
         let mut notes = String::new();
         if let Some(s) = self.sh.take_window() { notes.push_str(&s); }
@@ -399,10 +404,11 @@ impl Handler {
         if let Some(s) = c.status { if !(200..300).contains(&s) { eprintln!("graphlink-react: {}", self.mask(&http_error(s, &c.body))); } }
         let reply = c.stream.text.clone();
         eprintln!("graphlink-react: reply:\n{}\n──", reply.trim());
-        // VISIBILITY: the last reply's first line on the mind's own node `Vm:<ns>.reply` (read it, or a page's Log section can show it).
+        // VISIBILITY IN THE SEAT: the last few turns (why it woke + its reply) on the mind's own node `Vm:<ns>.turns`, which the seat holds and its page can show.
+        self.turns.push(json!({"at": now_epoch(), "woke": self.turn_woke.clone(), "reply": clip(&reply.trim(), 400)}));
+        if self.turns.len() > 10 { let n = self.turns.len(); self.turns.drain(0..n - 10); }
         self.n += 1;
-        let first = reply.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string();
-        peer.send(vec![Op::Wr { wid: format!("p{}", self.n), id: format!("Vm:{}", self.cfg.ns), prop: "reply".into(), value: json!(clip(&first, 300)) }])?;
+        peer.send(vec![Op::Wr { wid: format!("v{}", self.n), id: format!("Vm:{}", self.cfg.ns), prop: "turns".into(), value: json!(self.turns) }])?;
         self.sh.push(extract_sh(&reply));
         let mut runs = extract_runs(&reply);
         // TAKE the answer OUT of the model's runs (a `Chat:main.send = <expr>` line) -- the reactor writes the message entity ITSELF below. The batch
