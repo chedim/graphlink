@@ -1,7 +1,7 @@
 //! What the mind shows the model (#1143): the seat's changes GROUPED by entity and then by cause, with the shell's answers on top, the
 //! CONVERSATION (both sides, so the mind sees its own answers and does not forget it replied), and the chat's "waiting" line. The chat's
 //! per-prop rows are not shown as changes (the conversation is context); the mind's own clifflets are neither a fresh change nor shown.
-use graphlink_react::handler::{conversation_from, fresh, owed_from, visible, window, SYS};
+use graphlink_react::handler::{already_answered, conversation_from, fresh, owed_from, person_messages, visible, window, SYS};
 use serde_json::json;
 
 fn row(eid: &str, prop: &str, new: serde_json::Value, by: &str) -> serde_json::Value { json!({"eid": eid, "prop": prop, "new": new, "by": by, "seq": 1}) }
@@ -50,7 +50,36 @@ fn the_chat_is_the_conversation_both_sides_not_changed_rows() {
     assert!(w.contains("you: hi there"), "the mind sees its OWN lines (continuity): {w}");
     assert!(!w.contains("person: hello"), "the person's earlier messages are not shown (it could re-answer them): {w}");
     let w2 = window(&[], None, &[("e".into(), "what is 2+2?".into())], &conversation_from(&scan));
-    assert!(w2.contains("the message waiting: \"what is 2+2?\"") && w2.contains("ANSWER THE LAST PERSON MESSAGE"), "the waiting message is the action, LAST: {w2}");
+    assert!(w2.contains("the message waiting: \"what is 2+2?\"") && w2.contains("ANSWER THE NEWEST PERSON MESSAGE"), "the waiting message is the action, LAST: {w2}");
+    assert!(!w2.contains("you: hi there"), "while a message waits the mind's own lines are NOT shown (it paraphrased them instead of answering): {w2}");
+}
+
+#[test]
+fn a_late_reactor_line_does_not_hide_a_newer_person_message_after_boot() {
+    // A(10) closed by a reactor line(30); B(20) arrived while that answer was in flight, so the flat chat's `at` rule would also "close" B.
+    // The reactor answers id-by-id: `person_messages` lists both, and the boot seed only covers the ones closed at boot.
+    let m = |id: &str, p: &str, v: serde_json::Value| (format!("membrane::Chat:main:message:{id}"), p.to_string(), v);
+    let scan = vec![
+        m("a", "at", json!(10.0)), m("a", "text", json!("A")),
+        m("b", "at", json!(20.0)), m("b", "text", json!("B")),
+        m("r", "at", json!(30.0)), m("r", "sent_by", json!("reactor")), m("r", "text", json!("ans A")),
+    ];
+    let ids: Vec<String> = person_messages(&scan).into_iter().map(|(e, _, _)| e).collect();
+    assert_eq!(ids, vec!["membrane::Chat:main:message:a".to_string(), "membrane::Chat:main:message:b".to_string()], "every person message is listed, oldest first");
+    let seed = already_answered(&scan);
+    assert!(seed.contains("membrane::Chat:main:message:a") && seed.contains("membrane::Chat:main:message:b"), "the boot seed closes what the newest reactor line precedes");
+}
+
+#[test]
+fn a_burst_of_messages_is_one_window_with_the_newest_as_the_action() {
+    let owed = vec![("e1".to_string(), "first".to_string()), ("e2".to_string(), "second".to_string()), ("e3".to_string(), "third".to_string())];
+    let w = window(&[], None, &owed, &[]);
+    assert!(w.contains("ALSO WAITING (2 older person messages"), "the older ones are context: {w}");
+    assert!(w.contains("--   person: first") && w.contains("--   person: second"), "the older ones are listed: {w}");
+    assert!(w.contains("the message waiting: \"third\""), "the NEWEST is the action: {w}");
+    assert!(w.find("--   person: second").unwrap() < w.find("the message waiting").unwrap(), "the newest (the action) comes LAST");
+    let one = window(&[], None, &[("e1".to_string(), "only".to_string())], &[]);
+    assert!(one.contains("the message waiting: \"only\"") && !one.contains("ALSO WAITING"), "one message: no older-list: {one}");
 }
 
 #[test]
@@ -84,7 +113,7 @@ fn the_contract_says_you_are_the_graph_and_to_keep_continuity() {
     assert!(SYS.contains("maintain continuity") || SYS.contains("your continuity"), "the banner is for continuity");
     assert!(SYS.contains("Process what changes on the graph and react to it"), "it reacts to the graph's changes");
     assert!(SYS.contains("every message continues the conversation on the graph"), "the chat is the conversation on the graph");
-    assert!(SYS.contains("never reply to it"), "it knows a `you:` line is its own past answer");
+    assert!(SYS.contains("ALSO WAITING") && SYS.contains("NEWEST"), "the doctrine answers the NEWEST of a burst with ONE line, not each");
 }
 
 #[test]
