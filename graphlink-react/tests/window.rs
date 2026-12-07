@@ -50,7 +50,7 @@ fn the_chat_is_the_conversation_both_sides_not_changed_rows() {
     assert!(w.contains("you: hi there"), "the mind sees its OWN lines (continuity): {w}");
     assert!(!w.contains("person: hello"), "the person's earlier messages are not shown (it could re-answer them): {w}");
     let w2 = window(&[], None, &[("e".into(), "what is 2+2?".into())], &conversation_from(&scan));
-    assert!(w2.contains("the message waiting: \"what is 2+2?\"") && w2.contains("ANSWER THE PERSON MESSAGE"), "the waiting message is the action, LAST: {w2}");
+    assert!(w2.contains("the message waiting: \"what is 2+2?\"") && w2.contains("PRIORITY -- THE CHAT"), "the chat is the priority in the one window: {w2}");
     assert!(!w2.contains("you: hi there"), "while a message waits the mind's own lines are NOT shown (it paraphrased them instead of answering): {w2}");
 }
 
@@ -84,10 +84,13 @@ fn a_late_reactor_line_does_not_hide_a_newer_person_message_after_boot() {
 }
 
 #[test]
-fn the_waiting_message_is_the_action_shown_last_with_no_batch_list() {
+fn the_chat_is_the_priority_at_the_top_of_the_one_window() {
     let one = window(&[], None, &[("e1".to_string(), "only".to_string())], &[]);
-    assert!(one.contains("the message waiting: \"only\"") && one.contains("ANSWER THE PERSON MESSAGE"), "the waiting message is the action: {one}");
-    assert!(!one.contains("ALSO WAITING"), "begin takes one message at a time, so there is no batch list: {one}");
+    assert!(one.contains("PRIORITY -- THE CHAT") && one.contains("the message waiting: \"only\""), "the waiting chat is the priority, at the top: {one}");
+    // the chat block is FIRST: it precedes the changes
+    let withchange = vec![row("T:a", "x", json!(1), "w")];
+    let w = window(&withchange, None, &[("e1".to_string(), "hi".to_string())], &[]);
+    assert!(w.find("PRIORITY -- THE CHAT").unwrap() < w.find("-- T:a").unwrap(), "the chat comes before the changes in the same window: {w}");
 }
 
 #[test]

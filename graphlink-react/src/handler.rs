@@ -305,16 +305,16 @@ impl Handler {
     }
 
     fn begin(&mut self) -> Result<(), String> {
-        // THE PRIORITY QUEUE (one item at a time): (1) a person's unanswered message -- the chat, oldest first, HIGHEST; (2) the mind's own work
-        // (its shell/<run> answers) -- LOWEST, and SUSPENDED while a message is waiting (hard suspend: the chat is not left to drift behind the
-        // wander). The wake is a waiting message or, with nothing waiting, the mind's own answer.
-        let waiting = !self.owed.is_empty() || !self.inbox.is_empty();   // the chat queue (the person's unanswered messages, FIFO) + the graph's appends
+        // ONE BATCH, ONE WINDOW (docs/messenger.md): everything that changed since the last call -- the mind's own work (its shell/<run> answers,
+        // the graph's changes, the inbox) AND the chat -- goes into ONE window, a window into the changes. The chat is PRIORITIZED inside it, never
+        // split off into its own batch. There is no "answer turn" vs "work turn": there is one batch.
+        let waiting = !self.owed.is_empty() || !self.inbox.is_empty();
         let chat_waiting = !self.owed.is_empty();
         let run_ans = self.runs.has_answers();
-        let shown = (self.sh.has_answers() || run_ans) && !waiting;   // the mind's own answers wake it ONLY when nothing is waiting (hard suspend)
+        let shown = self.sh.has_answers() || run_ans;
         let now = Instant::now();
-        if !waiting && !shown { self.advance(); return Ok(()); }   // nothing to do
-        if !shown && waiting && now < self.next_retry { self.advance(); return Ok(()); }   // a waiting message with nothing new: retry on the beat, not every tick
+        if !waiting && !shown && self.rows.is_empty() { self.advance(); return Ok(()); }   // nothing changed since the last call
+        if chat_waiting && !shown && self.rows.is_empty() && now < self.next_retry { self.advance(); return Ok(()); }   // a burst still settling: wait for the debounce
         self.next_retry = now;   // a call is being made
         self.next_batch = now + BATCH;
         self.pending_woke = if chat_waiting { "a person's message" } else if waiting { "the inbox" } else if run_ans { "a <run> block answered" } else { "a shell command answered" }.into();
@@ -326,9 +326,8 @@ impl Handler {
             notes.push_str("-- THE INBOX (the graph appended this work for you):\n");
             for v in self.inbox.drain(..) { notes.push_str(&format!("  - {v}\n")); }
         }
-        // HARD SUSPEND: while a person's message waits, the window is about the CHAT -- the mind's own work changes are not shown, so it does not drift
-        let rows = if chat_waiting { vec![] } else { visible(&self.rows) };
-        let owed = self.owed.iter().take(1).cloned().collect::<Vec<_>>();   // ONE message at a time (the OLDEST): a batch can be under-answered by a weak model, and marking the whole batch would DROP the rest
+        let rows = visible(&self.rows);   // the work changes: ALWAYS in the window (no hard suspend)
+        let owed = self.owed.clone();      // the WHOLE chat batch: every waiting person message is in the ONE window, together
         let window = window(&rows, if notes.is_empty() { None } else { Some(&notes) }, &owed, &self.chat);
         if window.trim().is_empty() { self.advance(); return Ok(()); }
         // the time, so the model knows when it is and how long it has been: since its last turn, and since the person's last message
@@ -336,7 +335,7 @@ impl Handler {
         let ago = |t: f64| if t > 0.0 { format!("{} s", (wall - t).max(0.0) as i64) } else { "?".into() };
         let when = format!("-- NOW {} UTC: {} since your last turn, {} since the person's last message.\n", clock(wall), ago(self.last_call_at), ago(self.last_activity));
         let window = format!("{when}{window}");
-        self.answering = self.owed.iter().take(1).map(|(e, _)| e.clone()).collect();   // the ONE message this call answers; marked `answered` if the reply posts
+        self.answering = self.owed.iter().map(|(e, _)| e.clone()).collect();   // the WHOLE chat batch this call answers; marked `answered` if the reply posts
         self.last_call_at = wall;
         let body = build_body(&self.cfg.model, &[Msg { role: "system".into(), content: system_prompt(&self.name), tool_calls: None }, Msg { role: "user".into(), content: user_message(self.banner.as_deref(), &window), tool_calls: None }], &[], None)?;
         let key = self.key()?;
@@ -381,12 +380,11 @@ impl Handler {
         let c = self.call.take().expect("call");
         if let Some(s) = c.status { if !(200..300).contains(&s) { eprintln!("graphlink-react: {}", self.mask(&http_error(s, &c.body))); } }
         let reply = c.stream.text.clone();
-        let answering = !self.answering.is_empty();   // the turn had a person's message waiting: only then does the reply post to the chat
         self.sh.push(extract_sh(&reply));
         let mut runs = extract_runs(&reply);
-        // TAKE the answer OUT of the model's runs (a `Chat:main.send = <expr>` line) -- the reactor writes the message entity ITSELF below.
-        let mut send = take_send(&mut runs);
-        if !answering { send = None; }   // an IDLE turn posts nothing: the reactor decides WHEN to answer, so a slipped-in send is dropped
+        // TAKE the answer OUT of the model's runs (a `Chat:main.send = <expr>` line) -- the reactor writes the message entity ITSELF below. The batch
+        // is ONE window (chat prioritized inside it), so the send is honored whenever the model wrote one: no "answer turn" vs "work turn".
+        let send = take_send(&mut runs);
         runs.retain(|r| !r.trim().is_empty());
         if let Some(expr) = send {
             // THE MESSAGE IS WRITTEN DIRECTLY (not through a `Chat.send` setter): a setter's own write lands a ROUND late (the engine settles it
@@ -577,8 +575,23 @@ pub fn visible(rows: &[J]) -> Vec<J> {
 }
 
 pub fn window(rows: &[J], shell: Option<&str>, owed: &[(String, String)], chat: &[(String, String)]) -> String {
-    let mut out = shell.unwrap_or("").to_string();
-    // the changed rows, GROUPED: entity -> cause -> props (entities and causes in first-seen order; the mind's own clifflets are never shown)
+    let mut out = String::new();
+    // THE CHAT IS THE PRIORITY, FIRST: the waiting person message(s) top the window. Everything below is the rest of the batch (the changes).
+    if !owed.is_empty() {
+        out.push_str("-- PRIORITY -- THE CHAT: answer the waiting message(s) below, in ONE line, by replying with EXACTLY this run block (tags included); nothing else is required for the chat:\n");
+        out.push_str("<run>\nmembrane::Chat:main.send = '<your words>'\n</run>\n");
+        for (_, text) in owed { out.push_str(&format!("--   the message waiting: {}\n", clip(&J::String(text.clone()).to_string(), 240))); }
+    } else {
+        // nothing waiting: the mind's OWN recent lines as context (continuity), then the changes it must react to.
+        let said: Vec<&(String, String)> = chat.iter().filter(|(by, _)| by == "reactor").collect();
+        if !said.is_empty() {
+            out.push_str("-- WHAT YOU ALREADY SAID (context):\n");
+            for (_, text) in said { out.push_str(&format!("--   you: {}\n", clip(text, 240))); }
+        }
+    }
+    // the shell answers (kept whole)
+    if let Some(s) = shell { out.push_str(s); }
+    // the rest of the batch: the changed rows, GROUPED: entity -> cause -> props (entities and causes in first-seen order; the mind's own clifflets are never shown)
     let mut eorder: Vec<String> = vec![];
     let mut ents: std::collections::HashMap<String, Vec<(String, String, J)>> = std::collections::HashMap::new();
     for r in rows.iter().filter(|r| !is_clifflet(r)) {
@@ -600,22 +613,6 @@ pub fn window(rows: &[J], shell: Option<&str>, owed: &[(String, String)], chat: 
         }
     }
     if eorder.len() > shown.len() { out.push_str(&format!("-- and {} earlier entities, not shown\n", eorder.len() - shown.len())); }
-    // THE CHAT WAITING (the batch), or the mind's own recent lines when nothing waits.
-    if owed.is_empty() {
-        // nothing waiting: the mind's OWN lines (`you:`) as context for its idle work (continuity). NOT shown while a message waits --
-        // there it made the model paraphrase its own last answer instead of answering the question.
-        let said: Vec<&(String, String)> = chat.iter().filter(|(by, _)| by == "reactor").collect();
-        if !said.is_empty() {
-            out.push_str("-- WHAT YOU ALREADY SAID (context):\n");
-            for (_, text) in said { out.push_str(&format!("--   you: {}\n", clip(text, 240))); }
-        }
-    } else {
-        // ONE MESSAGE WAITS (begin takes the oldest alone): the action is that message, shown LAST (the model answers the last thing it reads).
-        let (_, waiting) = owed.last().expect("owed is not empty");
-        out.push_str("-- ANSWER THE PERSON MESSAGE BELOW, in ONE line, by replying with EXACTLY this run block (tags included):\n");
-        out.push_str("<run>\nmembrane::Chat:main.send = '<your words>'\n</run>\n");
-        out.push_str(&format!("-- the message waiting: {}\n", clip(&J::String(waiting.clone()).to_string(), 240)));
-    }
     clip(&out, MAX_C)
 }
 
