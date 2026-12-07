@@ -118,8 +118,9 @@ pub struct Handler {
     /// THE MIND'S WORK (the firehose): the last chat message, pushed by the UNCOVERED getter `Vm:<ns>.unprocessed` as `{eid, text, sent_by}` and carried by
     /// a SIGNAL. A person's message (`sent_by` != 'reactor') is the work; the mind's own answer is nothing to do. No chat subscription, no scan.
     unprocessed: Option<J>,
-    /// THE QUEUE of person messages the `Vm:<ns>.unprocessed` signals carried, FIFO, id-distinct: the mind answers the OLDEST so a burst's middles are not lost.
-    queue: Vec<(String, String)>,
+    /// THE QUEUE of person messages the `Vm:<ns>.unprocessed` signals carried, FIFO, id-distinct: `(eid, text, at)`. AIAO: all pending go in one window; the answer is
+    /// STAMPED with its question's `at` (so a slow answer still sorts under its question, not under the next message).
+    queue: Vec<(String, String, f64)>,
     /// THE HEARTBEAT (the clock): `Vm:<ns>.beat` is the current minute, pushed as a SIGNAL once a minute; a fresh beat wakes the mind with nothing to do.
     beat: Option<J>,
     beat_fresh: bool,
@@ -220,8 +221,8 @@ impl Handler {
                     // THE QUEUE (the getter's signal carries ONE person message at a time; a burst fires one signal each): accumulate the distinct ids so a middle
                     // message in a burst is not lost (the last-only value would swallow it). The mind answers the OLDEST unanswered, FIFO.
                     let e2 = value["eid"].as_str().unwrap_or("").to_string();
-                    if !e2.is_empty() && !self.answered.contains(&e2) && !self.queue.iter().any(|(q, _)| q == &e2) {
-                        self.queue.push((e2, value["text"].as_str().unwrap_or("").to_string()));
+                    if !e2.is_empty() && !self.answered.contains(&e2) && !self.queue.iter().any(|(q, _, _)| q == &e2) {
+                        self.queue.push((e2, value["text"].as_str().unwrap_or("").to_string(), value["at"].as_f64().unwrap_or(0.0)));
                     }
                     self.unprocessed = Some(value.clone());
                 }
@@ -239,9 +240,9 @@ impl Handler {
         if self.call.is_some() { self.drain(peer)?; }
         // THE MIND'S WORK: the queue of person messages the `Vm:<ns>.unprocessed` SIGNALs carried (accumulated above). AIAO -- ALL IN, ALL OUT: every pending person
         // message goes into ONE window and is answered TOGETHER (a `Chat:main.send` line each). No chat subscription, no scan -- the signal is the push.
-        self.queue.retain(|(e, _)| !self.answered.contains(e));
+        self.queue.retain(|(e, _, _)| !self.answered.contains(e));
         let owed_before = self.owed.clone();
-        self.owed = self.queue.clone();
+        self.owed = self.queue.iter().map(|(e, t, _)| (e.clone(), t.clone())).collect();
         self.chat = Vec::new();   // the CONTEXT is the banner now, not a replayed conversation
         if self.owed.iter().any(|(e, _)| !owed_before.iter().any(|(o, _)| o == e)) { self.next_retry = Instant::now() + DEBOUNCE; }   // a new person's message: a short debounce
         self.nudge(peer, &[])?;
@@ -420,12 +421,15 @@ impl Handler {
         let sends = take_sends(&mut runs);
         runs.retain(|r| !r.trim().is_empty());
         if !sends.is_empty() {
-            // THE MESSAGE IS WRITTEN DIRECTLY (not through a `Chat.send` setter): a setter's own write lands a ROUND late (the engine settles it next round), so the
-            // newest answer was stuck until more activity. A direct entity write is in the same round -- the answer lands now.
-            for expr in &sends {
+            // THE MESSAGE IS WRITTEN DIRECTLY (not through a `Chat.send` setter): a setter's own write lands a ROUND late. STAMP the i-th answer with the i-th question's
+            // `at` (its id's ms too, so key order is time order) -- a slow answer then sorts UNDER its question, not under the next message.
+            let ats: Vec<f64> = self.queue.iter().map(|(_, _, a)| *a).collect();
+            for (i, expr) in sends.iter().enumerate() {
                 self.n += 1;
-                let mid = format!("{}-r{}", now_millis(), self.n);
-                runs.push(message_run(&mid, expr));
+                let a = ats.get(i).or(ats.last()).copied().filter(|a| *a > 0.0).map(|a| a + 0.001);   // just AFTER the question, so it sorts UNDER it
+                let (ms, at) = match a { Some(a) => ((a * 1000.0) as u64, format!("{a}")), None => (now_millis() as u64, "clock".to_string()) };
+                let mid = format!("{ms}-r{}", self.n);
+                runs.push(message_run(&mid, expr, &at));
             }
             for e in self.answering.drain(..) { self.answered.insert(e); }   // the whole batch answered: do not answer those ids again
         } else { self.answering.clear(); }
@@ -564,9 +568,9 @@ pub fn take_sends(runs: &mut Vec<String>) -> Vec<String> {
 }
 
 /// The reactor's answer, written DIRECTLY (id `<ms>-r<n>`): the ChatMessage, its SemText BODY (`mention = True`, so the mind's own words become entities
-/// and enter the field), its time row, the chat's `last` and the doorbell. No `Chat.send` setter: a setter's own write lands a ROUND late (the newest answer stuck).
-pub fn message_run(mid: &str, expr: &str) -> String {
-    format!("id = '{mid}'\nmembrane::Chat:main:message[id] = ChatMessage(text: {expr}, sent_by: 'reactor', at: clock)\nmembrane::Chat:main:message[id]:body = SemText(text: {expr})\nmembrane::Chat:main:message[id]:body.mention = True\nmembrane::Chat:main:time[id]:main = ChatLine(chat: 'main')\nmembrane::Chat:main.last = 'membrane::Chat:main:message:' + id\n('Doorbell:chat').at = clock")
+/// and enter the field), its time row, the chat's `last` and the doorbell. `at` is the time stamped on it (`clock`, or its question's `at` when the answer is slow).
+pub fn message_run(mid: &str, expr: &str, at: &str) -> String {
+    format!("id = '{mid}'\nmembrane::Chat:main:message[id] = ChatMessage(text: {expr}, sent_by: 'reactor', at: {at})\nmembrane::Chat:main:message[id]:body = SemText(text: {expr})\nmembrane::Chat:main:message[id]:body.mention = True\nmembrane::Chat:main:time[id]:main = ChatLine(chat: 'main')\nmembrane::Chat:main.last = 'membrane::Chat:main:message:' + id\n('Doorbell:chat').at = clock")
 }
 
 /// The idle minutes at which the nth nudge fires: 1, then 5, then every 15 (20, 35, 50, ...).

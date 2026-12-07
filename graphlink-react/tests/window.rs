@@ -56,7 +56,7 @@ fn the_chat_is_the_conversation_both_sides_not_changed_rows() {
 
 #[test]
 fn a_reactor_message_carries_a_semtext_body_like_any_message() {
-    let code = message_run("123-r4", "'Madrid.'");
+    let code = message_run("123-r4", "'Madrid.'", "clock");
     assert!(code.contains("membrane::Chat:main:message[id] = ChatMessage(text: 'Madrid.', sent_by: 'reactor'"), "the message entity: {code}");
     assert!(code.contains(":body = SemText(text: 'Madrid.')") && code.contains(":body.mention = True"), "the SemText body + mention (the mind's own words enter the field): {code}");
     assert!(code.contains(":time[id]:main = ChatLine") && code.contains("('Doorbell:chat').at = clock"), "its time row and the doorbell: {code}");
