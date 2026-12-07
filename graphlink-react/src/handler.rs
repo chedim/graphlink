@@ -117,6 +117,8 @@ pub struct Handler {
     /// THE MIND'S WORK (the firehose): the last chat message, pushed by the UNCOVERED getter `Vm:<ns>.unprocessed` as `{eid, text, sent_by}` and carried by
     /// a SIGNAL. A person's message (`sent_by` != 'reactor') is the work; the mind's own answer is nothing to do. No chat subscription, no scan.
     unprocessed: Option<J>,
+    /// THE QUEUE of person messages the `Vm:<ns>.unprocessed` signals carried, FIFO, id-distinct: the mind answers the OLDEST so a burst's middles are not lost.
+    queue: Vec<(String, String)>,
     /// THE HEARTBEAT (the clock): `Vm:<ns>.beat` is the current minute, pushed as a SIGNAL once a minute; a fresh beat wakes the mind with nothing to do.
     beat: Option<J>,
     beat_fresh: bool,
@@ -167,7 +169,7 @@ pub struct Handler {
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
         let sh = Sh::new(&cfg.os_ns, &cfg.ns);
-        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), inbox: Vec::new(), chat: Vec::new(), unprocessed: None, beat: None, beat_fresh: false, recall: None, turns: Vec::new(), turn_woke: String::new(), answered: std::collections::HashSet::new(), answering: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), pending_woke: String::new(), sig_head: 0, sig_acked: 0, sig_fresh: false }
+        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), inbox: Vec::new(), chat: Vec::new(), unprocessed: None, queue: Vec::new(), beat: None, beat_fresh: false, recall: None, turns: Vec::new(), turn_woke: String::new(), answered: std::collections::HashSet::new(), answering: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), pending_woke: String::new(), sig_head: 0, sig_acked: 0, sig_fresh: false }
     }
 
     fn key(&self) -> Result<Option<String>, String> {
@@ -213,7 +215,15 @@ impl Handler {
                 if by.as_str() != format!("link:{}", self.cfg.ns) { self.sig_fresh = true; }
                 // THE MIND'S WORK: the uncovered getter `Vm:<ns>.unprocessed` is the LAST chat message as {eid, text, sent_by}. THIS is the notification
                 // (a push), not a chat subscription: the mind reacts to the getter's signal.
-                if prop == "unprocessed" && eid == &format!("Vm:{}", self.cfg.ns) { self.unprocessed = Some(value.clone()); }
+                if prop == "unprocessed" && eid == &format!("Vm:{}", self.cfg.ns) {
+                    // THE QUEUE (the getter's signal carries ONE person message at a time; a burst fires one signal each): accumulate the distinct ids so a middle
+                    // message in a burst is not lost (the last-only value would swallow it). The mind answers the OLDEST unanswered, FIFO.
+                    let e2 = value["eid"].as_str().unwrap_or("").to_string();
+                    if !e2.is_empty() && !self.answered.contains(&e2) && !self.queue.iter().any(|(q, _)| q == &e2) {
+                        self.queue.push((e2, value["text"].as_str().unwrap_or("").to_string()));
+                    }
+                    self.unprocessed = Some(value.clone());
+                }
                 // THE HEARTBEAT: `Vm:<ns>.beat` is the current minute; a changed minute is a fresh beat (the mind wakes with nothing to do).
                 if prop == "beat" && eid == &format!("Vm:{}", self.cfg.ns) && self.beat.as_ref() != Some(value) { self.beat = Some(value.clone()); self.beat_fresh = true; }
                 // THE RECALL: `Vm:<ns>.recall` is the SemText.recall of the last message; shown in the window.
@@ -226,18 +236,11 @@ impl Handler {
             }
         }
         if self.call.is_some() { self.drain(peer)?; }
-        // THE MIND'S WORK comes from the SIGNAL (the uncovered getter `Vm:<ns>.unprocessed`, set at the top of this tick): the LAST chat message as
-        // {eid, text, sent_by}. A person's message is the work; the mind's OWN answer (`sent_by` 'reactor') is nothing to do. No chat subscription, no scan.
+        // THE MIND'S WORK: the queue of person messages the `Vm:<ns>.unprocessed` SIGNALs carried (accumulated above), FIFO. Answer the OLDEST unanswered; an id the
+        // mind answered (its `answered` set) is dropped. No chat subscription, no scan -- the signal is the push.
+        self.queue.retain(|(e, _)| !self.answered.contains(e));
         let owed_before = self.owed.clone();
-        self.owed = match &self.unprocessed {
-            Some(v) if v["sent_by"].as_str() != Some("reactor") => {
-                let eid = v["eid"].as_str().unwrap_or("").to_string();
-                let text = v["text"].as_str().unwrap_or("").to_string();
-                // skip a message the mind has ALREADY answered: its answer has not flipped the getter back to a reactor line yet (the write lags).
-                if eid.is_empty() || self.answered.contains(&eid) { Vec::new() } else { vec![(eid, text)] }
-            }
-            _ => Vec::new(),
-        };
+        self.owed = self.queue.first().cloned().into_iter().collect();
         self.chat = Vec::new();   // the CONTEXT is the banner now, not a replayed conversation
         if self.owed.iter().any(|(e, _)| !owed_before.iter().any(|(o, _)| o == e)) { self.next_retry = Instant::now() + DEBOUNCE; }   // a new person's message: a short debounce
         self.nudge(peer, &[])?;
@@ -406,7 +409,7 @@ impl Handler {
         eprintln!("graphlink-react: reply:\n{}\n──", reply.trim());
         // VISIBILITY IN THE SEAT: the last few turns (why it woke + its reply) on the mind's own node `Vm:<ns>.turns`, which the seat holds and its page can show.
         self.turns.push(json!({"at": now_epoch(), "woke": self.turn_woke.clone(), "reply": clip(&reply.trim(), 400)}));
-        if self.turns.len() > 10 { let n = self.turns.len(); self.turns.drain(0..n - 10); }
+        if self.turns.len() > 5 { let n = self.turns.len(); self.turns.drain(0..n - 5); }
         self.n += 1;
         peer.send(vec![Op::Wr { wid: format!("v{}", self.n), id: format!("Vm:{}", self.cfg.ns), prop: "turns".into(), value: json!(self.turns) }])?;
         self.sh.push(extract_sh(&reply));
