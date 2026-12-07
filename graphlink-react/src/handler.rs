@@ -52,11 +52,9 @@ pub const SYS: &str = "-- You are the dynamic graph that maps onto its environme
 <your c1f statements, one per line>
 </run>
 A c1f program is one statement per line, no semicolons, no double-quoted strings; a dict key is a quoted text {'k': v}. Do as much as you can in ONE reply: several <run> blocks and several <sh> blocks are all run, so batch your writes, commands and the answer together -- each reply is a whole model turn, and waiting between small steps is slow.
--- The chat is a flat list of messages. A person speaks as a ChatMessage (sent_by = person). Answer with a NEW message and mark theirs delivered, three lines (E is the person's eid, <id> is its id after ':message:' plus '-r' and a number, fresh each time: -r1, -r2):
-     ('membrane::Chat:main:message:<id>').text = '<your words>'
-     ('membrane::Chat:main:message:<id>').sent_by = 'reactor'
-     (E).delivered = True
-   A message nobody has marked delivered is waiting for you. Never decline a message.
+-- The chat is a flat message board. Person messages are ChatMessage entities (sent_by = person); your answers are too (sent_by = reactor). The graph appends each message waiting for you to your inbox (seen under THE INBOX in the window): answer by posting ONE message, ONE line -- the seat builds the real message (its own time-based id, class, time and list; you never compute an id):
+     membrane::Chat:main.send = '<your words>'
+   Never decline a message.
 -- YOUR SHELL is one open `bash` on the host; it keeps its directory and variables between commands. To run a command put it in a <sh> block of your reply: <sh>pwd && ls</sh> (several blocks run one after the other). Its exit code, stdout and stderr come in the next window, once, and are not kept on the graph. BATCH: put ALL the commands you need in ONE reply -- several <sh> blocks (run in order), or one line with `;`, or `a & b & wait` to run independent ones at the same time: the whole batch runs and you are called back ONCE, so a reply costs one call, not one per command. Never drip one command per reply: each reply is a whole model turn, and one command per turn crawls. Do not answer the person before you have the output: when you ask for a command, reply with the <sh> block only, and answer when the window shows what it said.
 -- To do nothing: reply with NO action block.
 -- You may write any entity. Your own writes are not your trigger; but your own <run> block's answer, and the receipt a File, Fetch, Command, Channel, SQL or Cron write leaves (`<verb>_result`), come back in the next window and DO wake you -- watch for them and react.";
@@ -109,6 +107,9 @@ pub struct Handler {
     runs: Runs,
     /// the person's messages not yet answered (eid, text): said again in every window until the feed shows them delivered
     owed: Vec<(String, String)>,
+    /// THE INBOX (the flat chat's work, docs/field-as-derivation.md): the graph appends work by writing `<ns>::Unprocessed.add = value`
+    /// (the seat forwards it); the mind accumulates it in Rust, drains the BATCH on its own cadence into ONE call, then clears it.
+    inbox: Vec<J>,
     /// the mind's name: the setting `Setting:chat.name` when a person set it, else the seat's `seat_name` fact, else "Bob" (the default: the mind asks to be renamed).
     name: String,
     /// the note the mind left for itself (`Banner:admin:main.words`), shown at the top of every message; `None` when it left none.
@@ -142,7 +143,7 @@ pub struct Handler {
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
         let sh = Sh::new(&cfg.os_ns, &cfg.ns);
-        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), pending_woke: String::new(), sig_head: 0, sig_acked: 0, sig_fresh: false }
+        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), inbox: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), pending_woke: String::new(), sig_head: 0, sig_acked: 0, sig_fresh: false }
     }
 
     fn key(&self) -> Result<Option<String>, String> {
@@ -191,6 +192,11 @@ impl Handler {
             if let Event::Op(Op::Signal { seq, by, .. }) = e {
                 if *seq as u64 > self.sig_head { self.sig_head = *seq as u64; }
                 if by.as_str() != format!("link:{}", self.cfg.ns) { self.sig_fresh = true; }
+            }
+            // THE INBOX (docs/field-as-derivation.md): the seat forwards a write to our own `<ns>::Unprocessed.add` (the graph appends
+            // work through the foreign-write path). Accumulate it in Rust; the batch is drained on our cadence.
+            if let Event::Op(Op::Wr { id, prop, value, .. }) = e {
+                if prop == "add" && id == &format!("{}::Unprocessed", self.cfg.ns) { self.inbox.push(value.clone()); }
             }
         }
         if self.call.is_some() { self.drain(peer)?; }
@@ -276,7 +282,7 @@ impl Handler {
         let run_ans = self.runs.has_answers();
         let shown = self.sh.has_answers() || run_ans;
         let fresh_now = self.sig_fresh || fresh(&self.rows, &format!("link:{}", self.cfg.ns));   // a signal is the change trigger (docs/signals.md); the feed stays a fallback
-        let waiting = !self.owed.is_empty();
+        let waiting = !self.inbox.is_empty();   // THE INBOX: the graph appended work (docs/field-as-derivation.md)
         let now = Instant::now();
         if !fresh_now && !shown && !waiting { self.advance(); return Ok(()); }   // nothing happened
         if !shown && !waiting && fresh_now && now < self.next_batch { return Ok(()); }   // a change only: batch to 0.1 Hz -- keep the rows (do not advance), so the window grows until the next batch
@@ -287,6 +293,11 @@ impl Handler {
         let mut notes = String::new();
         if let Some(s) = self.sh.take_window() { notes.push_str(&s); }
         for a in self.runs.take_answers() { notes.push_str(&a); notes.push('\n'); }
+        // THE INBOX: the appended work becomes the window's content, and is drained HERE (only when a call is really made)
+        if !self.inbox.is_empty() {
+            notes.push_str("-- THE INBOX (the graph appended this work for you):\n");
+            for v in self.inbox.drain(..) { notes.push_str(&format!("  - {v}\n")); }
+        }
         let window = window(&self.rows, if notes.is_empty() { None } else { Some(&notes) }, &self.owed);
         if window.trim().is_empty() { self.advance(); return Ok(()); }
         // the time, so the model knows when it is and how long it has been: since its last turn, and since the person's last message
