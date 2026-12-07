@@ -117,6 +117,11 @@ pub struct Handler {
     /// THE MIND'S WORK (the firehose): the last chat message, pushed by the UNCOVERED getter `Vm:<ns>.unprocessed` as `{eid, text, sent_by}` and carried by
     /// a SIGNAL. A person's message (`sent_by` != 'reactor') is the work; the mind's own answer is nothing to do. No chat subscription, no scan.
     unprocessed: Option<J>,
+    /// THE HEARTBEAT (the clock): `Vm:<ns>.beat` is the current minute, pushed as a SIGNAL once a minute; a fresh beat wakes the mind with nothing to do.
+    beat: Option<J>,
+    beat_fresh: bool,
+    /// THE RECALL: `Vm:<ns>.recall`, the `SemText.recall` of the last message, pushed as a SIGNAL; shown in the window so the mind remembers.
+    recall: Option<J>,
     /// THE CONVERSATION (`sent_by`, `text`), most recent last: shown to the mind as context so it SEES what was said -- including its own
     /// answers -- and does not answer a message again because it forgot it already had. Built each turn from the replica scan.
     chat: Vec<(String, String)>,
@@ -158,7 +163,7 @@ pub struct Handler {
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
         let sh = Sh::new(&cfg.os_ns, &cfg.ns);
-        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), inbox: Vec::new(), chat: Vec::new(), unprocessed: None, answered: std::collections::HashSet::new(), answering: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), pending_woke: String::new(), sig_head: 0, sig_acked: 0, sig_fresh: false }
+        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), inbox: Vec::new(), chat: Vec::new(), unprocessed: None, beat: None, beat_fresh: false, recall: None, answered: std::collections::HashSet::new(), answering: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), pending_woke: String::new(), sig_head: 0, sig_acked: 0, sig_fresh: false }
     }
 
     fn key(&self) -> Result<Option<String>, String> {
@@ -205,6 +210,10 @@ impl Handler {
                 // THE MIND'S WORK: the uncovered getter `Vm:<ns>.unprocessed` is the LAST chat message as {eid, text, sent_by}. THIS is the notification
                 // (a push), not a chat subscription: the mind reacts to the getter's signal.
                 if prop == "unprocessed" && eid == &format!("Vm:{}", self.cfg.ns) { self.unprocessed = Some(value.clone()); }
+                // THE HEARTBEAT: `Vm:<ns>.beat` is the current minute; a changed minute is a fresh beat (the mind wakes with nothing to do).
+                if prop == "beat" && eid == &format!("Vm:{}", self.cfg.ns) && self.beat.as_ref() != Some(value) { self.beat = Some(value.clone()); self.beat_fresh = true; }
+                // THE RECALL: `Vm:<ns>.recall` is the SemText.recall of the last message; shown in the window.
+                if prop == "recall" && eid == &format!("Vm:{}", self.cfg.ns) { self.recall = Some(value.clone()); }
             }
             // THE INBOX (docs/field-as-derivation.md): the seat forwards a write to our own `<ns>::Unprocessed.add` (the graph appends
             // work through the foreign-write path). Accumulate it in Rust; the batch is drained on our cadence.
@@ -318,11 +327,12 @@ impl Handler {
         let run_ans = self.runs.has_answers();
         let shown = self.sh.has_answers() || run_ans;
         let now = Instant::now();
-        if !waiting && !shown && self.rows.is_empty() { self.advance(); return Ok(()); }   // nothing changed since the last call
-        if chat_waiting && !shown && self.rows.is_empty() && now < self.next_retry { self.advance(); return Ok(()); }   // a burst still settling: wait for the debounce
+        if !waiting && !shown && self.rows.is_empty() && !self.beat_fresh { self.advance(); return Ok(()); }   // nothing changed and no beat
+        if chat_waiting && !shown && self.rows.is_empty() && !self.beat_fresh && now < self.next_retry { self.advance(); return Ok(()); }   // a burst still settling: wait for the debounce
         self.next_retry = now;   // a call is being made
         self.next_batch = now + BATCH;
-        self.pending_woke = if chat_waiting { "a person's message" } else if waiting { "the inbox" } else if run_ans { "a <run> block answered" } else { "a shell command answered" }.into();
+        self.pending_woke = if chat_waiting { "a person's message" } else if waiting { "the inbox" } else if self.beat_fresh { "the heartbeat" } else if run_ans { "a <run> block answered" } else { "a shell command answered" }.into();
+        self.beat_fresh = false;   // consumed: the next beat is the next minute
         let mut notes = String::new();
         if let Some(s) = self.sh.take_window() { notes.push_str(&s); }
         for a in self.runs.take_answers() { notes.push_str(&a); notes.push('\n'); }
@@ -334,6 +344,8 @@ impl Handler {
         let rows = visible(&self.rows);   // the work changes: ALWAYS in the window (no hard suspend)
         let owed = self.owed.clone();      // the WHOLE chat batch: every waiting person message is in the ONE window, together
         let window = window(&rows, if notes.is_empty() { None } else { Some(&notes) }, &owed, &self.chat);
+        // THE RECALL (the mind's memory): the uncovered getter `Vm:<ns>.recall` (the SemText.recall of the last message), shown FIRST as the context.
+        let window = match &self.recall { Some(r) => format!("-- RECALL (what the graph remembers related to the last message, best first):\n{}\n{window}", clip(&r.to_string(), 1500)), None => window };
         if window.trim().is_empty() { self.advance(); return Ok(()); }
         // the time, so the model knows when it is and how long it has been: since its last turn, and since the person's last message
         let wall = now_epoch();
