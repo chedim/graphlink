@@ -1,7 +1,7 @@
 //! What the mind shows the model (#1143): the seat's changes GROUPED by entity and then by cause, with the shell's answers on top, the
 //! CONVERSATION (both sides, so the mind sees its own answers and does not forget it replied), and the chat's "waiting" line. The chat's
 //! per-prop rows are not shown as changes (the conversation is context); the mind's own clifflets are neither a fresh change nor shown.
-use graphlink_react::handler::{already_answered, conversation_from, fresh, message_run, owed_from, person_messages, pure_answer, take_sends, visible, window, SYS};
+use graphlink_react::handler::{already_answered, conversation_from, fresh, message_run, owed_from, person_messages, take_sends, visible, window, SYS};
 use serde_json::json;
 
 fn row(eid: &str, prop: &str, new: serde_json::Value, by: &str) -> serde_json::Value { json!({"eid": eid, "prop": prop, "new": new, "by": by, "seq": 1}) }
@@ -60,16 +60,6 @@ fn a_reactor_message_carries_a_semtext_body_like_any_message() {
     assert!(code.contains("membrane::Chat:main:message[id] = ChatMessage(text: 'Madrid.', sent_by: 'reactor'"), "the message entity: {code}");
     assert!(code.contains(":body = SemText(text: 'Madrid.')") && code.contains(":body.mention = True"), "the SemText body + mention (the mind's own words enter the field): {code}");
     assert!(code.contains(":time[id]:main = ChatLine") && code.contains("('Doorbell:chat').at = clock"), "its time row and the doorbell: {code}");
-}
-
-#[test]
-fn only_a_pure_answer_marks_the_batch_out_a_work_or_idle_reply_marks_nothing() {
-    let ans = vec!["'Madrid.'".to_string()];
-    assert!(pure_answer("<run>\nmembrane::Chat:main.send = 'Madrid.'\n</run>", &[], &ans), "only the sends: a pure answer");
-    let work = vec!["('Banner:admin:main').words = 'x'".to_string()];
-    assert!(!pure_answer("<run>\nmembrane::Chat:main.send = 'Madrid.'\n('Banner:admin:main').words = 'x'\n</run>", &work, &ans), "the reply also did work: NOT an answer");
-    assert!(!pure_answer("<sh>ls</sh>\n<run>membrane::Chat:main.send = 'Madrid.'</run>", &[], &ans), "a shell command was run: NOT an answer");
-    assert!(!pure_answer("just talking, no send", &[], &[]), "an idle turn with no sends marks nothing");
 }
 
 #[test]
