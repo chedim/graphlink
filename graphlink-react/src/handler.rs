@@ -352,6 +352,7 @@ impl Handler {
         let ago = |t: f64| if t > 0.0 { format!("{} s", (wall - t).max(0.0) as i64) } else { "?".into() };
         let when = format!("-- NOW {} UTC: {} since your last turn, {} since the person's last message.\n", clock(wall), ago(self.last_call_at), ago(self.last_activity));
         let window = format!("{when}{window}");
+        eprintln!("graphlink-react: ── turn (woke: {}) ── Vm:{}.banner={:?}\n{window}\n──", self.pending_woke, self.cfg.ns, self.banner.as_deref().unwrap_or(""));
         self.answering = self.owed.iter().map(|(e, _)| e.clone()).collect();   // the WHOLE chat batch this call answers; marked `answered` if the reply posts
         self.last_call_at = wall;
         let body = build_body(&self.cfg.model, &[Msg { role: "system".into(), content: system_prompt(&self.name), tool_calls: None }, Msg { role: "user".into(), content: user_message(self.banner.as_deref(), &window), tool_calls: None }], &[], None)?;
@@ -397,6 +398,11 @@ impl Handler {
         let c = self.call.take().expect("call");
         if let Some(s) = c.status { if !(200..300).contains(&s) { eprintln!("graphlink-react: {}", self.mask(&http_error(s, &c.body))); } }
         let reply = c.stream.text.clone();
+        eprintln!("graphlink-react: reply:\n{}\n──", reply.trim());
+        // VISIBILITY: the last reply's first line on the mind's own node `Vm:<ns>.reply` (read it, or a page's Log section can show it).
+        self.n += 1;
+        let first = reply.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string();
+        peer.send(vec![Op::Wr { wid: format!("p{}", self.n), id: format!("Vm:{}", self.cfg.ns), prop: "reply".into(), value: json!(clip(&first, 300)) }])?;
         self.sh.push(extract_sh(&reply));
         let mut runs = extract_runs(&reply);
         // TAKE the answer OUT of the model's runs (a `Chat:main.send = <expr>` line) -- the reactor writes the message entity ITSELF below. The batch
