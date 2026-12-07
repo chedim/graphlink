@@ -24,7 +24,7 @@ impl Runs {
     pub fn step(&mut self, read: &dyn Fn(&str, &str) -> Option<J>) -> Vec<Op> {
         let mut ops = Vec::new();
         self.pending.retain(|id| {
-            let said = read(id, "result").map(|v| (true, v)).or_else(|| read(id, "error").map(|v| (false, v)));
+            let said = read(id, "result").filter(|v| !v.is_null()).map(|v| (true, v)).or_else(|| read(id, "error").filter(|v| !v.is_null()).map(|v| (false, v)));
             let Some((ok, v)) = said else { return true };
             let text = v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
             let head: String = text.chars().take(ANSWER_CAP).collect();
