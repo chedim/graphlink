@@ -138,8 +138,9 @@ pub struct Handler {
     /// the message ids the mind has ALREADY answered (or found already closed at boot): they are dropped from the owed, so the mind never answers
     /// the same person message twice; a late reactor line does NOT close a newer message, only the ids the mind itself answered.
     answered: std::collections::HashSet<String>,
-    /// the ids of the batch the in-flight call is answering; marked `answered` when the reply posts a chat line.
-    answering: Vec<String>,
+    /// the BATCH SNAPSHOT the in-flight call was given -- what went IN at `begin`, `(eid, at)` per message. Only these may be marked out when the reply is a PURE
+    /// answer; a message that arrived after the snapshot is never here, so an unrelated reply can never mark it.
+    answering: Vec<(String, f64)>,
     /// the mind's name: the setting `Setting:chat.name` when a person set it, else the seat's `seat_name` fact, else "Bob" (the default: the mind asks to be renamed).
     name: String,
     /// the note the mind left for itself (`Banner:admin:main.words`), shown at the top of every message; `None` when it left none.
@@ -366,7 +367,7 @@ impl Handler {
         let window = format!("{when}{window}");
         eprintln!("graphlink-react: ── turn (woke: {}) ── Vm:{}.banner={:?}\n{window}\n──", self.pending_woke, self.cfg.ns, self.banner.as_deref().unwrap_or(""));
         self.turn_in = clip(&window, 3000);   // WHAT WENT IN (the window the model saw): kept for `Vm:<ns>.turns`, so the page can show the whole batch
-        self.answering = self.owed.iter().map(|(e, _)| e.clone()).collect();   // the WHOLE chat batch this call answers; marked `answered` if the reply posts
+        self.answering = self.queue.iter().map(|(e, _, a)| (e.clone(), *a)).collect();   // THE BATCH SNAPSHOT (what went IN); only these may be marked out
         self.last_call_at = wall;
         let body = build_body(&self.cfg.model, &[Msg { role: "system".into(), content: system_prompt(&self.name), tool_calls: None }, Msg { role: "user".into(), content: user_message(self.banner.as_deref(), &window), tool_calls: None }], &[], None)?;
         let key = self.key()?;
@@ -419,23 +420,26 @@ impl Handler {
         peer.send(vec![Op::Wr { wid: format!("v{}", self.n), id: format!("Vm:{}", self.cfg.ns), prop: "turns".into(), value: json!(self.turns) }])?;
         self.sh.push(extract_sh(&reply));
         let mut runs = extract_runs(&reply);
-        // TAKE the answer(s) OUT of the model's runs (every `Chat:main.send = <expr>` line) -- the reactor writes the message entity(ies) ITSELF below. AIAO: the whole
-        // batch is answered in one reply, so every send line is honored (one message each).
+        // TAKE the answer(s) OUT of the model's runs (every `Chat:main.send = <expr>` line). AIAO, ALL INSIDE THE REACTOR: the batch snapshot is `self.answering` (what
+        // went IN at `begin`). A PURE answer -- the reply is ONLY `Chat:main.send` lines, no `<sh>` and no other c1f -- answers the batch: the i-th send answers the
+        // i-th batched message, STAMPED with its `at` (+1ms), and EXACTLY those are marked out. A reply that also does work, or an idle turn, is the mind speaking out of
+        // turn: its sends still post (at `clock`) but mark NOTHING -- the batch stays in the queue and is re-batched. A message that arrived after the snapshot is not
+        // in `self.answering`, so no reply can close it.
         let sends = take_sends(&mut runs);
         runs.retain(|r| !r.trim().is_empty());
-        if !sends.is_empty() {
-            // THE MESSAGE IS WRITTEN DIRECTLY (not through a `Chat.send` setter): a setter's own write lands a ROUND late. STAMP the i-th answer with the i-th question's
-            // `at` (its id's ms too, so key order is time order) -- a slow answer then sorts UNDER its question, not under the next message.
-            let ats: Vec<f64> = self.queue.iter().map(|(_, _, a)| *a).collect();
-            for (i, expr) in sends.iter().enumerate() {
-                self.n += 1;
-                let a = ats.get(i).or(ats.last()).copied().filter(|a| *a > 0.0).map(|a| a + 0.001);   // just AFTER the question, so it sorts UNDER it
-                let (ms, at) = match a { Some(a) => ((a * 1000.0) as u64, format!("{a}")), None => (now_millis() as u64, "clock".to_string()) };
-                let mid = format!("{ms}-r{}", self.n);
-                runs.push(message_run(&mid, expr, &at));
-            }
-            for e in self.answering.drain(..) { self.answered.insert(e); }   // the whole batch answered: do not answer those ids again
-        } else { self.answering.clear(); }
+        let pure = pure_answer(&reply, &runs, &sends);
+        for (i, expr) in sends.iter().enumerate() {
+            self.n += 1;
+            let (ms, at) = if pure && i < self.answering.len() {
+                let a = self.answering[i].1 + 0.001;   // just AFTER its question, so it sorts UNDER it
+                ((a * 1000.0) as u64, format!("{a}"))
+            } else {
+                (now_millis() as u64, "clock".to_string())
+            };
+            let mid = format!("{ms}-r{}", self.n);
+            runs.push(message_run(&mid, expr, &at));
+        }
+        if pure { let n = sends.len().min(self.answering.len()); for (e, _) in self.answering.drain(0..n) { self.answered.insert(e); } }   // mark EXACTLY the answered batch; the rest stay owed
         if !runs.is_empty() {
             self.n += 1;
             let run = format!("{}{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0), self.n);
@@ -568,6 +572,13 @@ pub fn take_sends(runs: &mut Vec<String>) -> Vec<String> {
     }
     runs.retain(|r| !r.trim().is_empty());
     out
+}
+
+/// Whether a reply ANSWERS the batch (so its sends may mark the batched messages out) or is the mind speaking OUT OF TURN. A pure answer is `Chat:main.send` lines and
+/// NOTHING else -- no `<sh>`, no other c1f (`runs` here are what is LEFT after the send lines are taken out). A reply that also does work, or an idle turn (no sends), is
+/// not an answer: it may still post (the mind's own message) but marks no batch message, so the batch is not closed by an unrelated reply.
+pub fn pure_answer(reply: &str, runs: &[String], sends: &[String]) -> bool {
+    !sends.is_empty() && runs.is_empty() && !reply.contains("<sh>")
 }
 
 /// The reactor's answer, written DIRECTLY (id `<ms>-r<n>`): the ChatMessage, its SemText BODY (`mention = True`, so the mind's own words become entities
