@@ -130,6 +130,8 @@ pub struct Handler {
     turns: Vec<J>,
     /// the reason the turn in flight woke (kept from `begin`, since `complete` runs before the next `begin`): stored in `Vm:<ns>.turns`.
     turn_woke: String,
+    /// the WINDOW the turn in flight was given (what went INTO the mind, clipped): stored in `Vm:<ns>.turns` so the page shows what the model actually saw.
+    turn_in: String,
     /// THE CONVERSATION (`sent_by`, `text`), most recent last: shown to the mind as context so it SEES what was said -- including its own
     /// answers -- and does not answer a message again because it forgot it already had. Built each turn from the replica scan.
     chat: Vec<(String, String)>,
@@ -171,7 +173,7 @@ pub struct Handler {
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
         let sh = Sh::new(&cfg.os_ns, &cfg.ns);
-        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), inbox: Vec::new(), chat: Vec::new(), unprocessed: None, queue: Vec::new(), beat: None, beat_fresh: false, recall: None, turns: Vec::new(), turn_woke: String::new(), answered: std::collections::HashSet::new(), answering: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), pending_woke: String::new(), sig_head: 0, sig_acked: 0, sig_fresh: false }
+        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), inbox: Vec::new(), chat: Vec::new(), unprocessed: None, queue: Vec::new(), beat: None, beat_fresh: false, recall: None, turns: Vec::new(), turn_woke: String::new(), turn_in: String::new(), answered: std::collections::HashSet::new(), answering: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), pending_woke: String::new(), sig_head: 0, sig_acked: 0, sig_fresh: false }
     }
 
     fn key(&self) -> Result<Option<String>, String> {
@@ -363,6 +365,7 @@ impl Handler {
         let when = format!("-- NOW {} UTC: {} since your last turn, {} since the person's last message.\n", clock(wall), ago(self.last_call_at), ago(self.last_activity));
         let window = format!("{when}{window}");
         eprintln!("graphlink-react: ── turn (woke: {}) ── Vm:{}.banner={:?}\n{window}\n──", self.pending_woke, self.cfg.ns, self.banner.as_deref().unwrap_or(""));
+        self.turn_in = clip(&window, 3000);   // WHAT WENT IN (the window the model saw): kept for `Vm:<ns>.turns`, so the page can show the whole batch
         self.answering = self.owed.iter().map(|(e, _)| e.clone()).collect();   // the WHOLE chat batch this call answers; marked `answered` if the reply posts
         self.last_call_at = wall;
         let body = build_body(&self.cfg.model, &[Msg { role: "system".into(), content: system_prompt(&self.name), tool_calls: None }, Msg { role: "user".into(), content: user_message(self.banner.as_deref(), &window), tool_calls: None }], &[], None)?;
@@ -410,7 +413,7 @@ impl Handler {
         let reply = c.stream.text.clone();
         eprintln!("graphlink-react: reply:\n{}\n──", reply.trim());
         // VISIBILITY IN THE SEAT: the last few turns (why it woke + its reply) on the mind's own node `Vm:<ns>.turns`, which the seat holds and its page can show.
-        self.turns.push(json!({"at": now_epoch(), "woke": self.turn_woke.clone(), "reply": clip(&reply.trim(), 400)}));
+        self.turns.push(json!({"at": now_epoch(), "woke": self.turn_woke.clone(), "in": self.turn_in.clone(), "reply": clip(&reply.trim(), 1200)}));
         if self.turns.len() > 5 { let n = self.turns.len(); self.turns.drain(0..n - 5); }
         self.n += 1;
         peer.send(vec![Op::Wr { wid: format!("v{}", self.n), id: format!("Vm:{}", self.cfg.ns), prop: "turns".into(), value: json!(self.turns) }])?;
