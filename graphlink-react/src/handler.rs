@@ -281,7 +281,9 @@ impl Handler {
     fn begin(&mut self) -> Result<(), String> {
         let run_ans = self.runs.has_answers();
         let shown = self.sh.has_answers() || run_ans;
-        let fresh_now = self.sig_fresh || fresh(&self.rows, &format!("link:{}", self.cfg.ns));   // a signal is the change trigger (docs/signals.md); the feed stays a fallback
+        // the wake is the INBOX (the graph appended work) + the SIGNAL channel (uncovered getters, tagged with their cause so our own answers are ignored);
+        // the raw change feed (`fresh`) is NOT a trigger: it carries our own `send`'s consequences and made the mind answer itself
+        let fresh_now = self.sig_fresh;
         let waiting = !self.inbox.is_empty();   // THE INBOX: the graph appended work (docs/field-as-derivation.md)
         let now = Instant::now();
         if !fresh_now && !shown && !waiting { self.advance(); return Ok(()); }   // nothing happened
