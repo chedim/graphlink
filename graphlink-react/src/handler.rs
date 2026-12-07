@@ -12,8 +12,6 @@ use graphlink_core::link::Event;
 use serde_json::{json, Value as J};
 use std::time::{Duration, Instant};
 
-/// What the mind watches (see `subscriptions`): the chat's messages, besides its own clifflets.
-const CHAT: &str = "membrane::Chat:main:message";
 /// The setting a person writes to name the mind (`Setting:chat.name.set`); its `value` holds the chosen name once set.
 const NAME_ID: &str = "Setting:chat.name";
 /// The seat's boot facts (`seat_name` is the launch fact, default "Bob").
@@ -30,7 +28,7 @@ const DEFAULT_NAME: &str = "Bob";
 /// name comes from (the setting a person writes and the seat's `seat_name` fact), its banner's `words` (the note it left for itself), and the ports' entities (their receipts wake it).
 pub fn subscriptions(ns: &str) -> Vec<(String, Option<Vec<String>>)> {
     let names = |v: &[&str]| Some(v.iter().map(|x| x.to_string()).collect::<Vec<_>>());
-    let mut s = vec![(CHAT.to_string(), names(&["at", "text", "sent_by"])), (format!("membrane::Cliff:{ns}:"), names(&["result", "error"])),
+    let mut s = vec![(format!("membrane::Cliff:{ns}:"), names(&["result", "error"])),
          (NAME_ID.to_string(), names(&["value"])), (SEAT_ID.to_string(), names(&["seat_name"])), (BANNER_ID.to_string(), names(&["words"]))];
     for p in RECEIPTS { s.push((p.to_string(), None)); }
     s
@@ -116,6 +114,9 @@ pub struct Handler {
     /// THE INBOX (the flat chat's work, docs/field-as-derivation.md): the graph appends work by writing `<ns>::Unprocessed.add = value`
     /// (the seat forwards it); the mind accumulates it in Rust, drains the BATCH on its own cadence into ONE call, then clears it.
     inbox: Vec<J>,
+    /// THE MIND'S WORK (the firehose): the last chat message, pushed by the UNCOVERED getter `Vm:<ns>.unprocessed` as `{eid, text, sent_by}` and carried by
+    /// a SIGNAL. A person's message (`sent_by` != 'reactor') is the work; the mind's own answer is nothing to do. No chat subscription, no scan.
+    unprocessed: Option<J>,
     /// THE CONVERSATION (`sent_by`, `text`), most recent last: shown to the mind as context so it SEES what was said -- including its own
     /// answers -- and does not answer a message again because it forgot it already had. Built each turn from the replica scan.
     chat: Vec<(String, String)>,
@@ -124,8 +125,6 @@ pub struct Handler {
     answered: std::collections::HashSet<String>,
     /// the ids of the batch the in-flight call is answering; marked `answered` when the reply posts a chat line.
     answering: Vec<String>,
-    /// true once `answered` was seeded from the replica at boot (the person messages a reactor line already closed), so the history is not re-answered.
-    booted: bool,
     /// the mind's name: the setting `Setting:chat.name` when a person set it, else the seat's `seat_name` fact, else "Bob" (the default: the mind asks to be renamed).
     name: String,
     /// the note the mind left for itself (`Banner:admin:main.words`), shown at the top of every message; `None` when it left none.
@@ -159,7 +158,7 @@ pub struct Handler {
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
         let sh = Sh::new(&cfg.os_ns, &cfg.ns);
-        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), inbox: Vec::new(), chat: Vec::new(), answered: std::collections::HashSet::new(), answering: Vec::new(), booted: false, name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), pending_woke: String::new(), sig_head: 0, sig_acked: 0, sig_fresh: false }
+        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), inbox: Vec::new(), chat: Vec::new(), unprocessed: None, answered: std::collections::HashSet::new(), answering: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), pending_woke: String::new(), sig_head: 0, sig_acked: 0, sig_fresh: false }
     }
 
     fn key(&self) -> Result<Option<String>, String> {
@@ -180,7 +179,6 @@ impl Handler {
         }
         self.name = read_name(peer);
         self.banner = read_banner(peer);
-        let scan = peer.scan(CHAT).unwrap_or_default();
         // the shell: start the next command, or see whether the clifflet that is out has answered
         if self.sh.busy() {
             let ops = self.sh.step(&|e, p| peer.read(e, p).ok().flatten());
@@ -201,9 +199,12 @@ impl Handler {
                 }
             }
             // a SIGNAL (docs/signals.md): an uncovered getter changed. A NON-own one (by != our own label) wakes the mind like a graph change.
-            if let Event::Op(Op::Signal { seq, by, .. }) = e {
+            if let Event::Op(Op::Signal { seq, eid, prop, value, by, .. }) = e {
                 if *seq as u64 > self.sig_head { self.sig_head = *seq as u64; }
                 if by.as_str() != format!("link:{}", self.cfg.ns) { self.sig_fresh = true; }
+                // THE MIND'S WORK: the uncovered getter `Vm:<ns>.unprocessed` is the LAST chat message as {eid, text, sent_by}. THIS is the notification
+                // (a push), not a chat subscription: the mind reacts to the getter's signal.
+                if prop == "unprocessed" && eid == &format!("Vm:{}", self.cfg.ns) { self.unprocessed = Some(value.clone()); }
             }
             // THE INBOX (docs/field-as-derivation.md): the seat forwards a write to our own `<ns>::Unprocessed.add` (the graph appends
             // work through the foreign-write path). Accumulate it in Rust; the batch is drained on our cadence.
@@ -212,17 +213,21 @@ impl Handler {
             }
         }
         if self.call.is_some() { self.drain(peer)?; }
-        // THE OWED is recomputed HERE, AFTER the completion above marked the call's batch `answered`, and is ID-BASED: every person message the
-        // mind has not answered yet. A late reactor line must not close a message that arrived while its answer was in flight (the flat chat's
-        // `at > last_reactor` rule did, silently dropping it); only ids the mind itself answered leave the owed. Boot seeds the already-closed set.
-        if !self.booted { self.answered = already_answered(&scan); self.booted = true; }
-        let persons = person_messages(&scan);
-        self.answered.retain(|e| persons.iter().any(|(p, _, _)| p == e));   // drop ids the replica no longer lists
+        // THE MIND'S WORK comes from the SIGNAL (the uncovered getter `Vm:<ns>.unprocessed`, set at the top of this tick): the LAST chat message as
+        // {eid, text, sent_by}. A person's message is the work; the mind's OWN answer (`sent_by` 'reactor') is nothing to do. No chat subscription, no scan.
         let owed_before = self.owed.clone();
-        self.owed = persons.into_iter().filter(|(e, _, _)| !self.answered.contains(e)).map(|(e, t, _)| (e, t)).collect();
-        self.chat = conversation_from(&scan);   // the mind SEES the conversation (its own lines too): no blindfold, no forgetting it answered
-        if self.owed.iter().any(|(e, _)| !owed_before.iter().any(|(o, _)| o == e)) { self.next_retry = Instant::now() + DEBOUNCE; }   // a new person's message: a short debounce so a burst of messages is ONE call, not one call each
-        self.nudge(peer, &scan)?;
+        self.owed = match &self.unprocessed {
+            Some(v) if v["sent_by"].as_str() != Some("reactor") => {
+                let eid = v["eid"].as_str().unwrap_or("").to_string();
+                let text = v["text"].as_str().unwrap_or("").to_string();
+                // skip a message the mind has ALREADY answered: its answer has not flipped the getter back to a reactor line yet (the write lags).
+                if eid.is_empty() || self.answered.contains(&eid) { Vec::new() } else { vec![(eid, text)] }
+            }
+            _ => Vec::new(),
+        };
+        self.chat = Vec::new();   // the CONTEXT is the banner now, not a replayed conversation
+        if self.owed.iter().any(|(e, _)| !owed_before.iter().any(|(o, _)| o == e)) { self.next_retry = Instant::now() + DEBOUNCE; }   // a new person's message: a short debounce
+        self.nudge(peer, &[])?;
         // A PERSON'S MESSAGE PREEMPTS THE MIND'S OWN (IDLE) WORK: a call already in flight that is NOT answering a message (its `answering` batch is
         // empty) is killed, so the answer is not stuck behind a slow self-directed turn -- the shuffle that made an answer land under the NEXT message.
         if !self.owed.is_empty() && self.call.is_some() && self.answering.is_empty() { self.abort(); }

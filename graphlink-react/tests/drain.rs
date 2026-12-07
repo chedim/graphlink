@@ -40,11 +40,11 @@ fn the_ring_is_drained_and_acknowledged_while_a_model_call_is_in_flight() {
         while let Some(f) = ctl.recv().unwrap() {
             let (evs, _) = seat.receive(f);
             for e in evs {
-                if let Event::Op(Op::Sub { target: Target::Prefix(p), .. }) = &e {
-                    if !answered && p == "membrane::Chat:main:message" {
+                if let Event::Op(Op::Signals { .. }) = &e {
+                    if !answered {
                         answered = true;
-                        let mut m = Map::new(); m.insert("at".into(), json!(10.0)); m.insert("text".into(), json!("hi"));
-                        let f = seat.send(vec![Op::Val { id: "membrane::Chat:main:message:m1".into(), r: 1.0, rid: None, body: ValBody::Props(serde_json::Value::Object(m)) }]).unwrap(); ctl.send(&f).unwrap();
+                        // THE MIND'S WORK is pushed as a SIGNAL of the uncovered getter `Vm:mind.unprocessed` (the last message), NOT a chat subscription.
+                        let f = seat.send(vec![Op::Signal { seq: 1.0, eid: "Vm:mind".into(), cls: "Vm".into(), prop: "unprocessed".into(), value: json!({"eid": "membrane::Chat:main:message:m1", "text": "hi", "sent_by": "person"}), by: "host:door".into() }]).unwrap(); ctl.send(&f).unwrap();
                     }
                 }
                 if let Event::Op(Op::Changes { qid, .. }) = e {
