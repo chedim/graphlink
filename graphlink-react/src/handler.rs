@@ -131,12 +131,18 @@ pub struct Handler {
     status_doing: String,
     status_woke: String,
     pending_woke: String,
+    /// the SIGNAL channel (docs/signals.md): the mind subscribes (`Op::Signals`) and the seat pushes one `signal` per uncovered-getter
+    /// change. `sig_head` is the highest seq seen; `sig_acked` the highest the mind has consumed; `sig_fresh` says a NON-own signal (a
+    /// derivation nothing else handles, by == the mind's own label) arrived since the last turn, which wakes the mind like a graph change.
+    sig_head: u64,
+    sig_acked: u64,
+    sig_fresh: bool,
 }
 
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
         let sh = Sh::new(&cfg.os_ns, &cfg.ns);
-        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), pending_woke: String::new() }
+        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), pending_woke: String::new(), sig_head: 0, sig_acked: 0, sig_fresh: false }
     }
 
     fn key(&self) -> Result<Option<String>, String> {
@@ -152,6 +158,7 @@ impl Handler {
         if !peer.is_open() { return Ok(events); }
         if !self.subscribed {
             for (p, props) in subscriptions(&self.cfg.ns) { peer.subscribe(Target::Prefix(p), props)?; }
+            peer.send(vec![Op::Signals { since: self.sig_acked as f64 }])?;   // subscribe to the signal channel (docs/signals.md)
             self.subscribed = true;
         }
         self.name = read_name(peer);
@@ -180,10 +187,21 @@ impl Handler {
                     if let Some(t) = total { self.head = Some(*t as i64); }
                 }
             }
+            // a SIGNAL (docs/signals.md): an uncovered getter changed. A NON-own one (by != our own label) wakes the mind like a graph change.
+            if let Event::Op(Op::Signal { seq, by, .. }) = e {
+                if *seq as u64 > self.sig_head { self.sig_head = *seq as u64; }
+                if by.as_str() != format!("link:{}", self.cfg.ns) { self.sig_fresh = true; }
+            }
         }
         if self.call.is_some() { self.drain(peer)?; }
         // a call may start on any tick: a person's message (the replica), a shell answer or a `<run>`/receipt answer -- the 10 s schedule is the feed's, not the mind's reaction time
         if self.awaiting.is_none() && self.call.is_none() { self.begin()?; }
+        // consumed signals are acked: the seat stops re-sending them (one-shot; at-least-once per subscribed client)
+        if self.sig_head > self.sig_acked && self.call.is_some() {
+            self.sig_acked = self.sig_head;
+            self.sig_fresh = false;
+            peer.send(vec![Op::Ack { seq: self.sig_acked as f64 }])?;
+        }
         // the beat: ask for the authored feed since the cursor (only when nothing is in flight)
         if self.awaiting.is_none() && self.call.is_none() && Instant::now() >= self.next_poll {
             self.next_poll = Instant::now() + BEAT;
@@ -257,7 +275,7 @@ impl Handler {
     fn begin(&mut self) -> Result<(), String> {
         let run_ans = self.runs.has_answers();
         let shown = self.sh.has_answers() || run_ans;
-        let fresh_now = fresh(&self.rows, &format!("link:{}", self.cfg.ns));
+        let fresh_now = self.sig_fresh || fresh(&self.rows, &format!("link:{}", self.cfg.ns));   // a signal is the change trigger (docs/signals.md); the feed stays a fallback
         let waiting = !self.owed.is_empty();
         let now = Instant::now();
         if !fresh_now && !shown && !waiting { self.advance(); return Ok(()); }   // nothing happened
