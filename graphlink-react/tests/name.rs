@@ -57,12 +57,12 @@ fn a_waiting_message_is_found_in_the_replica_not_the_feed() {
     use serde_json::json;
     let m = |id: &str, prop: &str, v: serde_json::Value| (format!("membrane::Chat:main:message:{id}"), prop.to_string(), v);
     let scan = vec![
-        m("p1", "queued", json!(true)), m("p1", "text", json!("are you there?")),
-        m("p2", "queued", json!(true)), m("p2", "delivered", json!(true)), m("p2", "text", json!("answered")),
-        m("c1-r1", "text", json!("a reply, never queued")),
+        m("p1", "at", json!(10.0)), m("p1", "text", json!("are you there?")),
+        m("r1", "at", json!(11.0)), m("r1", "sent_by", json!("reactor")), m("r1", "text", json!("yes")),
+        m("p2", "at", json!(12.0)), m("p2", "text", json!("one more")),
     ];
     let owed = owed_from(&scan);
-    assert_eq!(owed, vec![("membrane::Chat:main:message:p1".to_string(), "are you there?".to_string())], "p1 waits; p2 is delivered; the reply is not queued");
+    assert_eq!(owed, vec![("membrane::Chat:main:message:p2".to_string(), "one more".to_string())], "p1 is answered by the reactor line r1; p2 waits");
 }
 
 #[test]

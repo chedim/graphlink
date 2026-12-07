@@ -31,7 +31,7 @@ fn the_ring_is_drained_and_acknowledged_while_a_model_call_is_in_flight() {
     let mut peer = Peer::attach_with(&name, "mind", &NUMBERS, Some(params)).unwrap();
     let mut handler = Handler::new(Config { ns: "mind".into(), os_ns: "os".into(), curl_bin: fake.display().to_string(), base_url: "http://127.0.0.1:1".into(), model: "m".into(), key_env: None, term_wait: Duration::from_secs(1) });
 
-    // the mind subscribes and asks for the feed; the seat answers with one fresh message, so a call starts
+    // the mind subscribes; the seat publishes a person's message to its REPLICA (the owed is computed from it), so a call starts
     let mut answered = false;
     let end = Instant::now() + Duration::from_secs(10);
     while !marker.exists() {
@@ -40,9 +40,15 @@ fn the_ring_is_drained_and_acknowledged_while_a_model_call_is_in_flight() {
         while let Some(f) = ctl.recv().unwrap() {
             let (evs, _) = seat.receive(f);
             for e in evs {
-                if let Event::Op(Op::Changes { qid, .. }) = e {
-                    if !answered {
+                if let Event::Op(Op::Sub { target: Target::Prefix(p), .. }) = &e {
+                    if !answered && p == "membrane::Chat:main:message" {
                         answered = true;
+                        let mut m = Map::new(); m.insert("at".into(), json!(10.0)); m.insert("text".into(), json!("hi"));
+                        let f = seat.send(vec![Op::Val { id: "membrane::Chat:main:message:m1".into(), r: 1.0, rid: None, body: ValBody::Props(serde_json::Value::Object(m)) }]).unwrap(); ctl.send(&f).unwrap();
+                    }
+                }
+                if let Event::Op(Op::Changes { qid, .. }) = e {
+                    if answered {
                         let row = json!({"eid": "membrane::Chat:main:message:m1", "prop": "text", "new": "hi", "by": "person", "seq": 1});
                         let f = seat.send(vec![Op::Page { qid, rows: vec![row], next: None, total: Some(1) }]).unwrap(); ctl.send(&f).unwrap();
                     }

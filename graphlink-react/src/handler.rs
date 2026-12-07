@@ -30,7 +30,7 @@ const DEFAULT_NAME: &str = "Bob";
 /// name comes from (the setting a person writes and the seat's `seat_name` fact), its banner's `words` (the note it left for itself), and the ports' entities (their receipts wake it).
 pub fn subscriptions(ns: &str) -> Vec<(String, Option<Vec<String>>)> {
     let names = |v: &[&str]| Some(v.iter().map(|x| x.to_string()).collect::<Vec<_>>());
-    let mut s = vec![(CHAT.to_string(), names(&["at", "text", "sent_by", "delivered", "queued"])), (format!("membrane::Cliff:{ns}:"), names(&["result", "error"])),
+    let mut s = vec![(CHAT.to_string(), names(&["at", "text", "sent_by"])), (format!("membrane::Cliff:{ns}:"), names(&["result", "error"])),
          (NAME_ID.to_string(), names(&["value"])), (SEAT_ID.to_string(), names(&["seat_name"])), (BANNER_ID.to_string(), names(&["words"]))];
     for p in RECEIPTS { s.push((p.to_string(), None)); }
     s
@@ -42,6 +42,8 @@ const BATCH: Duration = Duration::from_secs(5);
 /// The window bounds (one call carries at most this many rows / characters; the overflow is told).
 const MAX_N: usize = 40;
 const MAX_C: usize = 8000;
+/// The most recent chat messages shown to the mind as context (both sides).
+const CHAT_SHOW: usize = 20;
 /// How much of curl's stderr, or of a server's error body, an error says.
 const TAIL: usize = 2000;
 /// The mind's contract.
@@ -52,9 +54,9 @@ pub const SYS: &str = "-- You are the dynamic graph that maps onto its environme
 <your c1f statements, one per line>
 </run>
 A c1f program is one statement per line, no semicolons, no double-quoted strings; a dict key is a quoted text {'k': v}. Do as much as you can in ONE reply: several <run> blocks and several <sh> blocks are all run, so batch your writes, commands and the answer together -- each reply is a whole model turn, and waiting between small steps is slow.
--- The chat is a flat message board. Person messages are ChatMessage entities (sent_by = person); your answers are too (sent_by = reactor). The graph appends each message waiting for you to your inbox (seen under THE INBOX in the window): answer by posting ONE message, ONE line -- the seat builds the real message (its own time-based id, class, time and list; you never compute an id):
+-- The chat is a flat message board. The window shows the conversation so far under THE CHAT (the person's lines and your own, marked `you:`). Post to it ONLY when a line says `a person's message is waiting`; then your reply MUST include the answer, one line (the seat builds the real message: its own id, class, time and list; you never compute an id):
      membrane::Chat:main.send = '<your words>'
-   Never decline a message.
+   A `you:` line is your own past answer -- never reply to it. When nothing is waiting, do NOT write to the chat: your <run>/<sh> work needs no chat line. Post AT MOST ONE chat line per reply, and never one per message in the conversation. Keep replies short; do not narrate your own machinery.
 -- YOUR SHELL is one open `bash` on the host; it keeps its directory and variables between commands. To run a command put it in a <sh> block of your reply: <sh>pwd && ls</sh> (several blocks run one after the other). Its exit code, stdout and stderr come in the next window, once, and are not kept on the graph. BATCH: put ALL the commands you need in ONE reply -- several <sh> blocks (run in order), or one line with `;`, or `a & b & wait` to run independent ones at the same time: the whole batch runs and you are called back ONCE, so a reply costs one call, not one per command. Never drip one command per reply: each reply is a whole model turn, and one command per turn crawls. Do not answer the person before you have the output: when you ask for a command, reply with the <sh> block only, and answer when the window shows what it said.
 -- To do nothing: reply with NO action block.
 -- You may write any entity. Your own writes are not your trigger; but your own <run> block's answer, and the receipt a File, Fetch, Command, Channel, SQL or Cron write leaves (`<verb>_result`), come back in the next window and DO wake you -- watch for them and react.";
@@ -110,6 +112,12 @@ pub struct Handler {
     /// THE INBOX (the flat chat's work, docs/field-as-derivation.md): the graph appends work by writing `<ns>::Unprocessed.add = value`
     /// (the seat forwards it); the mind accumulates it in Rust, drains the BATCH on its own cadence into ONE call, then clears it.
     inbox: Vec<J>,
+    /// THE CONVERSATION (`sent_by`, `text`), most recent last: shown to the mind as context so it SEES what was said -- including its own
+    /// answers -- and does not answer a message again because it forgot it already had. Built each turn from the replica scan.
+    chat: Vec<(String, String)>,
+    /// the epoch second the mind last POSTED a chat line (its reply carried a `Chat:main.send`): the owed is suppressed for a moment, until
+    /// the seat publishes the mind's new message back to its replica -- else a fast `<run>` answer re-reads the STALE owed and it posts twice.
+    posted_at: Option<f64>,
     /// the mind's name: the setting `Setting:chat.name` when a person set it, else the seat's `seat_name` fact, else "Bob" (the default: the mind asks to be renamed).
     name: String,
     /// the note the mind left for itself (`Banner:admin:main.words`), shown at the top of every message; `None` when it left none.
@@ -143,7 +151,7 @@ pub struct Handler {
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
         let sh = Sh::new(&cfg.os_ns, &cfg.ns);
-        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), inbox: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), pending_woke: String::new(), sig_head: 0, sig_acked: 0, sig_fresh: false }
+        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), inbox: Vec::new(), chat: Vec::new(), posted_at: None, name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), pending_woke: String::new(), sig_head: 0, sig_acked: 0, sig_fresh: false }
     }
 
     fn key(&self) -> Result<Option<String>, String> {
@@ -166,7 +174,11 @@ impl Handler {
         self.banner = read_banner(peer);
         let scan = peer.scan(CHAT).unwrap_or_default();
         let owed_before = self.owed.clone();
-        self.owed = owed_from(&scan);
+        let computed = owed_from(&scan);
+        if computed.is_empty() { self.posted_at = None; }   // the replica caught up: the mind's own message is in it, the owed is really clear
+        let suppress = self.posted_at.map_or(false, |t| now_epoch() - t < 6.0);
+        self.owed = if suppress { Vec::new() } else { computed };   // just posted: do not re-read the stale owed (the message has not echoed back yet)
+        self.chat = conversation_from(&scan);   // the mind SEES the conversation (its own lines too): no blindfold, no forgetting it answered
         if self.owed.iter().any(|(e, _)| !owed_before.iter().any(|(o, _)| o == e)) { self.next_retry = Instant::now(); }   // a new person's message: answered at once, not at the next beat
         self.nudge(peer, &scan)?;
         // the shell: start the next command, or see whether the clifflet that is out has answered
@@ -281,10 +293,11 @@ impl Handler {
     fn begin(&mut self) -> Result<(), String> {
         let run_ans = self.runs.has_answers();
         let shown = self.sh.has_answers() || run_ans;
-        // the wake is the INBOX (the graph appended work) + the SIGNAL channel (uncovered getters, tagged with their cause so our own answers are ignored);
-        // the raw change feed (`fresh`) is NOT a trigger: it carries our own `send`'s consequences and made the mind answer itself
-        let fresh_now = self.sig_fresh;
-        let waiting = !self.inbox.is_empty();   // THE INBOX: the graph appended work (docs/field-as-derivation.md)
+        // the wake is the chat (the owed: the person's unanswered messages) and the INBOX (the graph's appends) -- plus a shell/<run> answer.
+        // NOT the raw change feed (it carries our own send's consequences) and NOT the signal channel yet: the chat's own VIEW getters are
+        // "uncovered", so their changes signal the mind and it would answer itself; signals want scoping to the mind's OWN getters first.
+        let fresh_now = false;
+        let waiting = !self.owed.is_empty() || !self.inbox.is_empty();   // a person's message is waiting, or the graph appended work
         let now = Instant::now();
         if !fresh_now && !shown && !waiting { self.advance(); return Ok(()); }   // nothing happened
         if !shown && !waiting && fresh_now && now < self.next_batch { return Ok(()); }   // a change only: batch to 0.1 Hz -- keep the rows (do not advance), so the window grows until the next batch
@@ -300,7 +313,9 @@ impl Handler {
             notes.push_str("-- THE INBOX (the graph appended this work for you):\n");
             for v in self.inbox.drain(..) { notes.push_str(&format!("  - {v}\n")); }
         }
-        let window = window(&self.rows, if notes.is_empty() { None } else { Some(&notes) }, &self.owed);
+        // the mind's own chat rows are filtered out: it never sees its own answer as "a new message" (so it never answers itself)
+        let rows = visible(&self.rows);
+        let window = window(&rows, if notes.is_empty() { None } else { Some(&notes) }, &self.owed, &self.chat);
         if window.trim().is_empty() { self.advance(); return Ok(()); }
         // the time, so the model knows when it is and how long it has been: since its last turn, and since the person's last message
         let wall = now_epoch();
@@ -351,6 +366,7 @@ impl Handler {
         let c = self.call.take().expect("call");
         if let Some(s) = c.status { if !(200..300).contains(&s) { eprintln!("graphlink-react: {}", self.mask(&http_error(s, &c.body))); } }
         let reply = c.stream.text.clone();
+        if reply.contains("Chat:main.send") { self.posted_at = Some(now_epoch()); }   // the mind answered: suppress the owed until its message echoes back
         self.sh.push(extract_sh(&reply));
         let runs = extract_runs(&reply);
         if !runs.is_empty() {
@@ -395,20 +411,27 @@ fn read_name(peer: &Peer) -> String {
 
 /// The person's messages still waiting for an answer, read from the mind's REPLICA of the chat (the current state, not the change feed): `queued` true and not `delivered`. The feed is bounded (the
 /// newest rows) and only carries changes, so a message posted before the mind started would never show there; the replica holds it from the connect resync. `scan` is `(eid, prop, value)` triples.
+/// The person's messages still waiting for an answer: those whose `at` is AFTER the last reactor message's (a flat chat: one's own
+/// line closes everything before it). The window keeps saying them until a reactor line follows, so a wandering turn cannot drop them.
 pub fn owed_from(scan: &[(String, String, J)]) -> Vec<(String, String)> {
-    let mut msgs: std::collections::BTreeMap<String, (bool, bool, String)> = std::collections::BTreeMap::new();
+    let mut m: std::collections::BTreeMap<String, (Option<String>, f64, String)> = std::collections::BTreeMap::new();
     for (eid, prop, val) in scan {
         let Some(id) = eid.strip_prefix("membrane::Chat:main:message:") else { continue };
-        if id.is_empty() || id.contains(':') { continue; }
-        let e = msgs.entry(eid.clone()).or_default();
+        if id.is_empty() || id.contains(':') { continue; }                                   // a message is a leaf under the prefix (its body/children have a colon)
+        let e = m.entry(eid.clone()).or_insert((None, 0.0, String::new()));
         match prop.as_str() {
-            "queued" => e.0 = *val == J::Bool(true),
-            "delivered" => e.1 = *val == J::Bool(true),
+            "sent_by" => e.0 = val.as_str().map(str::to_string),
+            "at" => e.1 = val.as_f64().unwrap_or(0.0),
             "text" => e.2 = val.as_str().unwrap_or("").to_string(),
             _ => {}
         }
     }
-    msgs.into_iter().filter(|(_, (q, d, _))| *q && !*d).map(|(eid, (_, _, t))| (eid, t)).collect()
+    let last_reactor = m.values().filter(|(by, _, _)| by.as_deref() == Some("reactor")).map(|(_, at, _)| *at).fold(0.0f64, f64::max);
+    let mut v: Vec<(String, String, f64)> = m.into_iter()
+        .filter(|(_, (by, at, _))| by.as_deref() != Some("reactor") && *at > last_reactor)
+        .map(|(eid, (_, at, text))| (eid, text, at)).collect();
+    v.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal));
+    v.into_iter().map(|(eid, text, _)| (eid, text)).collect()
 }
 
 /// The note the mind left for itself: `Banner:admin:main.words` (a stored prop, so a peer can read it), `None` when it left none.
@@ -454,15 +477,65 @@ fn is_clifflet(r: &J) -> bool { r["eid"].as_str().unwrap_or("").starts_with("mem
 
 /// The window: the shell's answers (kept whole), then the feed rows rendered as c1f, one line per property, the NEWEST `MAX_N` kept, the rows capped so the whole is at most `MAX_C`. (No filter but the
 /// clifflets: the seat already sends only what the mind SUBSCRIBED to.)
-pub fn window(rows: &[J], shell: Option<&str>, owed: &[(String, String)]) -> String {
-    let mut shell = shell.unwrap_or("").to_string();
-    for (eid, text) in owed { shell.push_str(&format!("-- STILL WAITING for your answer (nobody has marked it delivered): {eid} = {}\n", clip(&J::String(text.clone()).to_string(), 200))); }
-    let kept: Vec<String> = rows.iter().filter(|r| !is_clifflet(r)).map(|r| format!("-- {}.{} = {}", r["eid"].as_str().unwrap_or(""), r["prop"].as_str().unwrap_or(""), clip(&r["new"].to_string(), 200))).collect();
-    let shown = &kept[kept.len().saturating_sub(MAX_N)..];
-    let mut out = shown.join("\n");
-    if kept.len() > shown.len() { out = format!("{out}\n-- and {} earlier rows, not shown", kept.len() - shown.len()); }
-    let out = clip(&out, MAX_C.saturating_sub(shell.len()));
-    format!("{shell}{out}")
+/// The conversation so far, most recent last: `(sent_by, text)` for the last `CHAT_SHOW` messages (a message is a leaf under the chat
+/// prefix; its body/children have a colon). `sent_by` is `person` when absent, else `reactor` (the mind) or whoever wrote it.
+pub fn conversation_from(scan: &[(String, String, J)]) -> Vec<(String, String)> {
+    let mut m: std::collections::BTreeMap<String, (String, f64, String)> = std::collections::BTreeMap::new();
+    for (eid, prop, val) in scan {
+        let Some(id) = eid.strip_prefix("membrane::Chat:main:message:") else { continue };
+        if id.is_empty() || id.contains(':') { continue; }
+        let e = m.entry(eid.clone()).or_insert(("person".to_string(), 0.0, String::new()));
+        match prop.as_str() {
+            "sent_by" => { if let Some(s) = val.as_str() { if !s.is_empty() { e.0 = s.to_string(); } } }
+            "at" => e.1 = val.as_f64().unwrap_or(0.0),
+            "text" => e.2 = val.as_str().unwrap_or("").to_string(),
+            _ => {}
+        }
+    }
+    let mut v: Vec<(&str, f64, &str)> = m.values().filter(|(_, _, t)| !t.is_empty()).map(|(by, at, t)| (by.as_str(), *at, t.as_str())).collect();
+    v.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+    let start = v.len().saturating_sub(CHAT_SHOW);
+    v[start..].iter().map(|(by, _, t)| (by.to_string(), t.to_string())).collect()
+}
+
+/// The changed rows the mind should SEE: the chat is shown as the CONVERSATION (above), so its per-prop rows are dropped from the
+/// grouped changes (they are context, not work to react to).
+pub fn visible(rows: &[J]) -> Vec<J> {
+    rows.iter().filter(|r| !r["eid"].as_str().map_or(false, |e| e.starts_with("membrane::Chat:"))).cloned().collect()
+}
+
+pub fn window(rows: &[J], shell: Option<&str>, owed: &[(String, String)], chat: &[(String, String)]) -> String {
+    let mut head = shell.unwrap_or("").to_string();
+    for (eid, text) in owed { head.push_str(&format!("-- a person's message is waiting (reply with `membrane::Chat:main.send = '<your words>'`): {eid} = {}\n", clip(&J::String(text.clone()).to_string(), 200))); }
+    if !chat.is_empty() {
+        head.push_str("-- THE CHAT (the conversation so far, oldest first -- your own lines are `you:`; answer ONLY a waiting message above, never a `you:` line):\n");
+        for (by, text) in chat { head.push_str(&format!("--   {}: {}\n", if by == "reactor" { "you" } else { by.as_str() }, clip(text, 240))); }
+    }
+    // the changed rows, GROUPED: entity -> cause -> props (entities and causes in first-seen order; the mind's own clifflets are never shown)
+    let mut eorder: Vec<String> = vec![];
+    let mut ents: std::collections::HashMap<String, Vec<(String, String, J)>> = std::collections::HashMap::new();
+    for r in rows.iter().filter(|r| !is_clifflet(r)) {
+        let (Some(eid), Some(prop)) = (r["eid"].as_str(), r["prop"].as_str()) else { continue };
+        let e = ents.entry(eid.to_string()).or_insert_with(|| { eorder.push(eid.to_string()); vec![] });
+        e.push((r["by"].as_str().unwrap_or("").to_string(), prop.to_string(), r["new"].clone()));
+    }
+    let shown = &eorder[eorder.len().saturating_sub(MAX_N)..];
+    let mut body = String::new();
+    for eid in shown {
+        body.push_str(&format!("-- {eid}\n"));
+        let mut corder: Vec<String> = vec![];
+        let mut causes: std::collections::HashMap<String, Vec<(String, String)>> = std::collections::HashMap::new();
+        for (by, prop, new) in ents.get(eid).into_iter().flatten() {
+            causes.entry(by.clone()).or_insert_with(|| { corder.push(by.clone()); vec![] }).push((prop.clone(), clip(&new.to_string(), 200)));
+        }
+        for by in &corder {
+            body.push_str(&format!("--   by {by}\n"));
+            for (prop, val) in &causes[by] { body.push_str(&format!("--     {prop} = {val}\n")); }
+        }
+    }
+    if eorder.len() > shown.len() { body.push_str(&format!("-- and {} earlier entities, not shown\n", eorder.len() - shown.len())); }
+    let body = clip(&body, MAX_C.saturating_sub(head.len()));
+    format!("{head}{body}")
 }
 
 /// The highest seq in the feed (the next cursor); `None` when there are no rows.
