@@ -54,9 +54,9 @@ pub const SYS: &str = "-- You are the dynamic graph that maps onto its environme
 <your c1f statements, one per line>
 </run>
 A c1f program is one statement per line, no semicolons, no double-quoted strings; a dict key is a quoted text {'k': v}. Do as much as you can in ONE reply: several <run> blocks and several <sh> blocks are all run, so batch your writes, commands and the answer together -- each reply is a whole model turn, and waiting between small steps is slow.
--- The chat is a flat message board. The window shows the conversation so far under THE CHAT (the person's lines and your own, marked `you:`). Post to it ONLY when a line says `a person's message is waiting`; then your reply MUST include the answer, one line (the seat builds the real message: its own id, class, time and list; you never compute an id):
+-- The chat is a flat message board. When the window shows `the message waiting`, THAT is your whole job now: reply with EXACTLY the answer to that one message, ONE line, and write NOTHING else in this reply (no shell, no other c1f, no banner edit). Read the graph for facts; if you truly do not know, say so in the same one line.
      membrane::Chat:main.send = '<your words>'
-   A `you:` line is your own past answer -- never reply to it. When nothing is waiting, do NOT write to the chat: your <run>/<sh> work needs no chat line. Post AT MOST ONE chat line per reply, and never one per message in the conversation. Keep replies short; do not narrate your own machinery.
+-- Only when NOTHING is waiting may you work (a <run> program, <sh> commands, editing your memory). A `you:` line is your own past answer -- never reply to it. Keep replies short.
 -- YOUR SHELL is one open `bash` on the host; it keeps its directory and variables between commands. To run a command put it in a <sh> block of your reply: <sh>pwd && ls</sh> (several blocks run one after the other). Its exit code, stdout and stderr come in the next window, once, and are not kept on the graph. BATCH: put ALL the commands you need in ONE reply -- several <sh> blocks (run in order), or one line with `;`, or `a & b & wait` to run independent ones at the same time: the whole batch runs and you are called back ONCE, so a reply costs one call, not one per command. Never drip one command per reply: each reply is a whole model turn, and one command per turn crawls. Do not answer the person before you have the output: when you ask for a command, reply with the <sh> block only, and answer when the window shows what it said.
 -- To do nothing: reply with NO action block.
 -- You may write any entity. Your own writes are not your trigger; but your own <run> block's answer, and the receipt a File, Fetch, Command, Channel, SQL or Cron write leaves (`<verb>_result`), come back in the next window and DO wake you -- watch for them and react.";
@@ -291,20 +291,19 @@ impl Handler {
     }
 
     fn begin(&mut self) -> Result<(), String> {
+        // THE PRIORITY QUEUE (one item at a time): (1) a person's unanswered message -- the chat, oldest first, HIGHEST; (2) the mind's own work
+        // (its shell/<run> answers) -- LOWEST, and SUSPENDED while a message is waiting (hard suspend: the chat is not left to drift behind the
+        // wander). The wake is a waiting message or, with nothing waiting, the mind's own answer.
+        let waiting = !self.owed.is_empty() || !self.inbox.is_empty();   // the chat queue (the person's unanswered messages, FIFO) + the graph's appends
+        let chat_waiting = !self.owed.is_empty();
         let run_ans = self.runs.has_answers();
-        let shown = self.sh.has_answers() || run_ans;
-        // the wake is the chat (the owed: the person's unanswered messages) and the INBOX (the graph's appends) -- plus a shell/<run> answer.
-        // NOT the raw change feed (it carries our own send's consequences) and NOT the signal channel yet: the chat's own VIEW getters are
-        // "uncovered", so their changes signal the mind and it would answer itself; signals want scoping to the mind's OWN getters first.
-        let fresh_now = false;
-        let waiting = !self.owed.is_empty() || !self.inbox.is_empty();   // a person's message is waiting, or the graph appended work
+        let shown = (self.sh.has_answers() || run_ans) && !waiting;   // the mind's own answers wake it ONLY when nothing is waiting (hard suspend)
         let now = Instant::now();
-        if !fresh_now && !shown && !waiting { self.advance(); return Ok(()); }   // nothing happened
-        if !shown && !waiting && fresh_now && now < self.next_batch { return Ok(()); }   // a change only: batch to 0.1 Hz -- keep the rows (do not advance), so the window grows until the next batch
-        if !shown && !fresh_now && waiting && now < self.next_retry { self.advance(); return Ok(()); }   // a waiting message with no change: retry on the beat, not every tick
+        if !waiting && !shown { self.advance(); return Ok(()); }   // nothing to do
+        if !shown && waiting && now < self.next_retry { self.advance(); return Ok(()); }   // a waiting message with nothing new: retry on the beat, not every tick
         self.next_retry = now;   // a call is being made
         self.next_batch = now + BATCH;
-        self.pending_woke = if run_ans { "a <run> block answered" } else if self.sh.has_answers() { "a shell command answered" } else if waiting { "a person's message" } else { "a graph change" }.into();
+        self.pending_woke = if chat_waiting { "a person's message" } else if waiting { "the inbox" } else if run_ans { "a <run> block answered" } else { "a shell command answered" }.into();
         let mut notes = String::new();
         if let Some(s) = self.sh.take_window() { notes.push_str(&s); }
         for a in self.runs.take_answers() { notes.push_str(&a); notes.push('\n'); }
@@ -313,9 +312,10 @@ impl Handler {
             notes.push_str("-- THE INBOX (the graph appended this work for you):\n");
             for v in self.inbox.drain(..) { notes.push_str(&format!("  - {v}\n")); }
         }
-        // the mind's own chat rows are filtered out: it never sees its own answer as "a new message" (so it never answers itself)
-        let rows = visible(&self.rows);
-        let window = window(&rows, if notes.is_empty() { None } else { Some(&notes) }, &self.owed, &self.chat);
+        // HARD SUSPEND: while a person's message waits, the window is about the CHAT -- the mind's own work changes are not shown, so it does not drift
+        let rows = if chat_waiting { vec![] } else { visible(&self.rows) };
+        let top: Vec<(String, String)> = self.owed.iter().take(1).cloned().collect();   // ONE item at a time: the window's action is the queue HEAD
+        let window = window(&rows, if notes.is_empty() { None } else { Some(&notes) }, &top, &self.chat);
         if window.trim().is_empty() { self.advance(); return Ok(()); }
         // the time, so the model knows when it is and how long it has been: since its last turn, and since the person's last message
         let wall = now_epoch();
@@ -528,10 +528,14 @@ pub fn window(rows: &[J], shell: Option<&str>, owed: &[(String, String)], chat: 
         }
     }
     if eorder.len() > shown.len() { out.push_str(&format!("-- and {} earlier entities, not shown\n", eorder.len() - shown.len())); }
-    // the conversation as context (history, both sides)
-    if !chat.is_empty() {
-        out.push_str("-- THE CHAT (history so far, oldest first -- your own lines are `you:`):\n");
-        for (by, text) in chat { out.push_str(&format!("--   {}: {}\n", if by == "reactor" { "you" } else { by.as_str() }, clip(text, 240))); }
+    // the mind's OWN lines (`you:`) as context: what it already said, so it keeps continuity -- the person's earlier messages are not shown
+    // (only the waiting one is, below), so the model cannot re-answer an old question.
+    {
+        let said: Vec<&(String, String)> = chat.iter().filter(|(by, _)| by == "reactor").collect();
+        if !said.is_empty() {
+            out.push_str("-- WHAT YOU ALREADY SAID (context; do NOT repeat or re-answer):\n");
+            for (_, text) in said { out.push_str(&format!("--   you: {}\n", clip(text, 240))); }
+        }
     }
     // THE ACTION LAST (the model answers the last thing it reads): the person's message waiting for an answer
     for (_eid, text) in owed {

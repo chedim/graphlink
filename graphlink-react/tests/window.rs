@@ -47,7 +47,10 @@ fn the_chat_is_the_conversation_both_sides_not_changed_rows() {
     ];
     assert_eq!(conversation_from(&scan), vec![("person".to_string(), "hello".to_string()), ("reactor".to_string(), "hi there".to_string()), ("person".to_string(), "bye".to_string())]);
     let w = window(&[], None, &[], &conversation_from(&scan));
-    assert!(w.contains("THE CHAT") && w.contains("you: hi there") && w.contains("person: hello"), "the conversation is shown, the mind's own marked you: {w}");
+    assert!(w.contains("you: hi there"), "the mind sees its OWN lines (continuity): {w}");
+    assert!(!w.contains("person: hello"), "the person's earlier messages are not shown (it could re-answer them): {w}");
+    let w2 = window(&[], None, &[("e".into(), "what is 2+2?".into())], &conversation_from(&scan));
+    assert!(w2.contains("the message waiting: \"what is 2+2?\"") && w2.contains("ANSWER THE LAST PERSON MESSAGE"), "the waiting message is the action, LAST: {w2}");
 }
 
 #[test]
