@@ -1,7 +1,7 @@
 //! What the mind shows the model (#1143): the seat's changes GROUPED by entity and then by cause, with the shell's answers on top, the
 //! CONVERSATION (both sides, so the mind sees its own answers and does not forget it replied), and the chat's "waiting" line. The chat's
 //! per-prop rows are not shown as changes (the conversation is context); the mind's own clifflets are neither a fresh change nor shown.
-use graphlink_react::handler::{already_answered, conversation_from, fresh, owed_from, person_messages, take_send, visible, window, SYS};
+use graphlink_react::handler::{already_answered, conversation_from, fresh, message_run, owed_from, person_messages, take_send, visible, window, SYS};
 use serde_json::json;
 
 fn row(eid: &str, prop: &str, new: serde_json::Value, by: &str) -> serde_json::Value { json!({"eid": eid, "prop": prop, "new": new, "by": by, "seq": 1}) }
@@ -52,6 +52,14 @@ fn the_chat_is_the_conversation_both_sides_not_changed_rows() {
     let w2 = window(&[], None, &[("e".into(), "what is 2+2?".into())], &conversation_from(&scan));
     assert!(w2.contains("the message waiting: \"what is 2+2?\"") && w2.contains("PRIORITY -- THE CHAT"), "the chat is the priority in the one window: {w2}");
     assert!(!w2.contains("you: hi there"), "while a message waits the mind's own lines are NOT shown (it paraphrased them instead of answering): {w2}");
+}
+
+#[test]
+fn a_reactor_message_carries_a_semtext_body_like_any_message() {
+    let code = message_run("123-r4", "'Madrid.'");
+    assert!(code.contains("membrane::Chat:main:message[id] = ChatMessage(text: 'Madrid.', sent_by: 'reactor'"), "the message entity: {code}");
+    assert!(code.contains(":body = SemText(text: 'Madrid.')") && code.contains(":body.mention = True"), "the SemText body + mention (the mind's own words enter the field): {code}");
+    assert!(code.contains(":time[id]:main = ChatLine") && code.contains("('Doorbell:chat').at = clock"), "its time row and the doorbell: {code}");
 }
 
 #[test]

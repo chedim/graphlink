@@ -391,8 +391,7 @@ impl Handler {
             // next round), so the newest answer was stuck until more activity. A direct entity write is in the same round -- the answer lands now.
             self.n += 1;
             let mid = format!("{}-r{}", now_millis(), self.n);
-            runs.push(format!(
-                "id = '{mid}'\nmembrane::Chat:main:message[id] = ChatMessage(text: {expr}, sent_by: 'reactor', at: clock)\nmembrane::Chat:main:time[id]:main = ChatLine(chat: 'main')\nmembrane::Chat:main.last = 'membrane::Chat:main:message:' + id\n('Doorbell:chat').at = clock"));
+            runs.push(message_run(&mid, &expr));
             for e in self.answering.drain(..) { self.answered.insert(e); }   // answered: do not answer those ids again until the replica closes them
         } else { self.answering.clear(); }
         if !runs.is_empty() {
@@ -511,7 +510,7 @@ fn now_epoch() -> f64 { std::time::SystemTime::now().duration_since(std::time::U
 fn now_millis() -> u128 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0) }
 
 /// The model's chat answer, as the c1f expression it wrote (`'Madrid.'`): the FIRST `Chat:main.send = <expr>` line of the reply, TAKEN OUT of the runs.
-/// The seat no longer has a `Chat.send` setter -- the reactor writes the message entity itself (see `complete`), so the answer lands in the SAME round.
+/// The seat no longer has a `Chat.send` setter -- the reactor writes the message entity itself (see `message_run`), in the same round.
 pub fn take_send(runs: &mut Vec<String>) -> Option<String> {
     let mut found: Option<String> = None;
     for r in runs.iter_mut() {
@@ -527,6 +526,12 @@ pub fn take_send(runs: &mut Vec<String>) -> Option<String> {
     }
     runs.retain(|r| !r.trim().is_empty());
     found
+}
+
+/// The reactor's answer, written DIRECTLY (id `<ms>-r<n>`): the ChatMessage, its SemText BODY (`mention = True`, so the mind's own words become entities
+/// and enter the field), its time row, the chat's `last` and the doorbell. No `Chat.send` setter: a setter's own write lands a ROUND late (the newest answer stuck).
+pub fn message_run(mid: &str, expr: &str) -> String {
+    format!("id = '{mid}'\nmembrane::Chat:main:message[id] = ChatMessage(text: {expr}, sent_by: 'reactor', at: clock)\nmembrane::Chat:main:message[id]:body = SemText(text: {expr})\nmembrane::Chat:main:message[id]:body.mention = True\nmembrane::Chat:main:time[id]:main = ChatLine(chat: 'main')\nmembrane::Chat:main.last = 'membrane::Chat:main:message:' + id\n('Doorbell:chat').at = clock")
 }
 
 /// The idle minutes at which the nth nudge fires: 1, then 5, then every 15 (20, 35, 50, ...).
