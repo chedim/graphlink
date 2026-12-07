@@ -56,11 +56,10 @@ pub const SYS: &str = "-- You are the dynamic graph that maps onto its environme
 <your c1f statements, one per line>
 </run>
 A c1f program is one statement per line, no semicolons, no double-quoted strings; a dict key is a quoted text {'k': v}. Do as much as you can in ONE reply: several <run> blocks and several <sh> blocks are all run, so batch your writes, commands and the answer together -- each reply is a whole model turn, and waiting between small steps is slow.
--- The chat is a flat message board. When the window shows `the message waiting`, THAT is your whole job now: reply with EXACTLY the answer to that NEWEST message, ONE line, inside ONE <run> block (tags included), and write NOTHING else in this reply (no shell, no other c1f, no banner edit):
+-- The chat is a flat message board. When the window shows `the message waiting`, THAT is your whole job now: reply with EXACTLY the answer to that message, ONE line, inside ONE <run> block (tags included), and write NOTHING else in this reply (no shell, no other c1f, no banner edit). Read the graph for facts; if you truly do not know, say so in the same one line.
 <run>
 membrane::Chat:main.send = '<your words>'
 </run>
-   If older messages are listed as ALSO WAITING, your ONE answer also covers them -- do NOT answer them one by one. Read the graph for facts; if you truly do not know, say so in the same one line.
 -- Only when NOTHING is waiting may you work (a <run> program, <sh> commands, editing your memory). Keep replies short.
 -- YOUR SHELL is one open `bash` on the host; it keeps its directory and variables between commands. To run a command put it in a <sh> block of your reply: <sh>pwd && ls</sh> (several blocks run one after the other). Its exit code, stdout and stderr come in the next window, once, and are not kept on the graph. BATCH: put ALL the commands you need in ONE reply -- several <sh> blocks (run in order), or one line with `;`, or `a & b & wait` to run independent ones at the same time: the whole batch runs and you are called back ONCE, so a reply costs one call, not one per command. Never drip one command per reply: each reply is a whole model turn, and one command per turn crawls. Do not answer the person before you have the output: when you ask for a command, reply with the <sh> block only, and answer when the window shows what it said.
 -- To do nothing: reply with NO action block.
@@ -224,6 +223,9 @@ impl Handler {
         self.chat = conversation_from(&scan);   // the mind SEES the conversation (its own lines too): no blindfold, no forgetting it answered
         if self.owed.iter().any(|(e, _)| !owed_before.iter().any(|(o, _)| o == e)) { self.next_retry = Instant::now() + DEBOUNCE; }   // a new person's message: a short debounce so a burst of messages is ONE call, not one call each
         self.nudge(peer, &scan)?;
+        // A PERSON'S MESSAGE PREEMPTS THE MIND'S OWN (IDLE) WORK: a call already in flight that is NOT answering a message (its `answering` batch is
+        // empty) is killed, so the answer is not stuck behind a slow self-directed turn -- the shuffle that made an answer land under the NEXT message.
+        if !self.owed.is_empty() && self.call.is_some() && self.answering.is_empty() { self.abort(); }
         // a call may start on any tick: a person's message (the replica), a shell answer or a `<run>`/receipt answer -- the 10 s schedule is the feed's, not the mind's reaction time
         if self.awaiting.is_none() && self.call.is_none() { self.begin()?; }
         // consumed signals are acked: the seat stops re-sending them (one-shot; at-least-once per subscribed client)
@@ -326,7 +328,7 @@ impl Handler {
         }
         // HARD SUSPEND: while a person's message waits, the window is about the CHAT -- the mind's own work changes are not shown, so it does not drift
         let rows = if chat_waiting { vec![] } else { visible(&self.rows) };
-        let owed = self.owed.clone();   // the WHOLE waiting batch: the window shows the NEWEST as the action, the older as context (one call answers the burst)
+        let owed = self.owed.iter().take(1).cloned().collect::<Vec<_>>();   // ONE message at a time (the OLDEST): a batch can be under-answered by a weak model, and marking the whole batch would DROP the rest
         let window = window(&rows, if notes.is_empty() { None } else { Some(&notes) }, &owed, &self.chat);
         if window.trim().is_empty() { self.advance(); return Ok(()); }
         // the time, so the model knows when it is and how long it has been: since its last turn, and since the person's last message
@@ -334,7 +336,7 @@ impl Handler {
         let ago = |t: f64| if t > 0.0 { format!("{} s", (wall - t).max(0.0) as i64) } else { "?".into() };
         let when = format!("-- NOW {} UTC: {} since your last turn, {} since the person's last message.\n", clock(wall), ago(self.last_call_at), ago(self.last_activity));
         let window = format!("{when}{window}");
-        self.answering = self.owed.iter().map(|(e, _)| e.clone()).collect();   // the batch this call answers; marked `answered` if the reply posts
+        self.answering = self.owed.iter().take(1).map(|(e, _)| e.clone()).collect();   // the ONE message this call answers; marked `answered` if the reply posts
         self.last_call_at = wall;
         let body = build_body(&self.cfg.model, &[Msg { role: "system".into(), content: system_prompt(&self.name), tool_calls: None }, Msg { role: "user".into(), content: user_message(self.banner.as_deref(), &window), tool_calls: None }], &[], None)?;
         let key = self.key()?;
@@ -379,17 +381,22 @@ impl Handler {
         let c = self.call.take().expect("call");
         if let Some(s) = c.status { if !(200..300).contains(&s) { eprintln!("graphlink-react: {}", self.mask(&http_error(s, &c.body))); } }
         let reply = c.stream.text.clone();
-        let answering = !self.answering.is_empty();   // the turn had a person's message waiting: only then may the reply post to the chat
-        if answering && reply.contains("Chat:main.send") { for e in self.answering.drain(..) { self.answered.insert(e); } }   // it answered this batch: do not answer those ids again until the replica closes them
-        else { self.answering.clear(); }
+        let answering = !self.answering.is_empty();   // the turn had a person's message waiting: only then does the reply post to the chat
         self.sh.push(extract_sh(&reply));
         let mut runs = extract_runs(&reply);
-        // AN IDLE TURN POSTS NOTHING: the seat's `Chat.send` is a pure event (it appends on ANY write), so a chat line the model slipped into a
-        // turn with nothing waiting is stripped here -- the reactor decides WHEN to answer, so a stale/idle send can never reach the chat.
-        if !answering {
-            for r in runs.iter_mut() { *r = r.lines().filter(|l| !l.contains("Chat:main.send")).collect::<Vec<_>>().join("\n"); }
-            runs.retain(|r| !r.trim().is_empty());
-        }
+        // TAKE the answer OUT of the model's runs (a `Chat:main.send = <expr>` line) -- the reactor writes the message entity ITSELF below.
+        let mut send = take_send(&mut runs);
+        if !answering { send = None; }   // an IDLE turn posts nothing: the reactor decides WHEN to answer, so a slipped-in send is dropped
+        runs.retain(|r| !r.trim().is_empty());
+        if let Some(expr) = send {
+            // THE MESSAGE IS WRITTEN DIRECTLY (not through a `Chat.send` setter): a setter's own write lands a ROUND late (the engine settles it
+            // next round), so the newest answer was stuck until more activity. A direct entity write is in the same round -- the answer lands now.
+            self.n += 1;
+            let mid = format!("{}-r{}", now_millis(), self.n);
+            runs.push(format!(
+                "id = '{mid}'\nmembrane::Chat:main:message[id] = ChatMessage(text: {expr}, sent_by: 'reactor', at: clock)\nmembrane::Chat:main:time[id]:main = ChatLine(chat: 'main')\nmembrane::Chat:main.last = 'membrane::Chat:main:message:' + id\n('Doorbell:chat').at = clock"));
+            for e in self.answering.drain(..) { self.answered.insert(e); }   // answered: do not answer those ids again until the replica closes them
+        } else { self.answering.clear(); }
         if !runs.is_empty() {
             self.n += 1;
             let run = format!("{}{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0), self.n);
@@ -404,6 +411,12 @@ impl Handler {
         }
         self.advance();
         Ok(())
+    }
+
+    /// A person's message preempts the mind's OWN (idle) work: give the in-flight model call a SIGTERM and drop it, so the answer is not stuck behind a
+    /// slow self-directed turn. The curl child is signalled; the reader thread is dropped (the call's state goes with it).
+    fn abort(&mut self) {
+        if let Some(c) = self.call.take() { c.run.term(); }
     }
 
     /// The seat's end is gone: a call gets a SIGTERM, and this waits (at most `term_wait`) for the curl to be gone.
@@ -496,6 +509,27 @@ pub fn system_prompt(name: &str) -> String {
 pub fn clock(epoch: f64) -> String { let s = epoch.max(0.0) as i64; format!("{:02}:{:02}:{:02}", (s / 3600) % 24, (s / 60) % 60, s % 60) }
 
 fn now_epoch() -> f64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0) }
+/// The wall clock in milliseconds (the message id's leading part): a reactor message is `<ms>-r<n>`, the `<ms>` its birth.
+fn now_millis() -> u128 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0) }
+
+/// The model's chat answer, as the c1f expression it wrote (`'Madrid.'`): the FIRST `Chat:main.send = <expr>` line of the reply, TAKEN OUT of the runs.
+/// The seat no longer has a `Chat.send` setter -- the reactor writes the message entity itself (see `complete`), so the answer lands in the SAME round.
+pub fn take_send(runs: &mut Vec<String>) -> Option<String> {
+    let mut found: Option<String> = None;
+    for r in runs.iter_mut() {
+        let kept: Vec<&str> = r.lines().filter(|line| {
+            if !line.contains("Chat:main.send") { return true; }
+            if let Some(eq) = line.find('=') {
+                let rhs = line[eq + 1..].trim().to_string();
+                if !rhs.is_empty() && found.is_none() { found = Some(rhs); }
+            }
+            false
+        }).collect();
+        *r = kept.join("\n");
+    }
+    runs.retain(|r| !r.trim().is_empty());
+    found
+}
 
 /// The idle minutes at which the nth nudge fires: 1, then 5, then every 15 (20, 35, 50, ...).
 pub fn nudge_threshold(level: usize) -> f64 {
@@ -576,17 +610,11 @@ pub fn window(rows: &[J], shell: Option<&str>, owed: &[(String, String)], chat: 
             for (_, text) in said { out.push_str(&format!("--   you: {}\n", clip(text, 240))); }
         }
     } else {
-        // A BURST IS ONE CALL: the person's waiting messages, OLDEST first. The NEWEST is the one to answer; the older ones are context
-        // (the flat chat posts ONE line, so the answer to the newest covers them -- do not answer them one by one).
-        if owed.len() > 1 {
-            out.push_str(&format!("-- ALSO WAITING ({} older person message{}; your ONE answer also covers them -- do NOT answer each):\n", owed.len() - 1, if owed.len() - 1 == 1 { "" } else { "s" }));
-            for (_, text) in &owed[..owed.len() - 1] { out.push_str(&format!("--   person: {}\n", clip(text, 240))); }
-        }
-        // THE ACTION LAST (the model answers the last thing it reads): the NEWEST person message
-        let (_, newest) = owed.last().expect("owed is not empty");
-        out.push_str("-- ANSWER THE NEWEST PERSON MESSAGE BELOW, in ONE line, by replying with EXACTLY this run block (tags included):\n");
+        // ONE MESSAGE WAITS (begin takes the oldest alone): the action is that message, shown LAST (the model answers the last thing it reads).
+        let (_, waiting) = owed.last().expect("owed is not empty");
+        out.push_str("-- ANSWER THE PERSON MESSAGE BELOW, in ONE line, by replying with EXACTLY this run block (tags included):\n");
         out.push_str("<run>\nmembrane::Chat:main.send = '<your words>'\n</run>\n");
-        out.push_str(&format!("-- the message waiting: {}\n", clip(&J::String(newest.clone()).to_string(), 240)));
+        out.push_str(&format!("-- the message waiting: {}\n", clip(&J::String(waiting.clone()).to_string(), 240)));
     }
     clip(&out, MAX_C)
 }

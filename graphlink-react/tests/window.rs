@@ -1,7 +1,7 @@
 //! What the mind shows the model (#1143): the seat's changes GROUPED by entity and then by cause, with the shell's answers on top, the
 //! CONVERSATION (both sides, so the mind sees its own answers and does not forget it replied), and the chat's "waiting" line. The chat's
 //! per-prop rows are not shown as changes (the conversation is context); the mind's own clifflets are neither a fresh change nor shown.
-use graphlink_react::handler::{already_answered, conversation_from, fresh, owed_from, person_messages, visible, window, SYS};
+use graphlink_react::handler::{already_answered, conversation_from, fresh, owed_from, person_messages, take_send, visible, window, SYS};
 use serde_json::json;
 
 fn row(eid: &str, prop: &str, new: serde_json::Value, by: &str) -> serde_json::Value { json!({"eid": eid, "prop": prop, "new": new, "by": by, "seq": 1}) }
@@ -50,8 +50,21 @@ fn the_chat_is_the_conversation_both_sides_not_changed_rows() {
     assert!(w.contains("you: hi there"), "the mind sees its OWN lines (continuity): {w}");
     assert!(!w.contains("person: hello"), "the person's earlier messages are not shown (it could re-answer them): {w}");
     let w2 = window(&[], None, &[("e".into(), "what is 2+2?".into())], &conversation_from(&scan));
-    assert!(w2.contains("the message waiting: \"what is 2+2?\"") && w2.contains("ANSWER THE NEWEST PERSON MESSAGE"), "the waiting message is the action, LAST: {w2}");
+    assert!(w2.contains("the message waiting: \"what is 2+2?\"") && w2.contains("ANSWER THE PERSON MESSAGE"), "the waiting message is the action, LAST: {w2}");
     assert!(!w2.contains("you: hi there"), "while a message waits the mind's own lines are NOT shown (it paraphrased them instead of answering): {w2}");
+}
+
+#[test]
+fn the_answer_is_taken_out_of_the_runs_and_the_rest_kept() {
+    let mut runs = vec![
+        "membrane::Chat:main.send = 'Madrid.'\n('Banner:admin:main').words = 'x'".to_string(),
+        "membrane::Chat:main.send = 'ignored second'".to_string(),
+    ];
+    let send = take_send(&mut runs);
+    assert_eq!(send.as_deref(), Some("'Madrid.'"), "the FIRST send expression is taken (the rest fed to the direct write)");
+    assert_eq!(runs, vec!["('Banner:admin:main').words = 'x'".to_string()], "the send lines are dropped, the other lines kept, empty blocks gone");
+    let mut none = vec!["x = 1".to_string()];
+    assert_eq!(take_send(&mut none), None, "no send: nothing taken");
 }
 
 #[test]
@@ -71,15 +84,10 @@ fn a_late_reactor_line_does_not_hide_a_newer_person_message_after_boot() {
 }
 
 #[test]
-fn a_burst_of_messages_is_one_window_with_the_newest_as_the_action() {
-    let owed = vec![("e1".to_string(), "first".to_string()), ("e2".to_string(), "second".to_string()), ("e3".to_string(), "third".to_string())];
-    let w = window(&[], None, &owed, &[]);
-    assert!(w.contains("ALSO WAITING (2 older person messages"), "the older ones are context: {w}");
-    assert!(w.contains("--   person: first") && w.contains("--   person: second"), "the older ones are listed: {w}");
-    assert!(w.contains("the message waiting: \"third\""), "the NEWEST is the action: {w}");
-    assert!(w.find("--   person: second").unwrap() < w.find("the message waiting").unwrap(), "the newest (the action) comes LAST");
+fn the_waiting_message_is_the_action_shown_last_with_no_batch_list() {
     let one = window(&[], None, &[("e1".to_string(), "only".to_string())], &[]);
-    assert!(one.contains("the message waiting: \"only\"") && !one.contains("ALSO WAITING"), "one message: no older-list: {one}");
+    assert!(one.contains("the message waiting: \"only\"") && one.contains("ANSWER THE PERSON MESSAGE"), "the waiting message is the action: {one}");
+    assert!(!one.contains("ALSO WAITING"), "begin takes one message at a time, so there is no batch list: {one}");
 }
 
 #[test]
@@ -113,7 +121,7 @@ fn the_contract_says_you_are_the_graph_and_to_keep_continuity() {
     assert!(SYS.contains("maintain continuity") || SYS.contains("your continuity"), "the banner is for continuity");
     assert!(SYS.contains("Process what changes on the graph and react to it"), "it reacts to the graph's changes");
     assert!(SYS.contains("every message continues the conversation on the graph"), "the chat is the conversation on the graph");
-    assert!(SYS.contains("ALSO WAITING") && SYS.contains("NEWEST"), "the doctrine answers the NEWEST of a burst with ONE line, not each");
+    assert!(SYS.contains("the message waiting") && SYS.contains("<run>"), "the doctrine answers the one waiting message with ONE run block");
 }
 
 #[test]
