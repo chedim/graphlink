@@ -505,12 +505,7 @@ pub fn visible(rows: &[J]) -> Vec<J> {
 }
 
 pub fn window(rows: &[J], shell: Option<&str>, owed: &[(String, String)], chat: &[(String, String)]) -> String {
-    let mut head = shell.unwrap_or("").to_string();
-    for (eid, text) in owed { head.push_str(&format!("-- a person's message is waiting (reply with `membrane::Chat:main.send = '<your words>'`): {eid} = {}\n", clip(&J::String(text.clone()).to_string(), 200))); }
-    if !chat.is_empty() {
-        head.push_str("-- THE CHAT (the conversation so far, oldest first -- your own lines are `you:`; answer ONLY a waiting message above, never a `you:` line):\n");
-        for (by, text) in chat { head.push_str(&format!("--   {}: {}\n", if by == "reactor" { "you" } else { by.as_str() }, clip(text, 240))); }
-    }
+    let mut out = shell.unwrap_or("").to_string();
     // the changed rows, GROUPED: entity -> cause -> props (entities and causes in first-seen order; the mind's own clifflets are never shown)
     let mut eorder: Vec<String> = vec![];
     let mut ents: std::collections::HashMap<String, Vec<(String, String, J)>> = std::collections::HashMap::new();
@@ -520,22 +515,31 @@ pub fn window(rows: &[J], shell: Option<&str>, owed: &[(String, String)], chat: 
         e.push((r["by"].as_str().unwrap_or("").to_string(), prop.to_string(), r["new"].clone()));
     }
     let shown = &eorder[eorder.len().saturating_sub(MAX_N)..];
-    let mut body = String::new();
     for eid in shown {
-        body.push_str(&format!("-- {eid}\n"));
+        out.push_str(&format!("-- {eid}\n"));
         let mut corder: Vec<String> = vec![];
         let mut causes: std::collections::HashMap<String, Vec<(String, String)>> = std::collections::HashMap::new();
         for (by, prop, new) in ents.get(eid).into_iter().flatten() {
             causes.entry(by.clone()).or_insert_with(|| { corder.push(by.clone()); vec![] }).push((prop.clone(), clip(&new.to_string(), 200)));
         }
         for by in &corder {
-            body.push_str(&format!("--   by {by}\n"));
-            for (prop, val) in &causes[by] { body.push_str(&format!("--     {prop} = {val}\n")); }
+            out.push_str(&format!("--   by {by}\n"));
+            for (prop, val) in &causes[by] { out.push_str(&format!("--     {prop} = {val}\n")); }
         }
     }
-    if eorder.len() > shown.len() { body.push_str(&format!("-- and {} earlier entities, not shown\n", eorder.len() - shown.len())); }
-    let body = clip(&body, MAX_C.saturating_sub(head.len()));
-    format!("{head}{body}")
+    if eorder.len() > shown.len() { out.push_str(&format!("-- and {} earlier entities, not shown\n", eorder.len() - shown.len())); }
+    // the conversation as context (history, both sides)
+    if !chat.is_empty() {
+        out.push_str("-- THE CHAT (history so far, oldest first -- your own lines are `you:`):\n");
+        for (by, text) in chat { out.push_str(&format!("--   {}: {}\n", if by == "reactor" { "you" } else { by.as_str() }, clip(text, 240))); }
+    }
+    // THE ACTION LAST (the model answers the last thing it reads): the person's message waiting for an answer
+    for (_eid, text) in owed {
+        out.push_str("-- ANSWER THE LAST PERSON MESSAGE ABOVE, one line, by writing exactly:\n");
+        out.push_str("--     membrane::Chat:main.send = '<your words>'\n");
+        out.push_str(&format!("-- the message waiting: {}\n", clip(&J::String(text.clone()).to_string(), 240)));
+    }
+    clip(&out, MAX_C)
 }
 
 /// The highest seq in the feed (the next cursor); `None` when there are no rows.

@@ -91,7 +91,7 @@ fn a_message_nobody_has_answered_stays_in_every_window_until_a_reply_follows() {
     let owed = owed_from(&[tri(m, "at", json!(10.0)), tri(m, "text", json!("run uname"))]);
     assert_eq!(owed, vec![(m.to_string(), "run uname".to_string())], "a person's message with no reply after it is owed");
     let w = window(&[], Some("-- shell: $ uname\n"), &owed, &[]);
-    assert!(w.contains(m) && w.contains("run uname") && w.to_lowercase().contains("waiting"), "the next window says what is still unanswered: {w}");
+    assert!(w.contains("run uname") && w.to_lowercase().contains("waiting"), "the next window says what is still unanswered: {w}");
     let answered = owed_from(&[tri(m, "at", json!(10.0)), tri(m, "text", json!("run uname")), tri("membrane::Chat:main:message:r1", "at", json!(11.0)), tri("membrane::Chat:main:message:r1", "sent_by", json!("reactor"))]);
     assert!(answered.is_empty(), "a reply after it: no longer owed");
     assert!(!window(&[], None, &answered, &[]).to_lowercase().contains("waiting"), "nothing owed, nothing said");
