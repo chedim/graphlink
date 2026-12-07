@@ -337,7 +337,7 @@ impl Handler {
         let waiting = !self.owed.is_empty() || !self.inbox.is_empty();
         let chat_waiting = !self.owed.is_empty();
         let run_ans = self.runs.has_answers();
-        let shown = self.sh.has_answers() || run_ans;
+        let shown = (self.sh.has_answers() || run_ans) && !waiting;   // the mind's own answers wake it ONLY when nothing waits (the window is still ONE; only the WAKE yields)
         let now = Instant::now();
         if !waiting && !shown && self.rows.is_empty() && !self.beat_fresh { self.advance(); return Ok(()); }   // nothing changed and no beat
         if chat_waiting && !shown && self.rows.is_empty() && !self.beat_fresh && now < self.next_retry { self.advance(); return Ok(()); }   // a burst still settling: wait for the debounce
