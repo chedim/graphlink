@@ -137,9 +137,10 @@ fn the_contract_says_the_whole_reply_is_one_program_whose_value_is_the_reply() {
 }
 
 #[test]
-fn the_contract_says_you_are_the_graph_and_to_keep_continuity() {
-    assert!(SYS.contains("You are the dynamic graph that maps onto its environment"), "the 'you are the graph' statement: {SYS}");
-    assert!(SYS.contains("requests come and go, the graph stays"), "the graph outlasts the requests");
+fn the_contract_says_you_are_a_script_and_the_graph_is_your_memory() {
+    assert!(SYS.contains("You are a SCRIPT, not the graph"), "the new identity (the script, not the graph): {SYS}");
+    assert!(SYS.contains("The GRAPH is your MEMORY"), "the graph is the memory");
+    assert!(SYS.contains("it stays after you"), "the graph outlasts the script");
     assert!(SYS.contains("maintain continuity") || SYS.contains("your continuity"), "the banner is for continuity");
     assert!(SYS.contains("Process what changes on the graph and react to it"), "it reacts to the graph's changes");
     assert!(SYS.contains("whole chat is on the graph as ChatMessage entities"), "the chat is the conversation on the graph");
