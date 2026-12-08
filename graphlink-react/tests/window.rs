@@ -1,7 +1,7 @@
 //! What the mind shows the model (#1143): the seat's changes GROUPED by entity and then by cause, with the shell's answers on top, the
 //! CONVERSATION (both sides, so the mind sees its own answers and does not forget it replied), and the chat's "waiting" line. The chat's
 //! per-prop rows are not shown as changes (the conversation is context); the mind's own clifflets are neither a fresh change nor shown.
-use graphlink_react::handler::{already_answered, conversation_from, fresh, message_run, owed_from, person_messages, take_sends, visible, window, SYS};
+use graphlink_react::handler::{already_answered, conversation_from, fresh, message_run, owed_from, person_messages, render_shell, visible, window, SYS};
 use serde_json::json;
 
 fn row(eid: &str, prop: &str, new: serde_json::Value, by: &str) -> serde_json::Value { json!({"eid": eid, "prop": prop, "new": new, "by": by, "seq": 1}) }
@@ -64,19 +64,6 @@ fn a_reactor_message_carries_a_semtext_body_like_any_message() {
 }
 
 #[test]
-fn every_answer_is_taken_out_of_the_runs_and_the_rest_kept() {
-    let mut runs = vec![
-        "membrane::Chat:main.send = 'Madrid.'\n('Banner:admin:main').words = 'x'".to_string(),
-        "membrane::Chat:main.send = 'second'".to_string(),
-    ];
-    let sends = take_sends(&mut runs);
-    assert_eq!(sends, vec!["'Madrid.'".to_string(), "'second'".to_string()], "EVERY send expression is taken (AIAO: one line answers the whole batch)");
-    assert_eq!(runs, vec!["('Banner:admin:main').words = 'x'".to_string()], "the send lines are dropped, the other lines kept, empty blocks gone");
-    let mut none = vec!["x = 1".to_string()];
-    assert!(take_sends(&mut none).is_empty(), "no send: nothing taken");
-}
-
-#[test]
 fn a_late_reactor_line_does_not_hide_a_newer_person_message_after_boot() {
     // A(10) closed by a reactor line(30); B(20) arrived while that answer was in flight, so the flat chat's `at` rule would also "close" B.
     // The reactor answers id-by-id: `person_messages` lists both, and the boot seed only covers the ones closed at boot.
@@ -90,6 +77,28 @@ fn a_late_reactor_line_does_not_hide_a_newer_person_message_after_boot() {
     assert_eq!(ids, vec!["membrane::Chat:main:message:a".to_string(), "membrane::Chat:main:message:b".to_string()], "every person message is listed, oldest first");
     let seed = already_answered(&scan);
     assert!(seed.contains("membrane::Chat:main:message:a") && seed.contains("membrane::Chat:main:message:b"), "the boot seed closes what the newest reactor line precedes");
+}
+
+#[test]
+fn the_shell_answer_is_rendered_with_rc_stdout_stderr() {
+    let s = render_shell(&json!({"id": "c1", "seq": 1, "out": "/tmp\n", "err": "warn\n", "rc": 0}));
+    assert!(s.contains("rc=0") && s.contains("-- stdout:") && s.contains("/tmp") && s.contains("-- stderr:") && s.contains("warn"), "{s}");
+    let empty = render_shell(&json!({"id": "c2", "rc": 1}));
+    assert!(!empty.contains("stdout") && !empty.contains("stderr") && empty.contains("rc=1"), "no output lines when empty: {empty}");
+}
+
+#[test]
+fn the_contract_tells_the_model_to_run_a_command_through_the_os_shell_entity() {
+    assert!(SYS.contains("os::Shell:main") && SYS.contains(".cmd"), "it names the OS peer's shell and the cmd write: {SYS}");
+    assert!(SYS.contains("shell done"), "it says the answer comes back in the window under `-- shell done`");
+}
+
+#[test]
+fn the_contract_tells_the_model_to_remember_by_writing_a_packs_text() {
+    assert!(SYS.contains("LONG-TERM MEMORY IS THE PACKS"), "it says memory is packs: {SYS}");
+    assert!(SYS.contains("('Pack:mymem').text = 'PACK"), "it gives the `('Pack:<name>').text = 'PACK ...'` form");
+    assert!(SYS.contains("holds DEFINITIONS") && SYS.contains("NOT writes"), "it says a pack holds definitions, not writes");
+    assert!(SYS.to_lowercase().contains("only packs survive a restart"), "it says only packs persist");
 }
 
 #[test]
@@ -119,11 +128,12 @@ fn the_shells_answers_come_first_and_are_kept_whole_when_the_rows_are_clipped() 
 }
 
 #[test]
-fn the_contract_tells_the_model_how_to_run_a_command_and_to_wait_for_its_answer() {
-    assert!(SYS.contains("<sh>") && SYS.contains("</sh>"), "the contract names the shell block");
-    assert!(!SYS.contains("Channel:sh") && !SYS.contains("send_result"), "the seat's shell channel is not the model's shell any more");
-    assert!(SYS.contains("next window"), "it says the answer comes in the next window");
-    assert!(SYS.to_lowercase().contains("do not answer") || SYS.to_lowercase().contains("not answer the person"), "and not to answer the person before it has the output");
+fn the_contract_says_the_whole_reply_is_one_program_whose_value_is_the_reply() {
+    assert!(!SYS.contains("<sh>"), "there is no shell block any more: the shell is the OS peer's entity");
+    assert!(!SYS.contains("membrane::Chat:main.send ="), "no send line: the reply is the program's value");
+    assert!(SYS.contains("WHOLE REPLY IS ONE c1f PROGRAM"), "it says the reply is one program");
+    assert!(SYS.contains("LAST LINE IS YOUR REPLY"), "it says the program's last line is the reply");
+    assert!(SYS.contains("DID NOT RUN"), "it says a program that does not run is an error the mind fixes and replies again");
 }
 
 #[test]
@@ -132,8 +142,8 @@ fn the_contract_says_you_are_the_graph_and_to_keep_continuity() {
     assert!(SYS.contains("requests come and go, the graph stays"), "the graph outlasts the requests");
     assert!(SYS.contains("maintain continuity") || SYS.contains("your continuity"), "the banner is for continuity");
     assert!(SYS.contains("Process what changes on the graph and react to it"), "it reacts to the graph's changes");
-    assert!(SYS.contains("every message continues the conversation on the graph"), "the chat is the conversation on the graph");
-    assert!(SYS.contains("SPEAK TO THE PERSON UNPROMPTED"), "the doctrine lets the mind speak out of turn (when it has something worth saying)");
+    assert!(SYS.contains("whole chat is on the graph as ChatMessage entities"), "the chat is the conversation on the graph");
+    assert!(SYS.contains("To work and say NOTHING"), "the doctrine lets the mind work without speaking (end with None)");
 }
 
 #[test]

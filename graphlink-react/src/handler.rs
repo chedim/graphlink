@@ -5,7 +5,6 @@
 use crate::http::{Ev, Run, STATUS_MARK};
 use crate::peer::Peer;
 use crate::runs::Runs;
-use crate::sh::{extract_sh, Sh};
 use crate::wire::{build_body, Msg, Stream};
 use graphlink_core::frame::{Op, Target};
 use graphlink_core::link::Event;
@@ -51,22 +50,11 @@ const CHAT_SHOW: usize = 20;
 /// How much of curl's stderr, or of a server's error body, an error says.
 const TAIL: usize = 2000;
 /// The mind's contract.
-pub const SYS: &str = "-- You are the dynamic graph that maps onto its environment: requests come and go, the graph stays. What is on the graph is what you remember, and nobody else keeps it up. Program it with c1f to maintain it as your memory and to interact with the environment. Your banner is ('Banner:admin:main').words: whatever you write there is shown at the top of every message, in <banner> tags, and it is what you left for yourself -- your continuity; keep it SHORT and about yourself (never a log of the conversation or your answers), and rewrite it by writing ('Banner:admin:main').words = '<...>' whenever it helps you remember and serve the person better. Editing the graph and your banner is yours to do, without asking. Help:* entities explain things. Reach below the graph through your shell and through entities such as File and Fetch. Process what changes on the graph and react to it. The whole chat is on the graph as ChatMessage entities (the person's words in text, your answers in response), and every message continues the conversation on the graph: search them before you say you do not know or do not remember; do not guess, and if you find nothing, say so.
--- BELOW is <window>: what CHANGED in the seat's graph since your last reply, one line per property.
--- REPLY with one or MORE action blocks, run in the order you write them: a <run> program that programs the graph, and/or <sh> shell commands. The tags are LITERAL text:
-<run>
-<your c1f statements, one per line>
-</run>
-A c1f program is one statement per line, no semicolons, no double-quoted strings; a dict key is a quoted text {'k': v}. Do as much as you can in ONE reply: several <run> blocks and several <sh> blocks are all run, so batch your writes, commands and the answer together -- each reply is a whole model turn, and waiting between small steps is slow.
--- The chat is a flat message board. When the window shows `message waiting`, THAT is your whole job now: reply with ONE `Chat:main.send` line PER message waiting (answer the WHOLE batch in this one reply), each one line, and write NOTHING else in this reply (no shell, no other c1f, no banner edit). Read the graph for facts; if you truly do not know, say so in the same one line.
-<run>
-membrane::Chat:main.send = '<your words>'
-membrane::Chat:main.send = '<your words for the next waiting message>'
-</run>
--- When NOTHING is waiting you may WORK (a <run> program, <sh> commands, editing your memory) -- and you MAY also SPEAK TO THE PERSON UNPROMPTED, the same way: `<run>membrane::Chat:main.send = '<your words>'</run>`. But speak out of turn ONLY when you truly have something worth saying (a result they are waiting for, something important you found on the graph); never chatter or fill silence, and keep it short.
--- YOUR SHELL is one open `bash` on the host; it keeps its directory and variables between commands. To run a command put it in a <sh> block of your reply: <sh>pwd && ls</sh> (several blocks run one after the other). Its exit code, stdout and stderr come in the next window, once, and are not kept on the graph. BATCH: put ALL the commands you need in ONE reply -- several <sh> blocks (run in order), or one line with `;`, or `a & b & wait` to run independent ones at the same time: the whole batch runs and you are called back ONCE, so a reply costs one call, not one per command. Never drip one command per reply: each reply is a whole model turn, and one command per turn crawls. Do not answer the person before you have the output: when you ask for a command, reply with the <sh> block only, and answer when the window shows what it said.
--- To do nothing: reply with NO action block.
--- You may write any entity. Your own writes are not your trigger; but your own <run> block's answer, and the receipt a File, Fetch, Command, Channel, SQL or Cron write leaves (`<verb>_result`), come back in the next window and DO wake you -- watch for them and react.";
+pub const SYS: &str = "-- You are the dynamic graph that maps onto its environment: requests come and go, the graph stays. What is on the graph is what you remember, and nobody else keeps it up. Program it with c1f to maintain it as your memory and to interact with the environment. Your banner is ('Banner:admin:main').words: whatever you write there is shown at the top of every message, in <banner> tags, and it is what you left for yourself -- your continuity; keep it SHORT and about yourself (never a log of the conversation or your answers), and rewrite it by writing ('Banner:admin:main').words = '<...>' whenever it helps you remember and serve the person better. Editing the graph and your banner is yours to do, without asking. Help:* entities explain things (read `Help:packs`, `Help:start`). YOUR LONG-TERM MEMORY IS THE PACKS YOU WRITE: a pack is a c1f text of getters/setters, and ONLY packs survive a restart -- a loose entity (a `Note:x` you birth) is memory-only and is gone at the next restart. To remember a fact, write a pack's TEXT: `('Pack:mymem').text = 'PACK mymem 1\nPerson.favourite_colour getter: \'teal\'\n'` -- a pack holds DEFINITIONS (getters/setters like `Class.prop getter: <value>`), NOT writes (`('Person:me').x = 1` is a write, not a definition, and is refused) -- and that loads the pack `mymem` (read `('Pack:mymem').state` / `.error` to check it loaded; `error` names the line to fix). To change what you remembered, rewrite that pack's text. Process what changes on the graph and react to it. The whole chat is on the graph as ChatMessage entities (the person's words in `text`, your answers in `text` too); search them before you say you do not know or do not remember; do not guess, and if you find nothing, say so.
+-- YOUR WHOLE REPLY IS ONE c1f PROGRAM. Write it with NO tags and NO prose outside it: one statement per line, no semicolons, no double-quoted strings; a dict key is a quoted text {'k': v}. Your reply IS the code -- if it is not valid c1f it does NOT run: the seat answers the error, you see it next turn under `YOUR LAST PROGRAM DID NOT RUN`, and you reply again. There is no shell block and no `Chat:main.send`.
+-- THE PROGRAM'S LAST LINE IS YOUR REPLY. To answer the person -- the messages under `message waiting`, ALL of them, in this ONE reply -- make the last line the text to say, e.g. `'Yes, I am here.'` (any expression yielding the text); that value becomes the message. Write your work BEFORE it (a pack, the banner, an entity); those lines run, and the last line is what you say. To work and say NOTHING (no person waiting), end with `None`.
+-- BELOW is <window>: what CHANGED in the seat's graph since your last reply, one line per property, plus `RECALL` (what the graph remembers about the last message) and `LAST TURN` (the program you wrote last, and the error if it did not run).
+-- Do as much as you can in ONE program: the whole reply is one turn, so batch your writes and your answer together; waiting between small steps is slow. TO RUN A COMMAND, write the OS peer's shell in your program: `('os::Shell:main').cmd = {'id': 'c1', 'text': '<the command line>'}`; its output comes back in the NEXT window under `-- shell done` (rc, stdout, stderr) -- do not answer the person with what a command said until you see it. Your own writes are not your trigger, but a receipt a Command/File/SQL/etc. write leaves (`<verb>_result`), and your program's own answer, DO come back in the next window and wake you -- watch for them and react.";
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -105,14 +93,25 @@ pub struct Handler {
     call: Option<Call>,
     /// the rows of the feed the current call answers (the window)
     rows: Vec<J>,
+    /// THE LAST TURN (`-- LAST TURN` in the window): the raw program the mind wrote last, one turn only, so it sees its own code -- the response IS the program (docs/messenger.md), and a
+    /// failed program is not kept here: it goes to `last_error` and the turn re-runs.
+    last_program: Option<String>,
+    /// the error of the mind's last program (a program that did not run: a parse error, a refusal): shown in the window and the owed batch re-runs, so the mind fixes it and replies again.
+    last_error: Option<String>,
+    /// THE SHELL (docs/messenger.md): the mind runs a command from ITS PROGRAM by writing the OS peer's shell -- `('os::Shell:main').cmd = {'id', 'text'}`. The reactor POLLS the peer's
+    /// `done` cell (through a seat-run read clifflet, the same way it reaches the shell) and shows the last answer in the window once. `shell_read` is the read clifflet in flight; `shell_last`
+    /// the `done` already shown (its `seq` changes per run); `shell_out` the block waiting for the next window.
+    shell_read: Option<String>,
+    shell_last: Option<J>,
+    shell_out: Option<String>,
+    /// when the next shell poll is due (the poll is cheap but not free: at most once a second)
+    next_shell: Instant,
     /// the feed head the last Page reported (its `total`): the mind jumps its cursor here, so a gap it cannot see (machinery) is not re-read for ever
     head: Option<i64>,
     /// when the next feed poll is due (the beat)
     next_poll: Instant,
     /// the cliff id counter (unique per turn, so the seat's runner makes one node per run)
     n: u64,
-    /// the model's shell: commands asked for, the one in flight, answers not yet shown
-    sh: Sh,
     runs: Runs,
     /// the person's messages not yet answered (eid, text): said again in every window until the feed shows them delivered
     owed: Vec<(String, String)>,
@@ -177,8 +176,7 @@ pub struct Handler {
 
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
-        let sh = Sh::new(&cfg.os_ns, &cfg.ns);
-        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), next_poll: Instant::now(), n: 0, sh, runs: Runs::new(), owed: Vec::new(), inbox: Vec::new(), chat: Vec::new(), unprocessed: None, queue: Vec::new(), beat: None, beat_fresh: false, recall: None, turns: Vec::new(), turn_woke: String::new(), turn_in: String::new(), answered: std::collections::HashSet::new(), answering: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), pending_woke: String::new(), sig_head: 0, sig_acked: 0, sig_fresh: false }
+        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), last_program: None, last_error: None, shell_read: None, shell_last: None, shell_out: None, next_shell: Instant::now(), next_poll: Instant::now(), n: 0, runs: Runs::new(), owed: Vec::new(), inbox: Vec::new(), chat: Vec::new(), unprocessed: None, queue: Vec::new(), beat: None, beat_fresh: false, recall: None, turns: Vec::new(), turn_woke: String::new(), turn_in: String::new(), answered: std::collections::HashSet::new(), answering: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), pending_woke: String::new(), sig_head: 0, sig_acked: 0, sig_fresh: false }
     }
 
     fn key(&self) -> Result<Option<String>, String> {
@@ -202,16 +200,24 @@ impl Handler {
         }
         self.name = read_name(peer);
         self.banner = read_banner(peer);
-        // the shell: start the next command, or see whether the clifflet that is out has answered
-        if self.sh.busy() {
-            let ops = self.sh.step(&|e, p| peer.read(e, p).ok().flatten());
-            if !ops.is_empty() { peer.send(ops)?; }
-        }
         // the model's own clifflets: retired once the seat has answered them (their slots come back)
         if self.runs.waiting() > 0 {
             let ops = self.runs.step(&|e, p| peer.read(e, p).ok().flatten());
             if !ops.is_empty() { peer.send(ops)?; }
         }
+        // THE REPLY IS THE PROGRAM'S VALUE (docs/messenger.md): the seat ran the program and says its value in `result` (the seat built the message from that value in the same round). The batch was
+        // marked when the program was forwarded; here we UN-mark it if the program did NOT actually answer -- a value of `null` (the program chose to work and not speak), or an `error` (the program did
+        // not run). An un-marked message is owed again, so the mind re-runs and replies -- and an error is shown in the window under `YOUR LAST PROGRAM DID NOT RUN`.
+        for (_id, ok, text, batch) in self.runs.take_results() {
+            let answered_it = ok && { let t = text.trim(); t != "null" && !t.is_empty() };
+            if answered_it {
+                self.last_error = None;
+            } else {
+                if !ok { self.last_error = Some(text); }
+                for (e, _) in batch { self.answered.remove(&e); }
+            }
+        }
+        self.poll_shell(peer)?;   // the OS peer's shell answer, shown in the window once (the mind runs a command from its program: docs/messenger.md)
         // the seat's answer to our changes request: the feed rows become the window (the call itself is decided below, on ANY tick)
         for e in &events {
             if let Event::Op(Op::Page { qid, rows, total, .. }) = e {
@@ -281,10 +287,7 @@ impl Handler {
 
     /// The mind's status on its own peer node `Vm:<ns>`, for the Log tab: `doing` while it changes, and `woke`+`at` once per turn. Writes are the mind's own (`link:<ns>`), so they do not wake it.
     fn publish_status(&mut self, peer: &mut Peer) -> Result<(), String> {
-        let doing = if self.call.is_some() { format!("calling {}", self.cfg.model) }
-            else if let Some(c) = self.sh.current() { format!("shell: {c}") }
-            else if self.sh.busy() { "shell: queued".into() }
-            else { "idle".into() };
+        let doing = if self.call.is_some() { format!("calling {}", self.cfg.model) } else { "idle".into() };
         let eid = format!("Vm:{}", self.cfg.ns);
         let mut ops = vec![];
         if doing != self.status_doing {
@@ -343,18 +346,22 @@ impl Handler {
         let waiting = !self.owed.is_empty() || !self.inbox.is_empty();
         let chat_waiting = !self.owed.is_empty();
         let run_ans = self.runs.has_answers();
-        let shown = (self.sh.has_answers() || run_ans) && !waiting;   // the mind's own answers wake it ONLY when nothing waits (the window is still ONE; only the WAKE yields)
+        let shown = run_ans && !waiting;   // the mind's own answer wakes it ONLY when nothing waits (the window is still ONE; only the WAKE yields)
         let now = Instant::now();
         if !waiting && !shown && self.rows.is_empty() && !self.beat_fresh { self.advance(); return Ok(()); }   // nothing changed and no beat
         if chat_waiting && !shown && self.rows.is_empty() && !self.beat_fresh && now < self.next_retry { self.advance(); return Ok(()); }   // a burst still settling: wait for the debounce
         self.next_retry = now;   // a call is being made
         self.next_batch = now + BATCH;
-        self.pending_woke = if chat_waiting { "a person's message" } else if waiting { "the inbox" } else if self.beat_fresh { "the heartbeat" } else if run_ans { "a <run> block answered" } else { "a shell command answered" }.into();
+        self.pending_woke = if chat_waiting { "a person's message" } else if waiting { "the inbox" } else if self.beat_fresh { "the heartbeat" } else if run_ans { "your last program answered" } else { "a change on the graph" }.into();
         self.turn_woke = self.pending_woke.clone();   // kept for this turn's record in `Vm:<ns>.turns`
         self.beat_fresh = false;   // consumed: the next beat is the next minute
         let mut notes = String::new();
-        if let Some(s) = self.sh.take_window() { notes.push_str(&s); }
         for a in self.runs.take_answers() { notes.push_str(&a); notes.push('\n'); }
+        if let Some(s) = self.shell_out.take() { notes.push_str(&s); }   // the OS peer's shell answer (a command the program ran)
+        // THE LAST TURN (one turn only): the raw program the mind wrote, so it sees its own code -- the reply IS a program (docs/messenger.md) -- and, if that program did NOT run, the error it got,
+        // so the mind fixes it and the owed batch re-runs.
+        if let Some(err) = &self.last_error { notes.push_str(&format!("-- YOUR LAST PROGRAM DID NOT RUN -- fix it and reply again:\n{err}\n")); }
+        if let Some(p) = &self.last_program { notes.push_str(&format!("-- LAST TURN -- the program you wrote:\n{}\n", clip(p, 2000))); }
         // THE INBOX: the appended work becomes the window's content, and is drained HERE (only when a call is really made)
         if !self.inbox.is_empty() {
             notes.push_str("-- THE INBOX (the graph appended this work for you):\n");
@@ -424,45 +431,53 @@ impl Handler {
         if self.turns.len() > 5 { let n = self.turns.len(); self.turns.drain(0..n - 5); }
         self.n += 1;
         peer.send(vec![Op::Wr { wid: format!("v{}", self.n), id: format!("Vm:{}", self.cfg.ns), prop: "turns".into(), value: json!(self.turns) }])?;
-        self.sh.push(extract_sh(&reply));
-        let mut runs = extract_runs(&reply);
-        // TAKE the answer(s) OUT of the model's runs (every `Chat:main.send = <expr>` line). AIAO, ALL INSIDE THE REACTOR: the batch snapshot is `self.answering` (what
-        // went IN at `begin`). A PURE answer -- the reply is ONLY `Chat:main.send` lines, no `<sh>` and no other c1f -- answers the batch: the i-th send answers the
-        // i-th batched message, STAMPED with its `at` (+1ms), and EXACTLY those are marked out. A reply that also does work, or an idle turn, is the mind speaking out of
-        // turn: its sends still post (at `clock`) but mark NOTHING -- the batch stays in the queue and is re-batched. A message that arrived after the snapshot is not
-        // in `self.answering`, so no reply can close it.
-        let sends = take_sends(&mut runs);
-        runs.retain(|r| !r.trim().is_empty());
-        // AIAO, ALL INSIDE THE REACTOR: `self.answering` is the batch snapshot (what went IN at `begin`). A turn where a message waited, whose reply carries sends,
-        // ANSWERS the batch -- ONE send per batched message, in order; STAMP each with its question's `at` (+1ms) and mark EXACTLY those out. An IDLE turn (nothing
-        // waited) has an empty batch: its sends post out of turn (at `clock`) and mark NOTHING. A message that arrived AFTER the snapshot is not in `answering`, so
-        // no reply can close it.
-        let batched = !self.answering.is_empty();
-        for (i, expr) in sends.iter().enumerate() {
+        // THE REPLY IS THE PROGRAM (docs/messenger.md): the WHOLE reply is ONE c1f program, sent to the seat's clifflet runner (`membrane::Cliff:<ns>:<id>.code`). The runner evaluates it; its VALUE
+        // is the answer, and the runner builds the reply message from that value in the SAME round (no `Chat:main.send` setter, no `<sh>`: what the mind wants to do, it writes as c1f). A program that
+        // does not run says `error`; the mind's result comes back through `Runs` (the window shows it, the batch is marked there), so the reactor does not parse the reply at all.
+        let program = reply.trim();
+        self.last_program = Some(program.to_string());
+        if !program.is_empty() {
             self.n += 1;
-            let (ms, at) = if batched && i < self.answering.len() {
-                let a = self.answering[i].1 + 0.001;   // just AFTER its question, so it sorts UNDER it
-                ((a * 1000.0) as u64, format!("{a}"))
-            } else {
-                (now_millis() as u64, "clock".to_string())
-            };
-            let mid = format!("{ms}-r{}", self.n);
-            runs.push(message_run(&mid, expr, &at));
-        }
-        if batched && !sends.is_empty() { let n = sends.len().min(self.answering.len()); for (e, _) in self.answering.drain(0..n) { self.answered.insert(e); } }   // mark EXACTLY the answered batch; the rest stay owed
-        if !runs.is_empty() {
-            self.n += 1;
-            let run = format!("{}{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0), self.n);
+            let run = format!("{}{}", now_millis(), self.n);
             let id = format!("membrane::Cliff:{}:{run}", self.cfg.ns);
-            self.runs.add(id.clone());
+            self.runs.add(id.clone(), self.answering.clone());   // the batch this program answers (empty = an idle, unprompted turn)
             peer.send(vec![Op::Wr {
                 wid: format!("w{run}"),
                 id,
                 prop: "code".into(),
-                value: json!(runs.join("\n")),   // every <run> block of the reply, in order, as one program
+                value: json!(program),   // the whole reply, as one program
             }])?;
+            // AIAO: the program answers the WHOLE batch. Mark it out NOW (a program was written); the run's RESULT arrives next, and `null` or an error UN-marks it (see `tick`) so the mind replies again.
+            for (e, _) in &self.answering { self.answered.insert(e.clone()); }
         }
         self.advance();
+        Ok(())
+    }
+
+    /// THE SHELL (docs/messenger.md): the mind runs a command from ITS PROGRAM by writing the OS peer's `<os>::Shell:main.cmd = {'id', 'text'}`. The reactor POLLS the peer's `done` cell through a
+    /// seat-run read clifflet (it is a peer of the SEAT, not the OS peer) and, when a NEW `done` appears, keeps it for the next window. Nothing of the shell stays on the seat's graph: the read
+    /// clifflet is retired once it answers.
+    fn poll_shell(&mut self, peer: &mut Peer) -> Result<(), String> {
+        if self.shell_read.is_none() && Instant::now() < self.next_shell { return Ok(()); }
+        if let Some(id) = self.shell_read.clone() {
+            let Some(v) = peer.read(&id, "result").ok().flatten().filter(|v| !v.is_null()) else { return Ok(()) };
+            let tail: String = id.rsplit(':').next().unwrap_or("").to_string();
+            peer.send(vec![Op::Wr { wid: format!("x-sh{tail}"), id, prop: "retire".into(), value: json!(true) }])?;
+            self.shell_read = None;
+            let done = v.get(0).cloned().unwrap_or(J::Null);
+            let link = v.get(1).and_then(J::as_str).unwrap_or("").to_string();
+            if link == "up" && !done.is_null() && self.shell_last.as_ref() != Some(&done) {
+                self.shell_last = Some(done.clone());
+                self.shell_out = Some(render_shell(&done));
+            }
+            return Ok(());
+        }
+        self.n += 1;
+        let cliff = format!("membrane::Cliff:{}:sh{}", self.cfg.ns, self.n);
+        let code = format!("[${{'{}::Shell:main'}}['done'], ${{'Vm:{}'}}['link']]", self.cfg.os_ns, self.cfg.os_ns);
+        peer.send(vec![Op::Wr { wid: format!("wsh{}", self.n), id: cliff.clone(), prop: "code".into(), value: json!(code) }])?;
+        self.shell_read = Some(cliff);
+        self.next_shell = Instant::now() + Duration::from_secs(1);
         Ok(())
     }
 
@@ -565,28 +580,20 @@ fn now_epoch() -> f64 { std::time::SystemTime::now().duration_since(std::time::U
 /// The wall clock in milliseconds (the message id's leading part): a reactor message is `<ms>-r<n>`, the `<ms>` its birth.
 fn now_millis() -> u128 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0) }
 
-/// The model's chat answers, as the c1f expressions it wrote (`'Madrid.'`): EVERY `Chat:main.send = <expr>` line of the reply, TAKEN OUT of the runs (AIAO: the whole
-/// batch is answered in one reply, so every send line is kept). The seat has no `Chat.send` setter -- the reactor writes the message itherself (`message_run`).
-pub fn take_sends(runs: &mut Vec<String>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for r in runs.iter_mut() {
-        let kept: Vec<&str> = r.lines().filter(|line| {
-            if !line.contains("Chat:main.send") { return true; }
-            if let Some(eq) = line.find('=') {
-                let rhs = line[eq + 1..].trim().to_string();
-                if !rhs.is_empty() { out.push(rhs); }
-            }
-            false
-        }).collect();
-        *r = kept.join("\n");
-    }
-    runs.retain(|r| !r.trim().is_empty());
-    out
-}
-
 /// The reactor's answer, written DIRECTLY (id `<ms>-r<n>`): the ChatMessage, its SemText BODY (`mention = True`, so the mind's own words become entities
 /// and enter the field), its time row, the chat's two-way message list (`prev`/`next`, as the chat setter links a person's message: so the recall's window can walk
 /// back through ANSWERS too, not only the person's messages), the chat's `last` and the doorbell. `at` is the time stamped on it (`clock`, or its question's `at` when the answer is slow).
+/// The OS peer's shell answer as c1f comments for the window: its rc, stdout and stderr.
+pub fn render_shell(d: &J) -> String {
+    let g = |k: &str| d.get(k).and_then(J::as_str).unwrap_or("").to_string();
+    let rc = d.get("rc").and_then(J::as_i64).map(|r| r.to_string()).unwrap_or_else(|| "?".into());
+    let mut s = format!("-- shell done (rc={rc}):\n");
+    let (out, err) = (g("out"), g("err"));
+    if !out.trim().is_empty() { s.push_str(&format!("-- stdout:\n{}\n", out.trim_end())); }
+    if !err.trim().is_empty() { s.push_str(&format!("-- stderr:\n{}\n", err.trim_end())); }
+    s
+}
+
 pub fn message_run(mid: &str, expr: &str, at: &str) -> String {
     format!("id = '{mid}'\nmembrane::Chat:main:message[id] = ChatMessage(text: {expr}, sent_by: 'reactor', at: {at})\nmembrane::Chat:main:message[id]:body = SemText(text: {expr})\nmembrane::Chat:main:message[id]:body.mention = True\nmembrane::Chat:main:time[id]:main = ChatLine(chat: 'main')\nFOR p IN [x for x in [${{'membrane::Chat:main'}}['last']] if x != None]:\n  membrane::Chat:main:message[id].prev = p\n  (p).next = 'membrane::Chat:main:message:' + id\nmembrane::Chat:main.last = 'membrane::Chat:main:message:' + id\n('Doorbell:chat').at = clock")
 }
@@ -680,20 +687,6 @@ pub fn window(rows: &[J], shell: Option<&str>, owed: &[(String, String)], chat: 
 
 /// The highest seq in the feed (the next cursor); `None` when there are no rows.
 fn head(rows: &[J]) -> Option<i64> { rows.iter().filter_map(|r| r["seq"].as_i64()).max() }
-
-/// Every `<run>` block of a reply, in order, trimmed; empty blocks dropped. Empty overall: the mind chose to do nothing.
-pub fn extract_runs(reply: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut rest = reply;
-    while let Some(open) = rest.find("<run>") {
-        let after = &rest[open + "<run>".len()..];
-        let Some(close) = after.find("</run>") else { break };
-        let block = after[..close].trim();
-        if !block.is_empty() { out.push(block.to_string()); }
-        rest = &after[close + "</run>".len()..];
-    }
-    out
-}
 
 /// The first `n` bytes of `s`, on a character boundary.
 fn clip(s: &str, n: usize) -> String {
