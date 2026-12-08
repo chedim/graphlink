@@ -24,11 +24,14 @@ fn the_name_sources_are_subscribed() {
 }
 
 #[test]
-fn the_ports_are_subscribed_for_their_receipts() {
+fn the_ports_are_subscribed_for_their_receipts_but_not_fetch() {
     let subs = subscriptions("react");
-    for p in ["Command:", "File:", "Dir:", "Fetch:", "SqlSource:", "SqlQuery:", "Channel:", "Cron:"] {
+    for p in ["Command:", "File:", "Dir:", "SqlSource:", "SqlQuery:", "Channel:", "Cron:"] {
         assert!(subs.iter().any(|(x, props)| x == p && props.is_none()), "{p} is subscribed with all props, so a driver's receipt wakes the mind");
     }
+    // NOT `Fetch:`: the seat's OWN SemText/embed machinery drives `Fetch:embed`/`Fetch:recall:*`, so subscribing `Fetch:` would wake the mind on every embedding and recall call (the churn
+    // that starved it). The recall reaches the mind as the SIGNAL `Vm:<ns>.recall`; a `<run>`/`<sh>` is a clifflet, not a `Fetch:`.
+    assert!(!subs.iter().any(|(x, _)| x == "Fetch:"), "the mind must not subscribe Fetch: (the embed/recall machinery): the recall arrives as Vm:<ns>.recall");
 }
 
 #[test]
