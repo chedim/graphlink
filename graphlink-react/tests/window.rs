@@ -102,7 +102,14 @@ fn the_contract_tells_the_model_to_remember_by_writing_a_packs_text() {
     // the state/error are read off the pack ENTITY (`Pack:x.state`); `('Pack:x').state` reads the text and fails -- do not tell the model to do that.
     assert!(SYS.contains("Pack:mymem.state") && SYS.contains("Pack:mymem.error"), "it says to read the pack entity's state/error: {SYS}");
     assert!(!SYS.contains("read `('Pack:mymem').state`"), "it must NOT instruct the broken `('Pack:x').state` read: {SYS}");
-    assert!(SYS.contains("ONE line") && SYS.contains("quote every text value"), "it warns: one line with \\n, quote text values: {SYS}");
+    // the list form (`defs`) avoids embedded newlines; the raw one-string form stays as the alternative
+    assert!(SYS.contains("('Pack:mymem').defs = ["), "it gives the list form (defs) that avoids embedded newlines: {SYS}");
+    assert!(SYS.contains("ONE quoted string"), "it keeps the raw one-string form as the alternative: {SYS}");
+    // the raw example must carry a LITERAL backslash-n, not a real newline -- a real newline in the prompt taught the exact broken multiline form the model copied
+    assert!(SYS.contains("PACK mymem 1\\nPerson"), "the raw example shows a literal \\n: {SYS}");
+    assert!(!SYS.contains("PACK mymem 1\nPerson"), "the raw example has NO real newline: {SYS}");
+    // how to read: a bare Class:id is the entity; ('Pack:x') is only its text
+    assert!(SYS.contains("bare `Class:id` is the ENTITY") && SYS.contains("gives only its TEXT"), "it states the entity-vs-text read rule: {SYS}");
 }
 
 #[test]
