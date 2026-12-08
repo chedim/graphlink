@@ -42,6 +42,9 @@ const BEAT: Duration = Duration::from_secs(5);
 const BATCH: Duration = Duration::from_secs(5);
 /// A burst is ONE call: a new person message waits this long before the mind calls, so messages typed close together land in the SAME window (the whole batch is answered at once, no one-behind lag).
 const DEBOUNCE: Duration = Duration::from_millis(1500);
+/// When a forwarded program does NOT answer (a `null` value or an error), the batch is owed again and re-run -- but spaced by this, so a model that keeps emitting
+/// garbage (invalid c1f) cannot hammer the endpoint every tick; the beat also retries, and a real change answers at once.
+const RETRY_BACKOFF: Duration = Duration::from_secs(12);
 /// The window bounds (one call carries at most this many rows / characters; the overflow is told).
 const MAX_N: usize = 40;
 const MAX_C: usize = 8000;
@@ -224,6 +227,7 @@ impl Handler {
                 self.last_error = None;
             } else {
                 if !ok { self.last_error = Some(text); }
+                if !batch.is_empty() { self.next_retry = Instant::now() + RETRY_BACKOFF; }   // a failed answer: space the re-runs (do not hammer the model every tick)
                 for (e, _) in batch { self.answered.remove(&e); }
             }
         }
