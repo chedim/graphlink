@@ -1,13 +1,12 @@
-//! What the mind subscribes to (#1143). A subscription makes the seat PUBLISH every prop of every node it covers as a cell, and a chat message never goes away, so its cells keep their slots for
-//! ever: with no prop named, each message took a slot for every prop and getter it has (about twenty), and a table of 2048 slots was full after ~100 messages. The mind reads the chat from the
-//! authored feed, never from those cells, and the feed shows it only the props it names: so it names the three the window needs.
+//! What the mind subscribes to (#1143). The mind does NOT subscribe the chat: the notification is the UNCOVERED getter `Vm:<ns>.unprocessed` (the last
+//! message as {eid, text, sent_by}), whose change the seat PUSHES as a SIGNAL (the signals channel). Subscribing that getter would COVER it (a read is a
+//! subscription), so it would never signal -- the mind reacts to the signal, not to a cell. Besides the chat, only its own clifflets are subscribed.
 use graphlink_react::handler::subscriptions;
 
 #[test]
-fn the_chat_is_subscribed_by_the_props_the_window_needs_only() {
+fn the_chat_is_not_subscribed_the_mind_gets_the_last_message_by_signal() {
     let subs = subscriptions("react");
-    let chat = subs.iter().find(|(p, _)| p == "membrane::Chat:main:message").expect("the chat's messages");
-    assert_eq!(chat.1.as_deref(), Some(&["at".to_string(), "text".to_string(), "sent_by".to_string(), "delivered".to_string(), "queued".to_string()][..]), "the window's props, `queued` for the owed check, and `at` for the idle nudge");
+    assert!(subs.iter().all(|(p, _)| !p.starts_with("membrane::Chat")), "the chat is NOT subscribed: the `Vm:react.unprocessed` getter's signal carries the last message");
 }
 
 #[test]

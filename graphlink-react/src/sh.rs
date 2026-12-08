@@ -86,7 +86,7 @@ impl Sh {
         }
         let (aid, cmd, wrote_by, wrote, mut reading) = { let a = self.active.as_ref().unwrap(); (a.id.clone(), a.cmd.clone(), a.wrote_by.clone(), a.wrote, a.reading.clone()) };
         if !wrote {
-            if let Some(e) = read(&wrote_by, "error") {
+            if let Some(e) = read(&wrote_by, "error").filter(|e| !e.is_null()) {
                 ops.push(self.retire(&wrote_by));
                 self.finish(cmd, String::new(), String::new(), None, Some(format!("the command was not sent: {}", e.as_str().map(String::from).unwrap_or_else(|| e.to_string()))));
                 return ops;
@@ -95,7 +95,7 @@ impl Sh {
                 self.active.as_mut().unwrap().wrote = true;
             } else { return ops; }
         } else if let Some(r) = reading.clone() {
-            if let Some(e) = read(&r, "error") {
+            if let Some(e) = read(&r, "error").filter(|e| !e.is_null()) {
                 ops.push(self.retire(&r));
                 self.finish(cmd, String::new(), String::new(), None, Some(format!("the answer could not be read: {}", e.as_str().map(String::from).unwrap_or_else(|| e.to_string()))));
                 return ops;

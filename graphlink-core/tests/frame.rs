@@ -28,6 +28,10 @@ fn a_frame_with_every_op_survives_encode_then_decode() {
         Op::Page { qid: "q1".into(), rows: vec![json!({"id": "kitchen::Lamp:bed"})], next: Some("kitchen::Lamp:bed".into()), total: Some(3) },
         Op::Page { qid: "q2".into(), rows: vec![], next: None, total: None },
         Op::Changes { qid: "c1".into(), since: 42.0 },
+        Op::Signals { since: 7.0 },
+        Op::Signal { seq: 7.0, eid: "membrane::Chat:main:message:m1".into(), cls: "Chat".into(), prop: "page_view".into(), value: json!({"state": "done"}), by: "reactor".into() },
+        Op::Signal { seq: 8.0, eid: "n::T:x".into(), cls: "T".into(), prop: "answer".into(), value: json!(null), by: "".into() },
+        Op::Ack { seq: 8.0 },
         Op::Resync { have: BTreeMap::from([("kitchen::Lamp:desk".to_string(), 12.0)]) },
         Op::Pause { have: BTreeMap::new() },
     ] };
@@ -119,6 +123,23 @@ fn the_query_pause_and_resync_ops_have_the_wire_shape_of_the_spec() {
 fn the_changes_op_has_the_wire_shape_of_the_spec() {
     let f = Frame { v: 1, n: 1, ack: 0, ops: vec![Op::Changes { qid: "c".into(), since: 42.0 }] };
     assert_eq!(f.encode()["ops"], json!([{"op": "changes", "qid": "c", "since": 42.0}]));
+}
+
+#[test]
+fn the_signal_ops_have_the_wire_shape_of_the_spec() {
+    let f = Frame { v: 1, n: 1, ack: 0, ops: vec![
+        Op::Signals { since: 3.0 },
+        Op::Signal { seq: 4.0, eid: "membrane::Chat:main:message:m1".into(), cls: "Chat".into(), prop: "page_view".into(), value: json!({"state": "done"}), by: "reactor".into() },
+        Op::Signal { seq: 5.0, eid: "n::T:x".into(), cls: "T".into(), prop: "answer".into(), value: json!(null), by: "".into() },
+        Op::Ack { seq: 5.0 },
+    ] };
+    assert_eq!(f.encode()["ops"], json!([
+        {"op": "signals", "since": 3.0},
+        {"op": "signal", "seq": 4.0, "eid": "membrane::Chat:main:message:m1", "cls": "Chat", "prop": "page_view", "value": {"state": "done"}, "by": "reactor"},
+        {"op": "signal", "seq": 5.0, "eid": "n::T:x", "cls": "T", "prop": "answer", "value": null},
+        {"op": "ack", "seq": 5.0},
+    ]));
+    assert_eq!(roundtrip(&f), f, "the signal ops survive encode then decode (a null value included)");
 }
 
 #[test]

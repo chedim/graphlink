@@ -31,7 +31,7 @@ fn the_ring_is_drained_and_acknowledged_while_a_model_call_is_in_flight() {
     let mut peer = Peer::attach_with(&name, "mind", &NUMBERS, Some(params)).unwrap();
     let mut handler = Handler::new(Config { ns: "mind".into(), os_ns: "os".into(), curl_bin: fake.display().to_string(), base_url: "http://127.0.0.1:1".into(), model: "m".into(), key_env: None, term_wait: Duration::from_secs(1) });
 
-    // the mind subscribes and asks for the feed; the seat answers with one fresh message, so a call starts
+    // the mind subscribes; the seat publishes a person's message to its REPLICA (the owed is computed from it), so a call starts
     let mut answered = false;
     let end = Instant::now() + Duration::from_secs(10);
     while !marker.exists() {
@@ -40,9 +40,15 @@ fn the_ring_is_drained_and_acknowledged_while_a_model_call_is_in_flight() {
         while let Some(f) = ctl.recv().unwrap() {
             let (evs, _) = seat.receive(f);
             for e in evs {
-                if let Event::Op(Op::Changes { qid, .. }) = e {
+                if let Event::Op(Op::Signals { .. }) = &e {
                     if !answered {
                         answered = true;
+                        // THE MIND'S WORK is pushed as a SIGNAL of the uncovered getter `Vm:mind.unprocessed` (the last message), NOT a chat subscription.
+                        let f = seat.send(vec![Op::Signal { seq: 1.0, eid: "Vm:mind".into(), cls: "Vm".into(), prop: "unprocessed".into(), value: json!({"eid": "membrane::Chat:main:message:m1", "text": "hi", "sent_by": "person"}), by: "host:door".into() }]).unwrap(); ctl.send(&f).unwrap();
+                    }
+                }
+                if let Event::Op(Op::Changes { qid, .. }) = e {
+                    if answered {
                         let row = json!({"eid": "membrane::Chat:main:message:m1", "prop": "text", "new": "hi", "by": "person", "seq": 1});
                         let f = seat.send(vec![Op::Page { qid, rows: vec![row], next: None, total: Some(1) }]).unwrap(); ctl.send(&f).unwrap();
                     }
