@@ -185,7 +185,7 @@ fn the_contract_states_the_scripts_goals() {
 
 #[test]
 fn the_contract_says_you_are_a_script_and_the_graph_is_your_memory() {
-    assert!(SYS.contains("You are a SCRIPT, not the graph"), "the new identity (the script, not the graph): {SYS}");
+    assert!(SYS.contains("You are a script that maintains a dynamic programmable graph over existing entities that ties them into your memories, ideas and context"), "the identity: a script that maintains a dynamic graph of memories/ideas/context: {SYS}");
     assert!(SYS.contains("The GRAPH is your MEMORY"), "the graph is the memory");
     assert!(SYS.contains("it stays after you"), "the graph outlasts the script");
     assert!(SYS.contains("maintain continuity") || SYS.contains("your continuity"), "the banner is for continuity");
