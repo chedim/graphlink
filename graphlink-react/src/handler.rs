@@ -49,6 +49,10 @@ const MAX_C: usize = 8000;
 const CHAT_SHOW: usize = 20;
 /// How much of curl's stderr, or of a server's error body, an error says.
 const TAIL: usize = 2000;
+/// How many GOAL-LANE calls (P3: one batch loop per goal chat, isolated from `main` and each other) may be in flight at once; the person's main chat is a separate slot and is never counted here.
+const GOAL_CONCURRENCY: usize = 2;
+/// The system text of a GOAL LANE call: the lane message (goalgraph's planner/worker prompt) is the user message; the reply is ONE c1f program whose VALUE is the lane's answer (the verdict line).
+pub const LANE_SYS: &str = "-- This is ONE goal lane (a planner or worker step of a goal): your whole reply is ONE c1f program, no tags, no prose outside it (one statement per line, no semicolons; a dict key is a quoted text). The program's VALUE is the lane's answer: make the LAST LINE the verdict the task asks for (a PLANNED / FULFILLED line for a planner, a DONE / FAILED / STUCK / SPLIT line for a worker). Do the work in the program with c1f (read and write the graph, run the OS shell with ('os::Shell:main').cmd = {'id','text'}), then end with that one verdict line. A program that does not run answers nothing and the lane is retried.";
 /// The mind's contract.
 pub const SYS: &str = "-- You are a script that maintains a dynamic programmable graph over existing entities that ties them into your memories, ideas and context. You run ONCE per turn and are then gone. The GRAPH is your MEMORY -- it stays after you, and what is on it is what you remember. YOUR GOALS, in order: interacting with humans (answer the person -- the chat is the work); experience gathering (learn from each turn); memory maintenance (keep the graph and packs true and current); internal mechanics improvements (make your scripts, banner and pack definitions better); diversity fostering (vary how you act and answer -- never repeat the same reply). Each turn you write ONE c1f program: the graph runs it, keeps what you wrote, and shows the result next turn -- program it as your memory and to act on the environment. Your banner is ('Banner:admin:main').words, shown atop every message: what you left for yourself, your continuity; keep it SHORT and about yourself, and rewrite it with ('Banner:admin:main').words = '<...>' whenever it helps the person. Editing the graph and banner is yours, without asking. Help:* explains things (`Help:packs`, `Help:start`). YOUR LONG-TERM MEMORY IS THE PACKS YOU WRITE (c1f getters/setters; only packs survive a restart -- a loose `Note:x` is memory-only): to remember facts, write a pack from a LIST of definition lines -- ('Pack:mymem').defs = [\"Person.favourite_colour getter: 'teal'\", \"Person.name getter: 'Ann'\"] -- joined into its text and loaded, so no embedded newlines and nothing to escape; check it with `Pack:mymem.state` / `Pack:mymem.error`. A pack holds DEFINITIONS (`Class.prop getter: <value>`), NOT writes (`('Person:me').x = 1` is refused). Raw alternative: ONE quoted string with `\\n` breaks and quoted values, e.g. ('Pack:mymem').text = 'PACK mymem 1\\nPerson.favourite_colour getter: \\'teal\\'\\n' (a literal newline will not parse). HOW TO READ: a bare `Class:id` is the ENTITY -- read props with dots (`Pack:mymem.state`, `Note:x.text`); parenthesizing a pack, ('Pack:mymem'), gives only its TEXT, so ('Pack:mymem').state or ['state'] FAIL. `structure('<Class>')` (or `structure('')`) lists each class's getters/setters and owning pack. Process what changes on the graph and react to it. The whole chat is on the graph as ChatMessage entities (the person's words and your answers, in `text`): search them before saying you do not know or remember; do not guess -- if you find nothing, say so.
 -- YOUR WHOLE REPLY IS ONE c1f PROGRAM. Write it with NO tags and NO prose outside it: one statement per line, no semicolons, no double-quoted strings; a dict key is a quoted text {'k': v}. Your reply IS the code -- if it is not valid c1f it does NOT run: the seat answers the error, you see it next turn under `YOUR LAST PROGRAM DID NOT RUN`, and you reply again. There is no shell block and no `Chat:main.send`.
@@ -91,6 +95,12 @@ pub struct Handler {
     /// the qid of the changes request in flight (`None`: none)
     awaiting: Option<String>,
     call: Option<Call>,
+    /// GOAL LANES (P3): per-goal-chat batch loops, isolated from `main` and each other. `goal_pending` is the pending lane messages from `Vm:<ns>.lanes`, grouped by chat;
+    /// `goal_inflight` is the lane call in flight for a chat (at most `GOAL_CONCURRENCY` of them); `goal_done` is the lane ids already answered, so a lane still listed before
+    /// goalgraph collects its reply is not answered twice.
+    goal_pending: std::collections::BTreeMap<String, Vec<J>>,
+    goal_inflight: Vec<(String, String, Call)>,
+    goal_done: std::collections::HashSet<String>,
     /// the rows of the feed the current call answers (the window)
     rows: Vec<J>,
     /// THE LAST TURN (`-- LAST TURN` in the window): the raw program the mind wrote last, one turn only, so it sees its own code -- the response IS the program (docs/messenger.md), and a
@@ -176,7 +186,7 @@ pub struct Handler {
 
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
-        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, rows: Vec::new(), last_program: None, last_error: None, shell_read: None, shell_last: None, shell_out: None, next_shell: Instant::now(), next_poll: Instant::now(), n: 0, runs: Runs::new(), owed: Vec::new(), inbox: Vec::new(), chat: Vec::new(), unprocessed: None, queue: Vec::new(), beat: None, beat_fresh: false, recall: None, turns: Vec::new(), turn_woke: String::new(), turn_in: String::new(), answered: std::collections::HashSet::new(), answering: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), pending_woke: String::new(), sig_head: 0, sig_acked: 0, sig_fresh: false }
+        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, goal_pending: Default::default(), goal_inflight: Vec::new(), goal_done: Default::default(), rows: Vec::new(), last_program: None, last_error: None, shell_read: None, shell_last: None, shell_out: None, next_shell: Instant::now(), next_poll: Instant::now(), n: 0, runs: Runs::new(), owed: Vec::new(), inbox: Vec::new(), chat: Vec::new(), unprocessed: None, queue: Vec::new(), beat: None, beat_fresh: false, recall: None, turns: Vec::new(), turn_woke: String::new(), turn_in: String::new(), answered: std::collections::HashSet::new(), answering: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), pending_woke: String::new(), sig_head: 0, sig_acked: 0, sig_fresh: false }
     }
 
     fn key(&self) -> Result<Option<String>, String> {
@@ -245,6 +255,8 @@ impl Handler {
                 if prop == "beat" && eid == &format!("Vm:{}", self.cfg.ns) && self.beat.as_ref() != Some(value) { self.beat = Some(value.clone()); self.beat_fresh = true; }
                 // THE RECALL: `Vm:<ns>.recall` is the SemText.recall of the last message; shown in the window.
                 if prop == "recall" && eid == &format!("Vm:{}", self.cfg.ns) { self.recall = Some(value.clone()); }
+                // THE MIND'S LANES (P3): the pending planner/worker lane messages across GOAL chats, each chat its own isolated batch loop.
+                if prop == "lanes" && eid == &format!("Vm:{}", self.cfg.ns) { self.accept_lanes(&value); }
             }
             // THE INBOX (docs/field-as-derivation.md): the seat forwards a write to our own `<ns>::Unprocessed.add` (the graph appends
             // work through the foreign-write path). Accumulate it in Rust; the batch is drained on our cadence.
@@ -253,6 +265,7 @@ impl Handler {
             }
         }
         if self.call.is_some() { self.drain(peer)?; }
+        self.drain_goals(peer)?;   // P3: the goal-lane calls (one batch loop per goal chat), drained on any tick, isolated from the main chat
         // THE MIND'S WORK: the queue of person messages the `Vm:<ns>.unprocessed` SIGNALs carried (accumulated above). AIAO -- ALL IN, ALL OUT: every pending person
         // message goes into ONE window and is answered TOGETHER (one reply: the program's value). No chat subscription, no scan -- the signal is the push.
         self.queue.retain(|(e, _, _)| !self.answered.contains(e));
@@ -266,6 +279,7 @@ impl Handler {
         if !self.owed.is_empty() && self.call.is_some() && self.answering.is_empty() { self.abort(); }
         // a call may start on any tick: a person's message (the replica), a shell answer or a receipt -- the 10 s schedule is the feed's, not the mind's reaction time
         if self.awaiting.is_none() && self.call.is_none() { self.begin()?; }
+        self.start_goals(peer)?;   // P3: start a goal-lane call for each chat with a pending lane (up to GOAL_CONCURRENCY), each its own isolated batch
         // consumed signals are acked: the seat stops re-sending them (one-shot; at-least-once per subscribed client)
         if self.sig_head > self.sig_acked && self.call.is_some() {
             self.sig_acked = self.sig_head;
@@ -456,6 +470,90 @@ impl Handler {
             for (e, _) in &self.answering { self.answered.insert(e.clone()); }
         }
         self.advance();
+        Ok(())
+    }
+
+    /// Take a `Vm:<ns>.lanes` value: the pending lane messages grouped by chat. A lane already answered (`goal_done`) or in flight is dropped, and `goal_done` is pruned to the
+    /// ids still listed, so a lane still in `Vm.lanes` before goalgraph collects its reply is not answered twice, and the answered set does not grow for ever.
+    fn accept_lanes(&mut self, value: &J) {
+        let lanes: Vec<J> = value.as_array().cloned().unwrap_or_default();
+        let listed: std::collections::HashSet<String> = lanes.iter().filter_map(|l| l["id"].as_str().map(str::to_string)).collect();
+        self.goal_done.retain(|id| listed.contains(id));
+        let mut pend: std::collections::BTreeMap<String, Vec<J>> = Default::default();
+        for lane in lanes {
+            let chat = lane["chat"].as_str().unwrap_or("").to_string();
+            let id = lane["id"].as_str().unwrap_or("").to_string();
+            if chat.is_empty() || id.is_empty() || self.goal_done.contains(&id) || self.goal_inflight.iter().any(|(_, i, _)| *i == id) { continue; }
+            pend.entry(chat).or_default().push(lane);
+        }
+        self.goal_pending = pend;
+    }
+
+    /// Start a goal-lane call for each chat that has a pending lane and no call of its own, up to `GOAL_CONCURRENCY` in flight. The chat is its own batch: one lane message
+    /// (goalgraph's prompt) is the user message; the reply is ONE c1f program whose value the seat speaks into that chat (the node's `reply_chat`).
+    fn start_goals(&mut self, _peer: &mut Peer) -> Result<(), String> {
+        let chats: Vec<String> = self.goal_pending.keys().cloned().collect();
+        for chat in chats {
+            if self.goal_inflight.len() >= GOAL_CONCURRENCY { break; }
+            if self.goal_inflight.iter().any(|(c, _, _)| c == &chat) { continue; }
+            let lane = match self.goal_pending.get_mut(&chat).and_then(|v| if v.is_empty() { None } else { Some(v.remove(0)) }) { Some(l) => l, None => continue };
+            let id = lane["id"].as_str().unwrap_or("").to_string();
+            let text = lane["text"].as_str().unwrap_or("").to_string();
+            if id.is_empty() || text.trim().is_empty() { continue; }
+            let model = { let m = lane["pick"].as_str().unwrap_or("").trim().to_string(); if m.is_empty() { self.cfg.model.clone() } else { m } };
+            let body = build_body(&model, &[Msg { role: "system".into(), content: LANE_SYS.to_string(), tool_calls: None }, Msg { role: "user".into(), content: text.clone(), tool_calls: None }], &[], None)?;
+            let key = self.key()?;
+            let url = format!("{}/chat/completions", self.cfg.base_url.trim_end_matches('/'));
+            let run = Run::spawn(&self.cfg.curl_bin, &url, key.as_deref(), &body.to_string())?;
+            eprintln!("graphlink-react: goal lane {chat} [{id}] calling {model} on: {}", clip(&text, 200));
+            self.goal_inflight.push((chat.clone(), id, Call { run, stream: Stream::default(), status: None, body: String::new(), tail: String::new(), closed: 0 }));
+        }
+        Ok(())
+    }
+
+    /// Drain the goal-lane calls on their own (each chat isolated). A finished call forwards its reply as ONE c1f program to a Cliff node whose `reply_chat` is that chat, so the
+    /// seat speaks it into the goal chat; the lane id is marked done and the call dropped. Nothing here touches the main chat's state.
+    fn drain_goals(&mut self, peer: &mut Peer) -> Result<(), String> {
+        let mut i = 0;
+        while i < self.goal_inflight.len() {
+            let mut done = false;
+            {
+                let (_, _, c) = &mut self.goal_inflight[i];
+                loop {
+                    let Ok(ev) = c.run.rx.try_recv() else { break };
+                    match ev {
+                        Ev::Err(line) => { c.tail.push_str(&line); c.tail.push('\n'); c.tail = tail_of(&c.tail, TAIL); }
+                        Ev::Out(line) => {
+                            if let Some(data) = line.strip_prefix("data:") { if let Ok(grew) = c.stream.feed(data) { if grew && c.stream.done { done = true; break; } } }
+                            else if let Some(code) = line.strip_prefix(STATUS_MARK) { c.status = code.trim().parse().ok().filter(|s: &u16| *s != 0); }
+                            else if !line.is_empty() && c.body.len() < 8 * TAIL { c.body.push_str(&line); c.body.push('\n'); }
+                        }
+                        Ev::Closed => { c.closed += 1; if c.closed >= 2 { done = true; break; } }
+                    }
+                }
+                if !done { done = c.closed >= 2 || c.stream.done; }
+            }
+            if done {
+                let (chat, id, c) = self.goal_inflight.remove(i);
+                if let Some(s) = c.status { if !(200..300).contains(&s) { eprintln!("graphlink-react: goal lane {chat}: {}", self.mask(&http_error(s, &c.body))); } }
+                let program = c.stream.text.trim().to_string();
+                self.goal_done.insert(id.clone());
+                if !program.is_empty() {
+                    self.n += 1;
+                    let run = format!("{}{}", now_millis(), self.n);
+                    let cid = format!("membrane::Cliff:{}:g{run}", self.cfg.ns);
+                    peer.send(vec![
+                        Op::Wr { wid: format!("g{run}c"), id: cid.clone(), prop: "reply_chat".into(), value: json!(chat) },
+                        Op::Wr { wid: format!("g{run}k"), id: cid, prop: "code".into(), value: json!(program) },
+                    ])?;
+                    eprintln!("graphlink-react: goal lane {chat} [{id}] replied:\n{}\n──", clip(&program, 600));
+                } else {
+                    eprintln!("graphlink-react: goal lane {chat} [{id}] ended with no reply (dropped; goalgraph retries)");
+                }
+            } else {
+                i += 1;
+            }
+        }
         Ok(())
     }
 
