@@ -1,7 +1,7 @@
 //! What the mind shows the model (#1143): the seat's changes GROUPED by entity and then by cause, with the shell's answers on top, the
 //! CONVERSATION (both sides, so the mind sees its own answers and does not forget it replied), and the chat's "waiting" line. The chat's
 //! per-prop rows are not shown as changes (the conversation is context); the mind's own clifflets are neither a fresh change nor shown.
-use graphlink_react::handler::{already_answered, conversation_from, fresh, message_run, owed_from, person_messages, render_shell, visible, window, SYS};
+use graphlink_react::handler::{already_answered, conversation_from, fresh, message_run, owed_from, person_messages, render_shell, visible, wakes, window, SYS};
 use serde_json::json;
 
 fn row(eid: &str, prop: &str, new: serde_json::Value, by: &str) -> serde_json::Value { json!({"eid": eid, "prop": prop, "new": new, "by": by, "seq": 1}) }
@@ -120,6 +120,23 @@ fn the_minds_own_writes_do_not_wake_it_but_a_receipt_does() {
 }
 
 #[test]
+fn the_minds_own_program_result_does_not_wake_it_but_a_real_change_does() {
+    // the mind's own program result (a clifflet) and its own banner write (writer link:mind) are NOT a fresh change...
+    let own_rows = vec![
+        row("membrane::Cliff:mind:777", "result", json!("Still good -- nothing new from you."), "cliff"),
+        row("Banner:admin:main", "words", json!("memo"), "link:mind"),
+    ];
+    assert!(!fresh(&own_rows, "link:mind"), "the mind's own result/write is not a fresh change");
+    // ...so with nothing waiting, no shell answer and no beat, it does NOT wake on its own program result -- the boop that answered the same message again.
+    assert!(!wakes(false, fresh(&own_rows, "link:mind"), false, false), "no wake on its own program result: no boop");
+    // but each real reason wakes it
+    assert!(wakes(true, false, false, false), "a waiting person message wakes it");
+    assert!(wakes(false, fresh(&[row("Command:build", "run_result", json!({"rc": 0}), "host:driver:command")], "link:mind"), false, false), "a driver's receipt wakes it");
+    assert!(wakes(false, false, true, false), "a shell answer wakes it");
+    assert!(wakes(false, false, false, true), "a fresh beat wakes it");
+}
+
+#[test]
 fn the_shells_answers_come_first_and_are_kept_whole_when_the_rows_are_clipped() {
     let big: Vec<_> = (0..60).map(|i| row(&format!("X:e{i}"), "text", json!("x".repeat(190)), "w")).collect();
     let w = window(&big, Some("-- shell: $ pwd\n-- exit code 0\n-- stdout:\n-- /tmp\n"), &[], &[]);
@@ -134,6 +151,14 @@ fn the_contract_says_the_whole_reply_is_one_program_whose_value_is_the_reply() {
     assert!(SYS.contains("WHOLE REPLY IS ONE c1f PROGRAM"), "it says the reply is one program");
     assert!(SYS.contains("LAST LINE IS YOUR REPLY"), "it says the program's last line is the reply");
     assert!(SYS.contains("DID NOT RUN"), "it says a program that does not run is an error the mind fixes and replies again");
+}
+
+#[test]
+fn the_contract_states_the_scripts_goals() {
+    for g in ["interacting with humans", "experience gathering", "memory maintenance", "internal mechanics improvements", "diversity fostering"] {
+        assert!(SYS.contains(g), "the doctrine names the goal {g:?}: {SYS}");
+    }
+    assert!(SYS.contains("YOUR GOALS"), "the goals are stated as such: {SYS}");
 }
 
 #[test]
