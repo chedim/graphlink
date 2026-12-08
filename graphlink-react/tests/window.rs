@@ -123,6 +123,17 @@ fn the_chat_is_the_priority_at_the_top_of_the_one_window() {
 }
 
 #[test]
+fn the_waiting_chat_is_answered_by_the_program_value_not_a_removed_send_line() {
+    // reply-as-program: the reply is the program's LAST LINE. The window must NOT teach the removed `Chat:main.send` setter or a `<run>` block
+    // (a program that follows those builds no message -- the reply vanished and the person got nothing).
+    let w = window(&[], None, &[("e1".to_string(), "hi".to_string())], &[]);
+    assert!(w.contains("PRIORITY -- THE CHAT") && w.contains("message waiting"), "{w}");
+    assert!(!w.contains("membrane::Chat:main.send ="), "no executable send-write in the window: {w}");
+    assert!(!w.contains("<run>\n"), "no run block in the window: {w}");
+    assert!(w.contains("LAST LINE"), "it says the program's last line is the reply: {w}");
+}
+
+#[test]
 fn the_minds_own_writes_do_not_wake_it_but_a_receipt_does() {
     let own = vec![row("membrane::Chat:main:message:1-nudge1", "text", json!("It has been 5 minutes since the last message."), "link:mind")];
     assert!(!fresh(&own, "link:mind"), "the mind's own nudge (writer link:mind) does not wake it");

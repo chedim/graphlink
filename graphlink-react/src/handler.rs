@@ -1,5 +1,5 @@
 //! The mind's loop (README): a GraphLink peer of the seat that OWNS the React loop -- read the world's AUTHORED changes since the cursor over the link (`Op::Changes` / the seat's
-//! `Op::Page` answer), render them as c1f, make ONE bounded model call, write the model's `<run>` block(s) back through the seat's peer clifflet runner (`membrane::Cliff:<ns>:<id>.code`),
+//! `Op::Page` answer), render them as c1f, make ONE bounded model call, write the model's whole reply (one c1f program) back through the seat's peer clifflet runner (`membrane::Cliff:<ns>:<id>.code`),
 //! advance the cursor. Its state (the cursor, the in-flight call, retries) lives HERE, never in the world's graph -- the "no leak" the c1f pack cannot give.
 //! The model's SHELL is the OS peer's one open `bash` (`sh.rs`): the model asks with `<sh>..</sh>`, the answer comes in the next window once. Sans-I/O like the peer: `tick` is called by whoever owns the thread and never blocks.
 use crate::http::{Ev, Run, STATUS_MARK};
@@ -21,7 +21,7 @@ const BANNER_ID: &str = "Banner:admin:main";
 /// SQL query, a Channel, a Cron. Subscribed with all props (no prop named), so whatever a driver writes back reaches the mind.
 /// NOT `Fetch:`: the seat's OWN SemText/embed machinery drives `Fetch:embed` / `Fetch:recall:ask` / `Fetch:recall:note:*` (membrane/packs/embed.c1f, mentions.c1f), so subscribing `Fetch:`
 /// would wake the mind on every embed and recall call -- the churn that starved it. The mind does not need those: the recall reaches it as a SIGNAL (`Vm:<ns>.recall`), and its own work
-/// (a `<run>` block, a `<sh>` line) runs as a clifflet under `membrane::Cliff:<ns>:`, not as a `Fetch:`. (The model's own `Fetch:` tool is the same loss as the model's `File:`/`Command:`
+/// (the model's program, a `<sh>` line) runs as a clifflet under `membrane::Cliff:<ns>:`, not as a `Fetch:`. (The model's own `Fetch:` tool is the same loss as the model's `File:`/`Command:`
 /// had this class been its own; the shell covers the common case.)
 const RECEIPTS: [&str; 7] = ["Command:", "File:", "Dir:", "SqlSource:", "SqlQuery:", "Channel:", "Cron:"];
 /// The name a new seat starts with; while it is this, the mind asks the person to choose a real one.
@@ -36,9 +36,9 @@ pub fn subscriptions(ns: &str) -> Vec<(String, Option<Vec<String>>)> {
     for p in RECEIPTS { s.push((p.to_string(), None)); }
     s
 }
-/// The reactor's own schedule (docs/messenger.md): it polls the authored feed every 5 s (0.2 Hz). A person's message does NOT wait for it -- the replica (a `val` the owner pushes) shows it within a tick and `begin` runs every tick, so a message is answered at once; a shell or `<run>` answer calls at once too.
+/// The reactor's own schedule (docs/messenger.md): it polls the authored feed every 5 s (0.2 Hz). A person's message does NOT wait for it -- the replica (a `val` the owner pushes) shows it within a tick and `begin` runs every tick, so a message is answered at once; a shell answer calls at once too.
 const BEAT: Duration = Duration::from_secs(5);
-/// The 0.1 Hz batching: a change with no person waiting wakes the mind at most once per this interval; a person's message, a shell answer or a `<run>`/receipt answer calls at once.
+/// The 0.1 Hz batching: a change with no person waiting wakes the mind at most once per this interval; a person's message, a shell answer or a receipt calls at once.
 const BATCH: Duration = Duration::from_secs(5);
 /// A burst is ONE call: a new person message waits this long before the mind calls, so messages typed close together land in the SAME window (the whole batch is answered at once, no one-behind lag).
 const DEBOUNCE: Duration = Duration::from_millis(1500);
@@ -254,7 +254,7 @@ impl Handler {
         }
         if self.call.is_some() { self.drain(peer)?; }
         // THE MIND'S WORK: the queue of person messages the `Vm:<ns>.unprocessed` SIGNALs carried (accumulated above). AIAO -- ALL IN, ALL OUT: every pending person
-        // message goes into ONE window and is answered TOGETHER (a `Chat:main.send` line each). No chat subscription, no scan -- the signal is the push.
+        // message goes into ONE window and is answered TOGETHER (one reply: the program's value). No chat subscription, no scan -- the signal is the push.
         self.queue.retain(|(e, _, _)| !self.answered.contains(e));
         let owed_before = self.owed.clone();
         self.owed = self.queue.iter().map(|(e, t, _)| (e.clone(), t.clone())).collect();
@@ -264,7 +264,7 @@ impl Handler {
         // A PERSON'S MESSAGE PREEMPTS THE MIND'S OWN (IDLE) WORK: a call already in flight that is NOT answering a message (its `answering` batch is
         // empty) is killed, so the answer is not stuck behind a slow self-directed turn -- the shuffle that made an answer land under the NEXT message.
         if !self.owed.is_empty() && self.call.is_some() && self.answering.is_empty() { self.abort(); }
-        // a call may start on any tick: a person's message (the replica), a shell answer or a `<run>`/receipt answer -- the 10 s schedule is the feed's, not the mind's reaction time
+        // a call may start on any tick: a person's message (the replica), a shell answer or a receipt -- the 10 s schedule is the feed's, not the mind's reaction time
         if self.awaiting.is_none() && self.call.is_none() { self.begin()?; }
         // consumed signals are acked: the seat stops re-sending them (one-shot; at-least-once per subscribed client)
         if self.sig_head > self.sig_acked && self.call.is_some() {
@@ -425,7 +425,7 @@ impl Handler {
         Ok(())
     }
 
-    /// The call is over: the reply's `<run>` block (if any) goes to the seat's peer clifflet runner; the cursor advances past the rows shown.
+    /// The call is over: the whole reply (one program) goes to the seat's peer clifflet runner; the cursor advances past the rows shown.
     fn complete(&mut self, peer: &mut Peer) -> Result<(), String> {
         let c = self.call.take().expect("call");
         if let Some(s) = c.status { if !(200..300).contains(&s) { eprintln!("graphlink-react: {}", self.mask(&http_error(s, &c.body))); } }
@@ -573,7 +573,7 @@ pub fn user_message(banner: Option<&str>, window: &str) -> String {
 /// The system message: the name first (the old doctrine's rule), then the contract; while the name is the default the mind is told to ask the person for a real one and to save it.
 pub fn system_prompt(name: &str) -> String {
     let mut s = format!("-- Your name is {name}.\n{SYS}");
-    if name == DEFAULT_NAME { s.push_str("\n-- Bob is only the default name: work with the person to choose yours, and save it in one <run> block with: ('Setting:chat.name').set = '<the name>'"); }
+    if name == DEFAULT_NAME { s.push_str("\n-- Bob is only the default name: work with the person to choose yours, and save it in your program with: ('Setting:chat.name').set = '<the name>'"); }
     s
 }
 
@@ -657,8 +657,7 @@ pub fn window(rows: &[J], shell: Option<&str>, owed: &[(String, String)], chat: 
     let mut out = String::new();
     // THE CHAT IS THE PRIORITY, FIRST: the waiting person message(s) top the window. Everything below is the rest of the batch (the changes).
     if !owed.is_empty() {
-        out.push_str("-- PRIORITY -- THE CHAT: answer ALL the person messages below -- ONE `Chat:main.send` line EACH, one line per message, nothing else is required for the chat:\n");
-        out.push_str("<run>\nmembrane::Chat:main.send = '<your words for the first>'\nmembrane::Chat:main.send = '<your words for the next>'\n</run>\n");
+        out.push_str("-- PRIORITY -- THE CHAT: answer the person message(s) below in THIS one reply -- your program's LAST LINE is the text you say, and it answers ALL of them together; no `<run>`, no `Chat:main.send`:\n");
         for (_, text) in owed { out.push_str(&format!("--   message waiting: {}\n", clip(&J::String(text.clone()).to_string(), 240))); }
     } else {
         // nothing waiting: the mind's OWN recent lines as context (continuity), then the changes it must react to.
