@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 const NAME_ID: &str = "Setting:chat.name";
 /// The seat's boot facts (`seat_name` is the launch fact, default "Bob").
 const SEAT_ID: &str = "Boot:seat";
+const MINDS_ID: &str = "Minds:seat";
+/// The seat's per-mind model pick (`Minds:seat.loops` = the main loop); the reactor runs THAT model when set, else its launch `--model`.
 /// The mind's banner: its `words` (a stored prop, so a peer can read it back) is what it left for itself, shown at the top of every message.
 const BANNER_ID: &str = "Banner:admin:main";
 /// The entities whose receipts (a `<verb>_result` write from a driver) must wake the mind: the ports it reaches below the graph with, besides its shell -- a Command run, a File write, a
@@ -32,7 +34,10 @@ const DEFAULT_NAME: &str = "Bob";
 pub fn subscriptions(ns: &str) -> Vec<(String, Option<Vec<String>>)> {
     let names = |v: &[&str]| Some(v.iter().map(|x| x.to_string()).collect::<Vec<_>>());
     let mut s = vec![(format!("membrane::Cliff:{ns}:"), names(&["result", "error"])),
-         (NAME_ID.to_string(), names(&["value"])), (SEAT_ID.to_string(), names(&["seat_name"])), (BANNER_ID.to_string(), names(&["words"]))];
+         (NAME_ID.to_string(), names(&["value"])),
+         (SEAT_ID.to_string(), names(&["seat_name", "seat_backend", "cloud_models", "seat_default"])),
+         (MINDS_ID.to_string(), names(&["loops"])),
+         (BANNER_ID.to_string(), names(&["words"]))];
     for p in RECEIPTS { s.push((p.to_string(), None)); }
     s
 }
@@ -198,6 +203,42 @@ impl Handler {
     }
     fn mask(&self, text: &str) -> String { match self.key() { Ok(Some(k)) => text.replace(&k, "[key]"), _ => text.to_string() } }
 
+    /// The value of the env var holding a key, when one is named.
+    fn key_for(&self, env: Option<&str>) -> Result<Option<String>, String> {
+        let Some(name) = env else { return Ok(None) };
+        match std::env::var(name) { Ok(k) if !k.is_empty() => Ok(Some(k)), _ => Err(format!("the environment variable {name}, which holds the API key, is not set in the environment of this peer")) }
+    }
+    /// The model the seat's pick names (`Minds:seat.loops`), trimmed; None when unset (the launch `--model` is used then).
+    fn picked_model(&self, peer: &Peer) -> Option<String> {
+        peer.read(MINDS_ID, "loops").ok().flatten().and_then(|v| v.as_str().map(|s| s.trim().to_string())).filter(|s| !s.is_empty())
+    }
+    /// The backend URL (`…/chat/completions`) and key env var for a MODEL: a `cloud_models` rung of that name (its base_url + api_key_env), else the local
+    /// `seat_backend` (ollama, no key). Both are read from the seat, so the person's pick and the boot facts decide, not just the launch argv.
+    fn backend_for(&self, peer: &Peer, model: &str) -> (String, Option<String>) {
+        if let Some(arr) = peer.read(SEAT_ID, "cloud_models").ok().flatten() {
+            if let Some(arr) = arr.as_array() {
+                for c in arr {
+                    if c["name"].as_str() == Some(model) {
+                        let base = c["base_url"].as_str().unwrap_or("").trim_end_matches('/');
+                        let base = if base.ends_with("/v1") { base.to_string() } else { format!("{base}/v1") };
+                        return (format!("{base}/chat/completions"), c["api_key_env"].as_str().map(str::to_string));
+                    }
+                }
+            }
+        }
+        let seat = peer.read(SEAT_ID, "seat_backend").ok().flatten().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| "http://127.0.0.1:11434".into());
+        let base = seat.trim_end_matches('/');
+        let base = if base.ends_with("/v1") { base.to_string() } else { format!("{base}/v1") };
+        (format!("{base}/chat/completions"), None)
+    }
+    /// The MAIN call's model + backend: the seat's pick when set (its backend resolved from the model), else the launch `--model` / `--base-url` / `--key-env`.
+    fn main_backend(&self, peer: &Peer) -> (String, String, Option<String>) {
+        match self.picked_model(peer) {
+            Some(m) => { let (url, env) = self.backend_for(peer, &m); (m, url, env) }
+            None => (self.cfg.model.clone(), format!("{}/chat/completions", self.cfg.base_url.trim_end_matches('/')), self.cfg.key_env.clone()),
+        }
+    }
+
     /// The person messages still waiting for an answer (the window's action), in order. Read by a test and by the status line.
     pub fn owed(&self) -> Vec<(String, String)> { self.owed.clone() }
 
@@ -282,7 +323,7 @@ impl Handler {
         // empty) is killed, so the answer is not stuck behind a slow self-directed turn -- the shuffle that made an answer land under the NEXT message.
         if !self.owed.is_empty() && self.call.is_some() && self.answering.is_empty() { self.abort(); }
         // a call may start on any tick: a person's message (the replica), a shell answer or a receipt -- the 10 s schedule is the feed's, not the mind's reaction time
-        if self.awaiting.is_none() && self.call.is_none() { self.begin()?; }
+        if self.awaiting.is_none() && self.call.is_none() { self.begin(peer)?; }
         self.start_goals(peer)?;   // P3: start a goal-lane call for each chat with a pending lane (up to GOAL_CONCURRENCY), each its own isolated batch
         // consumed signals are acked: the seat stops re-sending them (one-shot; at-least-once per subscribed client)
         if self.sig_head > self.sig_acked && self.call.is_some() {
@@ -305,7 +346,8 @@ impl Handler {
 
     /// The mind's status on its own peer node `Vm:<ns>`, for the Log tab: `doing` while it changes, and `woke`+`at` once per turn. Writes are the mind's own (`link:<ns>`), so they do not wake it.
     fn publish_status(&mut self, peer: &mut Peer) -> Result<(), String> {
-        let doing = if self.call.is_some() { format!("calling {}", self.cfg.model) } else { "idle".into() };
+        let model = self.picked_model(peer).unwrap_or_else(|| self.cfg.model.clone());
+        let doing = if self.call.is_some() { format!("calling {model}") } else { "idle".into() };
         let eid = format!("Vm:{}", self.cfg.ns);
         let mut ops = vec![];
         if doing != self.status_doing {
@@ -357,7 +399,7 @@ impl Handler {
         peer.send(vec![Op::Wr { wid: format!("n{}", self.n), id: eid, prop: "lastchat".into(), value: json!(text) }])
     }
 
-    fn begin(&mut self) -> Result<(), String> {
+    fn begin(&mut self, peer: &mut Peer) -> Result<(), String> {
         // ONE BATCH, ONE WINDOW (docs/messenger.md): everything that changed since the last call -- the mind's own work (its shell/<run> answers,
         // the graph's changes, the inbox) AND the chat -- goes into ONE window, a window into the changes. The chat is PRIORITIZED inside it, never
         // split off into its own batch. There is no "answer turn" vs "work turn": there is one batch.
@@ -405,9 +447,9 @@ impl Handler {
         self.turn_in = clip(&window, 3000);   // WHAT WENT IN (the window the model saw): kept for `Vm:<ns>.turns`, so the page can show the whole batch
         self.answering = self.queue.iter().map(|(e, _, a)| (e.clone(), *a)).collect();   // THE BATCH SNAPSHOT (what went IN); only these may be marked out
         self.last_call_at = wall;
-        let body = build_body(&self.cfg.model, &[Msg { role: "system".into(), content: system_prompt(&self.name), tool_calls: None }, Msg { role: "user".into(), content: user_message(self.banner.as_deref(), &window), tool_calls: None }], &[], None)?;
-        let key = self.key()?;
-        let url = format!("{}/chat/completions", self.cfg.base_url.trim_end_matches('/'));
+        let (model, url, key_env) = self.main_backend(peer);   // the seat's pick (Minds:seat.loops) when set, else the launch --model
+        let body = build_body(&model, &[Msg { role: "system".into(), content: system_prompt(&self.name), tool_calls: None }, Msg { role: "user".into(), content: user_message(self.banner.as_deref(), &window), tool_calls: None }], &[], None)?;
+        let key = self.key_for(key_env.as_deref())?;
         let run = Run::spawn(&self.cfg.curl_bin, &url, key.as_deref(), &body.to_string())?;
         self.call = Some(Call { run, stream: Stream::default(), status: None, body: String::new(), tail: String::new(), closed: 0 });
         Ok(())
@@ -495,7 +537,7 @@ impl Handler {
 
     /// Start a goal-lane call for each chat that has a pending lane and no call of its own, up to `GOAL_CONCURRENCY` in flight. The chat is its own batch: one lane message
     /// (goalgraph's prompt) is the user message; the reply is ONE c1f program whose value the seat speaks into that chat (the node's `reply_chat`).
-    fn start_goals(&mut self, _peer: &mut Peer) -> Result<(), String> {
+    fn start_goals(&mut self, peer: &mut Peer) -> Result<(), String> {
         let chats: Vec<String> = self.goal_pending.keys().cloned().collect();
         for chat in chats {
             if self.goal_inflight.len() >= GOAL_CONCURRENCY { break; }
@@ -504,10 +546,10 @@ impl Handler {
             let id = lane["id"].as_str().unwrap_or("").to_string();
             let text = lane["text"].as_str().unwrap_or("").to_string();
             if id.is_empty() || text.trim().is_empty() { continue; }
-            let model = { let m = lane["pick"].as_str().unwrap_or("").trim().to_string(); if m.is_empty() { self.cfg.model.clone() } else { m } };
+            let pick = lane["pick"].as_str().unwrap_or("").trim().to_string();
+            let (model, url, key_env) = if pick.is_empty() { self.main_backend(peer) } else { let (u, e) = self.backend_for(peer, &pick); (pick, u, e) };
             let body = build_body(&model, &[Msg { role: "system".into(), content: LANE_SYS.to_string(), tool_calls: None }, Msg { role: "user".into(), content: text.clone(), tool_calls: None }], &[], None)?;
-            let key = self.key()?;
-            let url = format!("{}/chat/completions", self.cfg.base_url.trim_end_matches('/'));
+            let key = self.key_for(key_env.as_deref())?;
             let run = Run::spawn(&self.cfg.curl_bin, &url, key.as_deref(), &body.to_string())?;
             eprintln!("graphlink-react: goal lane {chat} [{id}] calling {model} on: {}", clip(&text, 200));
             self.goal_inflight.push((chat.clone(), id, Call { run, stream: Stream::default(), status: None, body: String::new(), tail: String::new(), closed: 0 }));
