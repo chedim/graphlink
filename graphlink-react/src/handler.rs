@@ -18,9 +18,13 @@ const NAME_ID: &str = "Setting:chat.name";
 const SEAT_ID: &str = "Boot:seat";
 /// The mind's banner: its `words` (a stored prop, so a peer can read it back) is what it left for itself, shown at the top of every message.
 const BANNER_ID: &str = "Banner:admin:main";
-/// The entities whose receipts (a `<verb>_result` write from a driver) must wake the mind: the ports it reaches below the graph with, besides its shell -- a Command run, a File write, a Fetch, a
+/// The entities whose receipts (a `<verb>_result` write from a driver) must wake the mind: the ports it reaches below the graph with, besides its shell -- a Command run, a File write, a
 /// SQL query, a Channel, a Cron. Subscribed with all props (no prop named), so whatever a driver writes back reaches the mind.
-const RECEIPTS: [&str; 8] = ["Command:", "File:", "Dir:", "Fetch:", "SqlSource:", "SqlQuery:", "Channel:", "Cron:"];
+/// NOT `Fetch:`: the seat's OWN SemText/embed machinery drives `Fetch:embed` / `Fetch:recall:ask` / `Fetch:recall:note:*` (membrane/packs/embed.c1f, mentions.c1f), so subscribing `Fetch:`
+/// would wake the mind on every embed and recall call -- the churn that starved it. The mind does not need those: the recall reaches it as a SIGNAL (`Vm:<ns>.recall`), and its own work
+/// (a `<run>` block, a `<sh>` line) runs as a clifflet under `membrane::Cliff:<ns>:`, not as a `Fetch:`. (The model's own `Fetch:` tool is the same loss as the model's `File:`/`Command:`
+/// had this class been its own; the shell covers the common case.)
+const RECEIPTS: [&str; 7] = ["Command:", "File:", "Dir:", "SqlSource:", "SqlQuery:", "Channel:", "Cron:"];
 /// The name a new seat starts with; while it is this, the mind asks the person to choose a real one.
 const DEFAULT_NAME: &str = "Bob";
 /// The subscriptions of the mind, each a prefix and the props it names (the seat publishes ONLY those as cells, and the feed shows only those): the chat's messages by the props the window needs
