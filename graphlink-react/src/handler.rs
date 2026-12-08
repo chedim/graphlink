@@ -542,8 +542,9 @@ impl Handler {
                     self.n += 1;
                     let run = format!("{}{}", now_millis(), self.n);
                     let cid = format!("membrane::Cliff:{}:g{run}", self.cfg.ns);
+                    let lane_msg = format!("membrane::Chat:{}:message:{}", chat, id);   // the lane message the reply is written onto (goalgraph collects it by id)
                     peer.send(vec![
-                        Op::Wr { wid: format!("g{run}c"), id: cid.clone(), prop: "reply_chat".into(), value: json!(chat) },
+                        Op::Wr { wid: format!("g{run}m"), id: cid.clone(), prop: "reply_msg".into(), value: json!(lane_msg) },
                         Op::Wr { wid: format!("g{run}k"), id: cid, prop: "code".into(), value: json!(program) },
                     ])?;
                     eprintln!("graphlink-react: goal lane {chat} [{id}] replied:\n{}\n──", clip(&program, 600));

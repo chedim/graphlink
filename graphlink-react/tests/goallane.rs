@@ -64,10 +64,10 @@ fn a_goal_lane_answers_into_its_own_chat() {
     ctl.send(&f).unwrap();
 
     let end = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < end && !cliffs.iter().any(|(p, v)| p == "reply_chat" && v == "goal-x") {
+    while Instant::now() < end && !cliffs.iter().any(|(p, v)| p == "reply_msg" && v == "membrane::Chat:goal-x:message:m1") {
         step(&mut handler, &mut peer, &mut ctl, &mut seat, &mut cliffs);
     }
-    assert!(cliffs.iter().any(|(p, v)| p == "reply_chat" && v == "goal-x"), "the lane's reply targets the goal chat, not main: {cliffs:?}");
+    assert!(cliffs.iter().any(|(p, v)| p == "reply_msg" && v == "membrane::Chat:goal-x:message:m1"), "the lane reply is written onto its lane message: {cliffs:?}");
     assert!(cliffs.iter().any(|(p, v)| p == "code" && v == "'PLANNED ok'"), "and carries the model's program (its value is the verdict): {cliffs:?}");
 
     handler.shutdown();
