@@ -224,9 +224,8 @@ impl Handler {
                 // THE MIND'S WORK: the uncovered getter `Vm:<ns>.unprocessed` is the LAST chat message as {eid, text, sent_by}. THIS is the notification
                 // (a push), not a chat subscription: the mind reacts to the getter's signal.
                 if prop == "unprocessed" && eid == &format!("Vm:{}", self.cfg.ns) {
-                    // THE QUEUE (the getter's signal carries ONE person message at a time; a burst fires one signal each): accumulate the distinct ids so a middle
-                    // message in a burst is not lost (the last-only value would swallow it). The mind answers the OLDEST unanswered, FIFO.
                     let e2 = value["eid"].as_str().unwrap_or("").to_string();
+                    eprintln!("graphlink-react: SIG unprocessed eid={e2} text={:?}", value["text"].as_str().unwrap_or(""));
                     if !e2.is_empty() && !self.answered.contains(&e2) && !self.queue.iter().any(|(q, _, _)| q == &e2) {
                         self.queue.push((e2, value["text"].as_str().unwrap_or("").to_string(), value["at"].as_f64().unwrap_or(0.0)));
                     }
@@ -582,9 +581,10 @@ pub fn take_sends(runs: &mut Vec<String>) -> Vec<String> {
 }
 
 /// The reactor's answer, written DIRECTLY (id `<ms>-r<n>`): the ChatMessage, its SemText BODY (`mention = True`, so the mind's own words become entities
-/// and enter the field), its time row, the chat's `last` and the doorbell. `at` is the time stamped on it (`clock`, or its question's `at` when the answer is slow).
+/// and enter the field), its time row, the chat's two-way message list (`prev`/`next`, as the chat setter links a person's message: so the recall's window can walk
+/// back through ANSWERS too, not only the person's messages), the chat's `last` and the doorbell. `at` is the time stamped on it (`clock`, or its question's `at` when the answer is slow).
 pub fn message_run(mid: &str, expr: &str, at: &str) -> String {
-    format!("id = '{mid}'\nmembrane::Chat:main:message[id] = ChatMessage(text: {expr}, sent_by: 'reactor', at: {at})\nmembrane::Chat:main:message[id]:body = SemText(text: {expr})\nmembrane::Chat:main:message[id]:body.mention = True\nmembrane::Chat:main:time[id]:main = ChatLine(chat: 'main')\nmembrane::Chat:main.last = 'membrane::Chat:main:message:' + id\n('Doorbell:chat').at = clock")
+    format!("id = '{mid}'\nmembrane::Chat:main:message[id] = ChatMessage(text: {expr}, sent_by: 'reactor', at: {at})\nmembrane::Chat:main:message[id]:body = SemText(text: {expr})\nmembrane::Chat:main:message[id]:body.mention = True\nmembrane::Chat:main:time[id]:main = ChatLine(chat: 'main')\nFOR p IN [x for x in [${{'membrane::Chat:main'}}['last']] if x != None]:\n  membrane::Chat:main:message[id].prev = p\n  (p).next = 'membrane::Chat:main:message:' + id\nmembrane::Chat:main.last = 'membrane::Chat:main:message:' + id\n('Doorbell:chat').at = clock")
 }
 
 /// The idle minutes at which the nth nudge fires: 1, then 5, then every 15 (20, 35, 50, ...).

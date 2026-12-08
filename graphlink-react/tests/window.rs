@@ -60,6 +60,7 @@ fn a_reactor_message_carries_a_semtext_body_like_any_message() {
     assert!(code.contains("membrane::Chat:main:message[id] = ChatMessage(text: 'Madrid.', sent_by: 'reactor'"), "the message entity: {code}");
     assert!(code.contains(":body = SemText(text: 'Madrid.')") && code.contains(":body.mention = True"), "the SemText body + mention (the mind's own words enter the field): {code}");
     assert!(code.contains(":time[id]:main = ChatLine") && code.contains("('Doorbell:chat').at = clock"), "its time row and the doorbell: {code}");
+    assert!(code.contains("FOR p IN") && code.contains("message[id].prev = p") && code.contains("(p).next = 'membrane::Chat:main:message:' + id"), "the two-way list: the answer links back to the last message, so the recall's window walks through answers too: {code}");
 }
 
 #[test]
