@@ -99,6 +99,10 @@ fn the_contract_tells_the_model_to_remember_by_writing_a_packs_text() {
     assert!(SYS.contains("('Pack:mymem').text = 'PACK"), "it gives the `('Pack:<name>').text = 'PACK ...'` form");
     assert!(SYS.contains("holds DEFINITIONS") && SYS.contains("NOT writes"), "it says a pack holds definitions, not writes");
     assert!(SYS.to_lowercase().contains("only packs survive a restart"), "it says only packs persist");
+    // the state/error are read off the pack ENTITY (`Pack:x.state`); `('Pack:x').state` reads the text and fails -- do not tell the model to do that.
+    assert!(SYS.contains("Pack:mymem.state") && SYS.contains("Pack:mymem.error"), "it says to read the pack entity's state/error: {SYS}");
+    assert!(!SYS.contains("read `('Pack:mymem').state`"), "it must NOT instruct the broken `('Pack:x').state` read: {SYS}");
+    assert!(SYS.contains("ONE line") && SYS.contains("quote every text value"), "it warns: one line with \\n, quote text values: {SYS}");
 }
 
 #[test]
