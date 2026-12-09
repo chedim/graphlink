@@ -579,6 +579,18 @@ impl Handler {
             self.call = Some(Call { run, stream: Stream::default(), status: None, body: String::new(), tail: String::new(), closed: 0 });
             return Ok(());
         }
+        // OUT OF TOOL ROUNDS: the model kept calling tools, so its last text may be empty. Force ONE tool-free call that
+        // must answer in plain text, so a tool-hungry model (deepseek, ...) still replies instead of looping with no message.
+        if !calls.is_empty() && self.cfg.door_url.is_some() && self.tool_rounds == MAX_TOOL_ROUNDS {
+            self.turn_msgs.push(Msg { role: "user".into(), content: "You have used all your tool calls for this turn. Do not call tools again: answer the person NOW in ONE plain-text message.".into(), tool_calls: None });
+            let (model, url, key_env) = self.main_backend(peer);
+            let body = build_body(&model, &self.turn_msgs, &[], None)?;   // no tools offered: the model can only answer
+            let key = self.key_for(key_env.as_deref())?;
+            let run = Run::spawn(&self.cfg.curl_bin, &url, key.as_deref(), &body.to_string())?;
+            self.call = Some(Call { run, stream: Stream::default(), status: None, body: String::new(), tail: String::new(), closed: 0 });
+            self.tool_rounds += 1;   // past the cap, so this branch is not taken again; the next complete has no tools -> FINAL
+            return Ok(());
+        }
         // FINAL: the assistant's text is the reply.
         let text = c.stream.text.trim().to_string();
         eprintln!("graphlink-react: reply:\n{}\n──", clip(&text, 1200));
