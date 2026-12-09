@@ -25,6 +25,8 @@ pub fn curl_config(url: &str, key: Option<&str>, body_file: &str) -> String {
     let mut c = String::new();
     c.push_str(&format!("url = {}\nrequest = \"POST\"\n", quoted(url)));
     c.push_str("header = \"Content-Type: application/json\"\nheader = \"Accept: text/event-stream\"\nheader = \"Expect:\"\n");
+    // the endpoint's app attribution: OpenRouter (and others) read the app name from X-Title and the referer from HTTP-Referer
+    c.push_str("header = \"HTTP-Referer: https://github.com/chedim/babyseat\"\nheader = \"X-Title: babyseat\"\n");
     if let Some(k) = key { c.push_str(&format!("header = {}\n", quoted(&format!("Authorization: Bearer {k}")))); }
     c.push_str(&format!("data-binary = {}\n", quoted(&format!("@{body_file}"))));
     // A CALL MUST NOT HANG THE MIND: connect-timeout bounds the connection, max-time the whole call (a stalled endpoint, a model that never answers). Without it one hung call froze the loop and every turn stayed "running".
@@ -80,3 +82,15 @@ impl Run {
 }
 
 impl Drop for Run { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.dir); } }
+
+#[cfg(test)]
+mod tests {
+    use super::curl_config;
+    #[test]
+    fn the_call_identifies_the_app_to_the_endpoint() {
+        let c = curl_config("https://openrouter.ai/api/v1/chat/completions", Some("k"), "/tmp/b");
+        assert!(c.contains("header = \"X-Title: babyseat\""), "{c}");
+        assert!(c.contains("header = \"HTTP-Referer: https://github.com/chedim/babyseat\""), "{c}");
+        assert!(c.contains("Authorization: Bearer k"), "the key still goes in the config: {c}");
+    }
+}
