@@ -8,7 +8,7 @@ use graphlink_core::frame::Op;
 use graphlink_core::link::Event;
 use crate::shell::Said;
 use serde_json::{json, Value as J};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 pub struct Bridge {
@@ -30,13 +30,15 @@ pub struct Bridge {
     cap: usize,
     /// what the last answered line said (the cells show it until the next answer replaces it): `{id, seq, out, err, rc}`
     last: Option<J>,
+    /// the props last PUBLISHED per eid: a node whose settled props (all but `observed_at`) did not move is not republished, so the feed does not churn every turn.
+    seen: HashMap<String, Vec<(String, J)>>,
 }
 
 impl Bridge {
     pub fn new(peer: Peer, ns: &str, sources: Vec<Box<dyn Source>>) -> Bridge {
         let shell = match Shell::open("bash") { Ok(s) => Some(s), Err(e) => { eprintln!("graphlink-os: no shell: {e}"); None } };
         let seq = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
-        Bridge { peer, ns: ns.to_string(), sources, warned: HashSet::new(), shell, pending: VecDeque::new(), line_timeout: Duration::from_secs(60), running_since: None, signalled: None, seq, cap: usize::MAX, last: None }
+        Bridge { peer, ns: ns.to_string(), sources, warned: HashSet::new(), shell, pending: VecDeque::new(), line_timeout: Duration::from_secs(60), running_since: None, signalled: None, seq, cap: usize::MAX, last: None, seen: HashMap::new() }
     }
 
     /// The most bytes of one line's stdout (and of its stderr) that are published.
@@ -153,12 +155,16 @@ impl Bridge {
         }
         nodes.push(n);
         let mut live: HashSet<String> = HashSet::new();
+        let mut seen: HashMap<String, Vec<(String, J)>> = HashMap::new();
         for n in &nodes {
             live.insert(n.eid.clone());
+            if !changed(self.seen.get(&n.eid), &n.props) { seen.insert(n.eid.clone(), n.props.clone()); continue; }   // only `observed_at` moved (or nothing): keep the cells, publish nothing
             for (name, v) in &n.props {
                 if let Err(e) = self.peer.publish(&n.eid, name, v) { self.warn("publish", &format!("cannot publish {}.{name} yet: {e}", n.eid)); }
             }
+            seen.insert(n.eid.clone(), n.props.clone());
         }
+        self.seen = seen;
         for gone in self.peer.nodes().into_iter().filter(|n| !live.contains(n)) {
             if let Err(e) = self.peer.retire(&gone) { self.warn("retire", &format!("cannot retire {gone}: {e}")); }
         }
@@ -175,4 +181,25 @@ fn cut_middle(s: &str, cap: usize) -> String {
     let mut tail_from = s.len() - (room - room / 2);
     while tail_from < s.len() && !s.is_char_boundary(tail_from) { tail_from += 1; }
     format!("{}{}{}", &s[..head], note(tail_from - head), &s[tail_from..])
+}
+
+/// Whether a node's SETTLED props (all but `observed_at`) differ from what was last published: only then is it republished, so a node whose only change is the read
+/// time keeps its cells (and its revision) and the feed does not churn every turn. A node never published before has changed.
+fn changed(prev: Option<&Vec<(String, J)>>, props: &[(String, J)]) -> bool {
+    let settled = |ps: &[(String, J)]| -> Vec<(String, J)> { ps.iter().filter(|(k, _)| k != "observed_at").cloned().collect() };
+    prev.map_or(true, |p| settled(p) != settled(props))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_moved_read_time_is_not_a_change() {
+        let p = |a: i64, t: f64| vec![("a".to_string(), json!(a)), ("source".to_string(), json!("os:fs")), ("observed_at".to_string(), json!(t))];
+        let prev = p(1, 1.0);
+        assert!(!changed(Some(&prev), &p(1, 2.0)), "only observed_at moved: keep the cells");
+        assert!(changed(Some(&prev), &p(2, 2.0)), "a settled value moved: republish");
+        assert!(changed(None, &p(1, 2.0)), "a new node is a change");
+    }
 }
