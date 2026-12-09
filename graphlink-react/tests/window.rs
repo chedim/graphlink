@@ -90,6 +90,7 @@ fn the_shell_answer_is_rendered_with_rc_stdout_stderr() {
 #[test]
 fn the_contract_tells_the_model_to_run_a_shell_command_through_a_Command_port() {
     assert!(SYS.contains("TO RUN A SHELL COMMAND, YOU DO IT YOURSELF"), "it says the agent runs it: {SYS}");
+    assert!(SYS.contains("Command:shell") && SYS.contains("do NOT make a Command per command"), "it reuses ONE shell port: {SYS}");
     assert!(SYS.contains("Command:") && SYS.contains("run_result"), "via a Command port's run + run_result: {SYS}");
     assert!(SYS.contains("'cmd'") || SYS.contains("cmd"), "the run value carries cmd: {SYS}");
     assert!(SYS.contains("Help:c1f"), "it points to Help:c1f: {SYS}");
