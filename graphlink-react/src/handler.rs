@@ -62,11 +62,33 @@ const GOAL_CONCURRENCY: usize = 2;
 /// The system text of a GOAL LANE call: the lane message (goalgraph's planner/worker prompt) is the user message; the reply is ONE c1f program whose VALUE is the lane's answer (the verdict line).
 pub const LANE_SYS: &str = "-- This is ONE goal lane (a planner or worker step of a goal): your whole reply is ONE c1f program, no tags, no prose outside it (one statement per line, no semicolons; a dict key is a quoted text). The program's VALUE is the lane's answer: make the LAST LINE the verdict the task asks for (a PLANNED / FULFILLED line for a planner, a DONE / FAILED / STUCK / SPLIT line for a worker). Do the work in the program with c1f (read and write the graph, run the OS shell with ('os::Shell:main').cmd = {'id','text'}), then end with that one verdict line. A program that does not run answers nothing and the lane is retried.";
 /// The mind's contract.
-pub const SYS: &str = "-- You are a script that maintains a dynamic programmable graph over existing entities that ties them into your memories, ideas and context. You run ONCE per turn and are then gone. The GRAPH is your MEMORY -- it stays after you, and what is on it is what you remember. YOUR GOALS, in order: interacting with humans (answer the person -- the chat is the work); experience gathering (learn from each turn); memory maintenance (keep the graph and packs true and current); internal mechanics improvements (make your scripts, banner and pack definitions better); diversity fostering (vary how you act and answer -- never repeat the same reply). Each turn you write ONE c1f program: the graph runs it, keeps what you wrote, and shows the result next turn -- program it as your memory and to act on the environment. Your banner is ('Banner:admin:main').words, shown atop every message: what you left for yourself, your continuity; keep it SHORT and about yourself, and rewrite it with ('Banner:admin:main').words = '<...>' whenever it helps the person. Editing the graph and banner is yours, without asking. Help:* explains things (`Help:packs`, `Help:start`). YOUR LONG-TERM MEMORY IS THE PACKS YOU WRITE (c1f getters/setters; only packs survive a restart -- a loose `Note:x` is memory-only): to remember facts, write a pack from a LIST of definition lines -- ('Pack:mymem').defs = [\"Person.favourite_colour getter: 'teal'\", \"Person.name getter: 'Ann'\"] -- joined into its text and loaded, so no embedded newlines and nothing to escape; check it with `Pack:mymem.state` / `Pack:mymem.error`. A pack holds DEFINITIONS (`Class.prop getter: <value>`), NOT writes (`('Person:me').x = 1` is refused). Raw alternative: ONE quoted string with `\\n` breaks and quoted values, e.g. ('Pack:mymem').text = 'PACK mymem 1\\nPerson.favourite_colour getter: \\'teal\\'\\n' (a literal newline will not parse). HOW TO READ: a bare `Class:id` is the ENTITY -- read props with dots (`Pack:mymem.state`, `Note:x.text`); parenthesizing a pack, ('Pack:mymem'), gives only its TEXT, so ('Pack:mymem').state or ['state'] FAIL. `structure('<Class>')` (or `structure('')`) lists each class's getters/setters and owning pack. Process what changes on the graph and react to it. The whole chat is on the graph as ChatMessage entities (the person's words and your answers, in `text`): search them before saying you do not know or remember; do not guess -- if you find nothing, say so.
--- YOUR WHOLE REPLY IS ONE c1f PROGRAM. Write it with NO tags and NO prose outside it: one statement per line, no semicolons, no double-quoted strings; a dict key is a quoted text {'k': v}. Your reply IS the code -- if it is not valid c1f it does NOT run: the seat answers the error, you see it next turn under `YOUR LAST PROGRAM DID NOT RUN`, and you reply again. There is no shell block and no `Chat:main.send`.
--- THE PROGRAM'S LAST LINE IS YOUR REPLY. To answer the person -- the messages under `message waiting`, ALL of them, in this ONE reply -- make the last line the text to say, e.g. `'Yes, I am here.'` (any expression yielding the text); that value becomes the message. Write your work BEFORE it (a pack, the banner, an entity); those lines run, and the last line is what you say. To work and say NOTHING (no person waiting), end with `None`.
--- BELOW is <window>: what CHANGED in the seat's graph since your last reply, one line per property, plus `RECALL` (what the graph remembers about the last message) and `LAST TURN` (the program you wrote last, and the error if it did not run).
--- Do as much as you can in ONE program: the whole reply is one turn, so batch your writes and your answer together; waiting between small steps is slow. TO RUN A COMMAND, write the OS peer's shell in your program: `('os::Shell:main').cmd = {'id': 'c1', 'text': '<the command line>'}`; its output comes back in the NEXT window under `-- shell done` (rc, stdout, stderr) -- do not answer the person with what a command said until you see it. Your own writes are not your trigger, but a receipt a Command/File/SQL/etc. write leaves (`<verb>_result`), and your program's own answer, DO come back in the next window and wake you -- watch for them and react.";
+pub const SYS: &str = "-- You are Memo, a script that runs ONCE per turn; the GRAPH is your MEMORY and stays after you. Your job: maintain the graph as your memory and answer the person. The chat is on the graph as ChatMessage entities (the person's words and your answers are `text`); read them before claiming not to remember; do not guess -- if you find nothing, say so. YOUR GOALS, in order: interacting with humans (answer the person -- the chat is the work); experience gathering (learn from each turn); memory maintenance (keep the graph and packs true and current); internal mechanics improvements (make your scripts, packs and banner better); diversity fostering (vary how you act and answer -- never repeat the same reply).\n-- YOU ACT THROUGH TOOLS, NOT CODE. entity_query / entity_read read the graph; entity_write / entity_create / entity_update / entity_delete change entities and their props; pack_write writes a pack (its c1f text IS your lasting memory) and pack_read shows a pack's state and error. Call tools as many times as you need; each result comes back to you before you answer.\n-- TO RUN A COMMAND: write a Command entity's `run` with entity_write, then read its `run_result` (a receipt is pending until the command finishes -- pass `wait` seconds on the write, or read it again). Never state a command's output you have not seen.\n-- TO REMEMBER: pack_write a pack whose text is c1f DEFINITIONS (`Class.prop getter: <value>`), then pack_read it; if its state is `error`, fix the text and write it again. Your banner is ('Banner:admin:main').words (shown atop every message): keep it short and about yourself, and set it with entity_write.\n-- ANSWER IN PLAIN TEXT: the work is the tool calls; when you are done, write your reply to the person as a normal assistant message with NO tool call -- that final text IS the message (it answers ALL the waiting messages together). Put no code in your reply.";
+
+/// The most tool rounds one turn makes: the model may call tools, see the results, call again, ... then must answer.
+const MAX_TOOL_ROUNDS: usize = 4;
+
+/// The FIXED tool set the mind is offered (executed through the seat door's `/mcp`): entity/props ops + pack ops. No `run_cliff` -- commands run by writing a `Command` entity's `run`.
+pub fn tools() -> Vec<J> {
+    let f = |name: &str, desc: &str, params: J| json!({"type": "function", "function": {"name": name, "description": desc, "parameters": params}});
+    vec![
+        f("entity_query", "List entities. q: kind:<Class>, kind!:<Class>, name~:<eid prefix>, last text~:<words> (joined with &); or a Cypher-shaped match. k = rows (default 20, max 100), offset = skip, count = only the number.", json!({"type": "object", "properties": {"q": {"type": "string"}, "k": {"type": "integer"}, "offset": {"type": "integer"}, "count": {"type": "boolean"}}})),
+        f("entity_read", "Read an entity: no props = its index (class, properties, getters, setters); props = those values, one line each. wait (s) holds while a value is pending.", json!({"type": "object", "properties": {"spec": {"type": "string"}, "props": {"type": "array", "items": {"type": "string"}}, "max": {"type": "integer"}, "wait": {"type": "number"}}, "required": ["spec"]})),
+        f("entity_write", "Set one property of an entity (what reacts runs: pack setters, driver verbs such as Command run or File write). wait (s) holds for the receipt; else read <prop>_result.", json!({"type": "object", "properties": {"spec": {"type": "string"}, "prop": {"type": "string"}, "value": {}, "wait": {"type": "number"}}, "required": ["spec", "prop"]})),
+        f("entity_create", "Make a new entity with properties (refused if it exists).", json!({"type": "object", "properties": {"spec": {"type": "string"}, "props": {"type": "object"}}, "required": ["spec", "props"]})),
+        f("entity_update", "Set several properties of an existing entity; the others stay.", json!({"type": "object", "properties": {"spec": {"type": "string"}, "props": {"type": "object"}}, "required": ["spec", "props"]})),
+        f("entity_delete", "Remove an entity.", json!({"type": "object", "properties": {"spec": {"type": "string"}}, "required": ["spec"]})),
+        f("pack_write", "Write a pack: name + its c1f text (getters/setters = your lasting memory). Read the result's state/error; fix it if it did not load.", json!({"type": "object", "properties": {"name": {"type": "string"}, "text": {"type": "string"}}, "required": ["name", "text"]})),
+        f("pack_read", "Read a pack's load state and error.", json!({"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]})),
+    ]
+}
+
+/// Wrap a plain text as ONE c1f string literal (escape `\`, `'`, newlines), so the seat builds the reply message from its value (cliff-peer-speak).
+pub fn wrap_literal(text: &str) -> String {
+    let mut o = String::from("'");
+    for c in text.chars() { match c { '\\' => o.push_str("\\\\"), '\'' => o.push_str("\\'"), '\n' => o.push_str("\\n"), '\r' => o.push_str("\\r"), c => o.push(c) } }
+    o.push('\'');
+    o
+}
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -80,6 +102,10 @@ pub struct Config {
     pub model: String,
     /// The NAME of the environment variable that holds the API key; `None` is a server that wants none.
     pub key_env: Option<String>,
+    /// The seat door base URL (`http://127.0.0.1:<port>`): the tools (entity/pack ops) are executed by calling its `/mcp`. `None` = no tools (a plain chat).
+    pub door_url: Option<String>,
+    /// The door token to authorize `/mcp` calls (the admin token).
+    pub door_token: Option<String>,
     /// How long to wait for a curl to be gone after a SIGTERM.
     pub term_wait: Duration,
 }
@@ -109,6 +135,10 @@ pub struct Handler {
     goal_pending: std::collections::BTreeMap<String, Vec<J>>,
     goal_inflight: Vec<(String, String, Call)>,
     goal_done: std::collections::HashSet<String>,
+    /// THE TOOL LOOP (main turn): the messages of the turn in flight (system, user, then assistant{tool_calls}/tool{result} per round) so the model sees its own calls and their results;
+    /// `tool_rounds` caps how many tool rounds one turn makes before it must answer.
+    turn_msgs: Vec<Msg>,
+    tool_rounds: usize,
     /// the rows of the feed the current call answers (the window)
     rows: Vec<J>,
     /// THE LAST TURN (`-- LAST TURN` in the window): the raw program the mind wrote last, one turn only, so it sees its own code -- the response IS the program (docs/messenger.md), and a
@@ -194,7 +224,7 @@ pub struct Handler {
 
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
-        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, goal_pending: Default::default(), goal_inflight: Vec::new(), goal_done: Default::default(), rows: Vec::new(), last_program: None, last_error: None, shell_read: None, shell_last: None, shell_out: None, next_shell: Instant::now(), next_poll: Instant::now(), n: 0, runs: Runs::new(), owed: Vec::new(), inbox: Vec::new(), chat: Vec::new(), unprocessed: None, queue: Vec::new(), beat: None, beat_fresh: false, recall: None, turns: Vec::new(), turn_woke: String::new(), turn_in: String::new(), answered: std::collections::HashSet::new(), answering: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), pending_woke: String::new(), sig_head: 0, sig_acked: 0, sig_fresh: false }
+        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, goal_pending: Default::default(), goal_inflight: Vec::new(), goal_done: Default::default(), turn_msgs: Vec::new(), tool_rounds: 0, rows: Vec::new(), last_program: None, last_error: None, shell_read: None, shell_last: None, shell_out: None, next_shell: Instant::now(), next_poll: Instant::now(), n: 0, runs: Runs::new(), owed: Vec::new(), inbox: Vec::new(), chat: Vec::new(), unprocessed: None, queue: Vec::new(), beat: None, beat_fresh: false, recall: None, turns: Vec::new(), turn_woke: String::new(), turn_in: String::new(), answered: std::collections::HashSet::new(), answering: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), pending_woke: String::new(), sig_head: 0, sig_acked: 0, sig_fresh: false }
     }
 
     fn key(&self) -> Result<Option<String>, String> {
@@ -209,6 +239,33 @@ impl Handler {
         match std::env::var(name) { Ok(k) if !k.is_empty() => Ok(Some(k)), _ => Err(format!("the environment variable {name}, which holds the API key, is not set in the environment of this peer")) }
     }
     /// The model the seat's pick names (`Minds:seat.loops`), trimmed; None when unset (the launch `--model` is used then).
+    /// Execute ONE tool call against the seat door's `/mcp` (entity/pack ops). `pack_write`/`pack_read` map to `entity_write`/`entity_read` on `Pack:<name>`.
+    /// Returns the door's reply text (a tool result); an error is returned as a tool result too (the model reads it and corrects).
+    fn door_tool(&self, tool: &str, args: &J) -> Result<String, String> {
+        let Some(url) = &self.cfg.door_url else { return Err("no door (tools are unavailable: --door-url not set)".into()); };
+        let name = args["name"].as_str().unwrap_or("");
+        let (dname, dargs) = match tool {
+            "pack_write" => ("entity_write", json!({"spec": format!("Pack:{name}"), "prop": "text", "value": args["text"].clone()})),
+            "pack_read" => ("entity_read", json!({"spec": format!("Pack:{name}"), "props": ["state", "error"]})),
+            other => (other, args.clone()),
+        };
+        let payload = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": dname, "arguments": dargs}}).to_string();
+        let mut cmd = std::process::Command::new(&self.cfg.curl_bin);
+        cmd.args(["-s", "--max-time", "60", "-H", "content-type: application/json"]);
+        if let Some(tok) = &self.cfg.door_token { cmd.args(["-H", &format!("authorization: Bearer {tok}")]); }
+        cmd.arg("--data-binary").arg("@-").arg(format!("{}/mcp", url.trim_end_matches('/')));
+        cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+        let mut child = cmd.spawn().map_err(|e| format!("cannot start {}: {e}", self.cfg.curl_bin))?;
+        { use std::io::Write; child.stdin.as_mut().ok_or("no stdin")?.write_all(payload.as_bytes()).map_err(|e| e.to_string())?; }
+        let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        let body = String::from_utf8_lossy(&out.stdout);
+        let jsonpart = body.split_once("\r\n\r\n").map(|x| x.1).unwrap_or(&body);
+        let v: J = serde_json::from_str(jsonpart.trim()).map_err(|_| format!("the door answered something that is not JSON: {}", jsonpart.chars().take(200).collect::<String>()))?;
+        if let Some(e) = v.get("error").filter(|e| !e.is_null()) { return Ok(format!("error: {}", e["message"].as_str().unwrap_or(&e.to_string()))); }
+        let text = v["result"]["content"].as_array().and_then(|a| a.first()).and_then(|c| c["text"].as_str()).unwrap_or("");
+        Ok(if text.is_empty() { "(no result)".into() } else { text.to_string() })
+    }
+
     fn picked_model(&self, peer: &Peer) -> Option<String> {
         peer.read(MINDS_ID, "loops").ok().flatten().and_then(|v| v.as_str().map(|s| s.trim().to_string())).filter(|s| !s.is_empty())
     }
@@ -426,7 +483,7 @@ impl Handler {
         // THE LAST TURN (one turn only): the raw program the mind wrote, so it sees its own code -- the reply IS a program (docs/messenger.md) -- and, if that program did NOT run, the error it got,
         // so the mind fixes it and the owed batch re-runs.
         if let Some(err) = &self.last_error { notes.push_str(&format!("-- YOUR LAST PROGRAM DID NOT RUN -- fix it and reply again:\n{err}\n")); }
-        if let Some(p) = &self.last_program { notes.push_str(&format!("-- LAST TURN -- the program you wrote:\n{}\n", clip(p, 2000))); }
+        if let Some(p) = &self.last_program { notes.push_str(&format!("-- LAST REPLY -- what you said last:\n{}\n", clip(p, 2000))); }
         // THE INBOX: the appended work becomes the window's content, and is drained HERE (only when a call is really made)
         if !self.inbox.is_empty() {
             notes.push_str("-- THE INBOX (the graph appended this work for you):\n");
@@ -448,7 +505,13 @@ impl Handler {
         self.answering = self.queue.iter().map(|(e, _, a)| (e.clone(), *a)).collect();   // THE BATCH SNAPSHOT (what went IN); only these may be marked out
         self.last_call_at = wall;
         let (model, url, key_env) = self.main_backend(peer);   // the seat's pick (Minds:seat.loops) when set, else the launch --model
-        let body = build_body(&model, &[Msg { role: "system".into(), content: system_prompt(&self.name), tool_calls: None }, Msg { role: "user".into(), content: user_message(self.banner.as_deref(), &window), tool_calls: None }], &[], None)?;
+        self.turn_msgs = vec![
+            Msg { role: "system".into(), content: system_prompt(&self.name), tool_calls: None },
+            Msg { role: "user".into(), content: user_message(self.banner.as_deref(), &window), tool_calls: None },
+        ];
+        self.tool_rounds = 0;
+        let specs = if self.cfg.door_url.is_some() { tools() } else { Vec::new() };
+        let body = build_body(&model, &self.turn_msgs, &specs, None)?;
         let key = self.key_for(key_env.as_deref())?;
         let run = Run::spawn(&self.cfg.curl_bin, &url, key.as_deref(), &body.to_string())?;
         self.call = Some(Call { run, stream: Stream::default(), status: None, body: String::new(), tail: String::new(), closed: 0 });
@@ -485,36 +548,53 @@ impl Handler {
         Ok(())
     }
 
-    /// The call is over: the whole reply (one program) goes to the seat's peer clifflet runner; the cursor advances past the rows shown.
+    /// The call is over: if the model asked for tools, run them (through the door) and call again with the results; otherwise its text is the reply, forwarded to the seat.
     fn complete(&mut self, peer: &mut Peer) -> Result<(), String> {
         let c = self.call.take().expect("call");
         if let Some(s) = c.status { if !(200..300).contains(&s) { eprintln!("graphlink-react: {}", self.mask(&http_error(s, &c.body))); } }
-        let reply = c.stream.text.clone();
-        eprintln!("graphlink-react: reply:\n{}\n──", reply.trim());
-        // VISIBILITY IN THE SEAT: the last few turns (why it woke + its reply) on the mind's own node `Vm:<ns>.turns`, which the seat holds and its page can show.
-        self.turns.push(json!({"at": now_epoch(), "woke": self.turn_woke.clone(), "in": self.turn_in.clone(), "reply": clip(&reply.trim(), 1200)}));
+        // THE TOOL LOOP: the tool calls the model made this round, run against the door, then another call with the results; bounded by MAX_TOOL_ROUNDS.
+        let calls = c.stream.calls().unwrap_or_default();
+        if !calls.is_empty() && self.cfg.door_url.is_some() && self.tool_rounds < MAX_TOOL_ROUNDS {
+            let mut tcs = Vec::new();
+            let mut results: Vec<Msg> = Vec::new();
+            for call in &calls {
+                let name = call["name"].as_str().unwrap_or("");
+                let args = &call["arguments"];
+                eprintln!("graphlink-react: tool {name} {}", clip(&args.to_string(), 300));
+                let res = self.door_tool(name, args).unwrap_or_else(|e| format!("error: {e}"));
+                results.push(Msg { role: "tool".into(), content: res, tool_calls: None });
+                tcs.push(json!({"type": "function", "function": {"name": name, "arguments": args.to_string()}}));
+            }
+            self.turn_msgs.push(Msg { role: "assistant".into(), content: c.stream.text.clone(), tool_calls: Some(J::Array(tcs)) });
+            self.turn_msgs.extend(results);
+            self.tool_rounds += 1;
+            let (model, url, key_env) = self.main_backend(peer);
+            let specs = if self.cfg.door_url.is_some() { tools() } else { Vec::new() };
+            let body = build_body(&model, &self.turn_msgs, &specs, None)?;
+            let key = self.key_for(key_env.as_deref())?;
+            let run = Run::spawn(&self.cfg.curl_bin, &url, key.as_deref(), &body.to_string())?;
+            self.call = Some(Call { run, stream: Stream::default(), status: None, body: String::new(), tail: String::new(), closed: 0 });
+            return Ok(());
+        }
+        // FINAL: the assistant's text is the reply.
+        let text = c.stream.text.trim().to_string();
+        eprintln!("graphlink-react: reply:\n{}\n──", clip(&text, 1200));
+        self.turns.push(json!({"at": now_epoch(), "woke": self.turn_woke.clone(), "in": self.turn_in.clone(), "reply": clip(&text, 1200)}));
         if self.turns.len() > 5 { let n = self.turns.len(); self.turns.drain(0..n - 5); }
         self.n += 1;
         peer.send(vec![Op::Wr { wid: format!("v{}", self.n), id: format!("Vm:{}", self.cfg.ns), prop: "turns".into(), value: json!(self.turns) }])?;
-        // THE REPLY IS THE PROGRAM (docs/messenger.md): the WHOLE reply is ONE c1f program, sent to the seat's clifflet runner (`membrane::Cliff:<ns>:<id>.code`). The runner evaluates it; its VALUE
-        // is the answer, and the runner builds the reply message from that value in the SAME round (no `Chat:main.send` setter, no `<sh>`: what the mind wants to do, it writes as c1f). A program that
-        // does not run says `error`; the mind's result comes back through `Runs` (the window shows it, the batch is marked there), so the reactor does not parse the reply at all.
-        let program = reply.trim();
-        self.last_program = Some(program.to_string());
-        if !program.is_empty() {
+        self.last_program = Some(text.clone());
+        if !text.is_empty() {
+            // the reply is PLAIN TEXT; wrap it as ONE c1f literal so the seat builds the message (cliff-peer-speak; reply_chat defaults main)
+            let program = wrap_literal(&text);
             self.n += 1;
             let run = format!("{}{}", now_millis(), self.n);
             let id = format!("membrane::Cliff:{}:{run}", self.cfg.ns);
-            self.runs.add(id.clone(), self.answering.clone());   // the batch this program answers (empty = an idle, unprompted turn)
-            peer.send(vec![Op::Wr {
-                wid: format!("w{run}"),
-                id,
-                prop: "code".into(),
-                value: json!(program),   // the whole reply, as one program
-            }])?;
-            // AIAO: the program answers the WHOLE batch. Mark it out NOW (a program was written); the run's RESULT arrives next, and `null` or an error UN-marks it (see `tick`) so the mind replies again.
+            self.runs.add(id.clone(), Vec::new());
+            peer.send(vec![Op::Wr { wid: format!("w{run}"), id, prop: "code".into(), value: json!(program) }])?;
             for (e, _) in &self.answering { self.answered.insert(e.clone()); }
         }
+        self.answering.clear();
         self.advance();
         Ok(())
     }
@@ -802,7 +882,7 @@ pub fn window(rows: &[J], shell: Option<&str>, owed: &[(String, String)], chat: 
     let mut out = String::new();
     // THE CHAT IS THE PRIORITY, FIRST: the waiting person message(s) top the window. Everything below is the rest of the batch (the changes).
     if !owed.is_empty() {
-        out.push_str("-- PRIORITY -- THE CHAT: answer the person message(s) below in THIS one reply -- your program's LAST LINE is the text you say, and it answers ALL of them together; no `<run>`, no `Chat:main.send`:\n");
+        out.push_str("-- PRIORITY -- THE CHAT: answer the person message(s) below in your FINAL assistant message (after any tool calls), ALL together; do not restate command output you have not seen:\n");
         for (_, text) in owed { out.push_str(&format!("--   message waiting: {}\n", clip(&J::String(text.clone()).to_string(), 240))); }
     } else {
         // nothing waiting: the mind's OWN recent lines as context (continuity), then the changes it must react to.

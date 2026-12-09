@@ -1,7 +1,7 @@
 //! What the mind shows the model (#1143): the seat's changes GROUPED by entity and then by cause, with the shell's answers on top, the
 //! CONVERSATION (both sides, so the mind sees its own answers and does not forget it replied), and the chat's "waiting" line. The chat's
 //! per-prop rows are not shown as changes (the conversation is context); the mind's own clifflets are neither a fresh change nor shown.
-use graphlink_react::handler::{already_answered, conversation_from, fresh, message_run, owed_from, person_messages, render_shell, visible, wakes, window, SYS};
+use graphlink_react::handler::{tools, wrap_literal, already_answered, conversation_from, fresh, message_run, owed_from, person_messages, render_shell, visible, wakes, window, SYS};
 use serde_json::json;
 
 fn row(eid: &str, prop: &str, new: serde_json::Value, by: &str) -> serde_json::Value { json!({"eid": eid, "prop": prop, "new": new, "by": by, "seq": 1}) }
@@ -89,27 +89,17 @@ fn the_shell_answer_is_rendered_with_rc_stdout_stderr() {
 
 #[test]
 fn the_contract_tells_the_model_to_run_a_command_through_the_os_shell_entity() {
-    assert!(SYS.contains("os::Shell:main") && SYS.contains(".cmd"), "it names the OS peer's shell and the cmd write: {SYS}");
-    assert!(SYS.contains("shell done"), "it says the answer comes back in the window under `-- shell done`");
+    assert!(SYS.contains("TO RUN A COMMAND"), "it says how to run a command: {SYS}");
+    assert!(SYS.contains("Command") && SYS.contains("run_result"), "via a Command entity's run and its run_result: {SYS}");
+    assert!(SYS.contains("pending"), "it says a receipt is pending until the command finishes: {SYS}");
 }
 
 #[test]
 fn the_contract_tells_the_model_to_remember_by_writing_a_packs_text() {
-    assert!(SYS.contains("LONG-TERM MEMORY IS THE PACKS"), "it says memory is packs: {SYS}");
-    assert!(SYS.contains("('Pack:mymem').text = 'PACK"), "it gives the `('Pack:<name>').text = 'PACK ...'` form");
-    assert!(SYS.contains("holds DEFINITIONS") && SYS.contains("NOT writes"), "it says a pack holds definitions, not writes");
-    assert!(SYS.to_lowercase().contains("only packs survive a restart"), "it says only packs persist");
-    // the state/error are read off the pack ENTITY (`Pack:x.state`); `('Pack:x').state` reads the text and fails -- do not tell the model to do that.
-    assert!(SYS.contains("Pack:mymem.state") && SYS.contains("Pack:mymem.error"), "it says to read the pack entity's state/error: {SYS}");
-    assert!(!SYS.contains("read `('Pack:mymem').state`"), "it must NOT instruct the broken `('Pack:x').state` read: {SYS}");
-    // the list form (`defs`) avoids embedded newlines; the raw one-string form stays as the alternative
-    assert!(SYS.contains("('Pack:mymem').defs = ["), "it gives the list form (defs) that avoids embedded newlines: {SYS}");
-    assert!(SYS.contains("ONE quoted string"), "it keeps the raw one-string form as the alternative: {SYS}");
-    // the raw example must carry a LITERAL backslash-n, not a real newline -- a real newline in the prompt taught the exact broken multiline form the model copied
-    assert!(SYS.contains("PACK mymem 1\\nPerson"), "the raw example shows a literal \\n: {SYS}");
-    assert!(!SYS.contains("PACK mymem 1\nPerson"), "the raw example has NO real newline: {SYS}");
-    // how to read: a bare Class:id is the entity; ('Pack:x') is only its text
-    assert!(SYS.contains("bare `Class:id` is the ENTITY") && SYS.contains("gives only its TEXT"), "it states the entity-vs-text read rule: {SYS}");
+    assert!(SYS.contains("TO REMEMBER"), "it says how to remember: {SYS}");
+    assert!(SYS.contains("pack_write") && SYS.contains("pack_read"), "the memory tools are pack_write / pack_read: {SYS}");
+    assert!(SYS.contains("DEFINITIONS"), "a pack's text is c1f definitions: {SYS}");
+    assert!(SYS.contains("state is `error`"), "it fixes an errored pack: {SYS}");
 }
 
 #[test]
@@ -130,7 +120,7 @@ fn the_waiting_chat_is_answered_by_the_program_value_not_a_removed_send_line() {
     assert!(w.contains("PRIORITY -- THE CHAT") && w.contains("message waiting"), "{w}");
     assert!(!w.contains("membrane::Chat:main.send ="), "no executable send-write in the window: {w}");
     assert!(!w.contains("<run>\n"), "no run block in the window: {w}");
-    assert!(w.contains("LAST LINE"), "it says the program's last line is the reply: {w}");
+    assert!(w.contains("FINAL assistant message"), "it says the final assistant message is the reply: {w}");
 }
 
 #[test]
@@ -167,12 +157,11 @@ fn the_shells_answers_come_first_and_are_kept_whole_when_the_rows_are_clipped() 
 }
 
 #[test]
-fn the_contract_says_the_whole_reply_is_one_program_whose_value_is_the_reply() {
-    assert!(!SYS.contains("<sh>"), "there is no shell block any more: the shell is the OS peer's entity");
-    assert!(!SYS.contains("membrane::Chat:main.send ="), "no send line: the reply is the program's value");
-    assert!(SYS.contains("WHOLE REPLY IS ONE c1f PROGRAM"), "it says the reply is one program");
-    assert!(SYS.contains("LAST LINE IS YOUR REPLY"), "it says the program's last line is the reply");
-    assert!(SYS.contains("DID NOT RUN"), "it says a program that does not run is an error the mind fixes and replies again");
+fn the_contract_says_the_reply_is_plain_text_not_a_program() {
+    assert!(!SYS.contains("membrane::Chat:main.send ="), "no send line: {SYS}");
+    assert!(!SYS.contains("WHOLE REPLY IS ONE c1f PROGRAM"), "the reply is NOT one c1f program any more: {SYS}");
+    assert!(SYS.contains("ANSWER IN PLAIN TEXT"), "it says the reply is plain text: {SYS}");
+    assert!(SYS.contains("NO tool call"), "the reply is the assistant message with no tool call: {SYS}");
 }
 
 #[test]
@@ -184,14 +173,12 @@ fn the_contract_states_the_scripts_goals() {
 }
 
 #[test]
-fn the_contract_says_you_are_a_script_and_the_graph_is_your_memory() {
-    assert!(SYS.contains("You are a script that maintains a dynamic programmable graph over existing entities that ties them into your memories, ideas and context"), "the identity: a script that maintains a dynamic graph of memories/ideas/context: {SYS}");
-    assert!(SYS.contains("The GRAPH is your MEMORY"), "the graph is the memory");
-    assert!(SYS.contains("it stays after you"), "the graph outlasts the script");
-    assert!(SYS.contains("maintain continuity") || SYS.contains("your continuity"), "the banner is for continuity");
-    assert!(SYS.contains("Process what changes on the graph and react to it"), "it reacts to the graph's changes");
-    assert!(SYS.contains("whole chat is on the graph as ChatMessage entities"), "the chat is the conversation on the graph");
-    assert!(SYS.contains("To work and say NOTHING"), "the doctrine lets the mind work without speaking (end with None)");
+fn the_contract_says_you_are_memo_and_the_graph_is_your_memory() {
+    assert!(SYS.contains("You are Memo"), "the identity: {SYS}");
+    assert!(SYS.to_lowercase().contains("the graph is your memory"), "the graph is the memory: {SYS}");
+    assert!(SYS.contains("ACT THROUGH TOOLS"), "it acts through tools, not code: {SYS}");
+    assert!(SYS.contains("entity_write") && SYS.contains("entity_read"), "it names the entity tools: {SYS}");
+    assert!(SYS.contains("ChatMessage"), "the chat is on the graph: {SYS}");
 }
 
 #[test]
@@ -207,4 +194,17 @@ fn a_message_nobody_has_answered_stays_in_every_window_until_a_reply_follows() {
     assert!(!window(&[], None, &answered, &[]).to_lowercase().contains("waiting"), "nothing owed, nothing said");
     let after = owed_from(&[tri("membrane::Chat:main:message:r0", "at", json!(5.0)), tri("membrane::Chat:main:message:r0", "sent_by", json!("reactor")), tri(m, "at", json!(10.0)), tri(m, "text", json!("run uname"))]);
     assert_eq!(after, vec![(m.to_string(), "run uname".to_string())], "a person's later message is still owed");
+}
+
+#[test]
+fn the_tool_set_is_entities_and_packs_only_no_run_cliff() {
+    let names: Vec<String> = tools().iter().filter_map(|t| t["function"]["name"].as_str().map(str::to_string)).collect();
+    for n in ["entity_query", "entity_read", "entity_write", "entity_create", "entity_update", "entity_delete", "pack_write", "pack_read"] { assert!(names.iter().any(|x| x == n), "has {n}: {names:?}"); }
+    assert!(!names.iter().any(|x| x == "run_cliff"), "no run_cliff: {names:?}");
+    assert_eq!(names.len(), 8, "{names:?}");
+}
+
+#[test]
+fn wrap_literal_escapes_quotes_backslashes_and_newlines() {
+    assert_eq!(wrap_literal("a'b\\c\nd"), "'a\\'b\\\\c\\nd'");
 }
