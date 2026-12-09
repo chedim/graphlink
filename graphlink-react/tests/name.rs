@@ -20,7 +20,15 @@ fn the_default_name_asks_for_a_rename() {
 #[test]
 fn the_name_sources_are_subscribed() {
     let subs = subscriptions("react");
-    for eid in ["Setting:chat.name", "Boot:seat", "Banner:admin:main"] { assert!(subs.iter().any(|(p, _)| p == eid), "the mind reads its state from {eid}"); }
+    for eid in ["Setting:chat.name", "Boot:seat", "Banner:admin:main", "Window:main"] { assert!(subs.iter().any(|(p, _)| p == eid), "the mind reads its state from {eid}"); }
+}
+
+#[test]
+fn the_user_message_carries_the_local_mind_window_as_memory() {
+    let m = user_message(Some("b"), Some("summary: s\nrecent turns:\n- user: hi"), "-- rows");
+    assert!(m.starts_with("<banner>\nb\n</banner>\n<memory>\nsummary: s"), "{m}");
+    assert!(m.contains("</memory>\n<window>\n-- rows\n</window>"), "{m}");
+    assert!(!user_message(None, None, "-- rows").contains("<memory>"), "no window: no memory block");
 }
 
 #[test]
@@ -45,9 +53,9 @@ fn several_run_blocks_are_all_taken_in_order() {
 
 #[test]
 fn a_message_is_doctrine_then_banner_then_changes() {
-    let with = user_message(Some("doing: X\nnext: Y"), "-- rows");
+    let with = user_message(Some("doing: X\nnext: Y"), None, "-- rows");
     assert!(with.starts_with("<banner>\ndoing: X\nnext: Y\n</banner>\n<window>\n-- rows\n</window>"), "{with}");
-    let without = user_message(None, "-- rows");
+    let without = user_message(None, None, "-- rows");
     assert!(!without.contains("<banner>"), "no banner written: no banner block: {without}");
     assert_eq!(without, "<window>\n-- rows\n</window>");
 }

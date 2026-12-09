@@ -19,6 +19,8 @@ const MINDS_ID: &str = "Minds:seat";
 /// The seat's per-mind model pick (`Minds:seat.loops` = the main loop); the reactor runs THAT model when set, else its launch `--model`.
 /// The mind's banner: its `words` (a stored prop, so a peer can read it back) is what it left for itself, shown at the top of every message.
 const BANNER_ID: &str = "Banner:admin:main";
+/// The local mind's window (membrane/packs/window.c1f): a bounded "current picture" (`summary`, `recent`) a second mind reads. Bare, like the banner: it is the seat's node.
+const WINDOW_ID: &str = "Window:main";
 /// The entities whose receipts (a `<verb>_result` write from a driver) must wake the mind: the ports it reaches below the graph with, besides its shell -- a Command run, a File write, a
 /// SQL query, a Channel, a Cron. Subscribed with all props (no prop named), so whatever a driver writes back reaches the mind.
 /// NOT `Fetch:`: the seat's OWN SemText/embed machinery drives `Fetch:embed` / `Fetch:recall:ask` / `Fetch:recall:note:*` (membrane/packs/embed.c1f, mentions.c1f), so subscribing `Fetch:`
@@ -37,7 +39,8 @@ pub fn subscriptions(ns: &str) -> Vec<(String, Option<Vec<String>>)> {
          (NAME_ID.to_string(), names(&["value"])),
          (SEAT_ID.to_string(), names(&["seat_name", "seat_backend", "cloud_models", "seat_default"])),
          (MINDS_ID.to_string(), names(&["loops"])),
-         (BANNER_ID.to_string(), names(&["words"]))];
+         (BANNER_ID.to_string(), names(&["words"])),
+         (WINDOW_ID.to_string(), names(&["summary", "recent", "at"]))];
     for p in RECEIPTS { s.push((p.to_string(), None)); }
     s
 }
@@ -193,6 +196,8 @@ pub struct Handler {
     name: String,
     /// the note the mind left for itself (`Banner:admin:main.words`), shown at the top of every message; `None` when it left none.
     banner: Option<String>,
+    /// the local mind's window (`Window:main.summary`/`.recent`), shown as `<memory>` in the user message; `None` when there is none.
+    window_mem: Option<String>,
     /// when a waiting message with no fresh change may retry the model
     next_retry: Instant,
     /// when the next change-driven (batched) call may happen: 0.1 Hz, so a burst of changes makes one call
@@ -221,7 +226,7 @@ pub struct Handler {
 
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
-        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, goal_pending: Default::default(), goal_inflight: Vec::new(), goal_done: Default::default(), turn_msgs: Vec::new(), tool_rounds: 0, rows: Vec::new(), last_program: None, last_error: None, shell_read: None, shell_last: None, shell_out: None, next_shell: Instant::now(), next_poll: Instant::now(), n: 0, runs: Runs::new(), owed: Vec::new(), inbox: Vec::new(), chat: Vec::new(), unprocessed: None, queue: Vec::new(), beat: None, beat_fresh: false, recall: None, turns: Vec::new(), turn_woke: String::new(), turn_in: String::new(), answered: std::collections::HashSet::new(), answering: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), pending_woke: String::new(), sig_head: 0, sig_acked: 0, sig_fresh: false }
+        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, goal_pending: Default::default(), goal_inflight: Vec::new(), goal_done: Default::default(), turn_msgs: Vec::new(), tool_rounds: 0, rows: Vec::new(), last_program: None, last_error: None, shell_read: None, shell_last: None, shell_out: None, next_shell: Instant::now(), next_poll: Instant::now(), n: 0, runs: Runs::new(), owed: Vec::new(), inbox: Vec::new(), chat: Vec::new(), unprocessed: None, queue: Vec::new(), beat: None, beat_fresh: false, recall: None, turns: Vec::new(), turn_woke: String::new(), turn_in: String::new(), answered: std::collections::HashSet::new(), answering: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, window_mem: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), pending_woke: String::new(), sig_head: 0, sig_acked: 0, sig_fresh: false }
     }
 
     fn key(&self) -> Result<Option<String>, String> {
@@ -308,6 +313,7 @@ impl Handler {
         }
         self.name = read_name(peer);
         self.banner = read_banner(peer);
+        self.window_mem = read_window(peer);
         // the model's own clifflets: retired once the seat has answered them (their slots come back)
         if self.runs.waiting() > 0 {
             let ops = self.runs.step(&|e, p| peer.read(e, p).ok().flatten());
@@ -504,7 +510,7 @@ impl Handler {
         let (model, url, key_env) = self.main_backend(peer);   // the seat's pick (Minds:seat.loops) when set, else the launch --model
         self.turn_msgs = vec![
             Msg { role: "system".into(), content: system_prompt(&self.name), tool_calls: None },
-            Msg { role: "user".into(), content: user_message(self.banner.as_deref(), &window), tool_calls: None },
+            Msg { role: "user".into(), content: user_message(self.banner.as_deref(), self.window_mem.as_deref(), &window), tool_calls: None },
         ];
         self.tool_rounds = 0;
         let specs = if self.cfg.door_url.is_some() { tools() } else { Vec::new() };
@@ -787,9 +793,24 @@ fn read_banner(peer: &Peer) -> Option<String> {
     if s.is_empty() { None } else { Some(s) }
 }
 
+/// The local mind's window (`Window:main`): its `summary` and `recent` turns, or `None` when it left nothing. Read like the banner (a bare seat id over the link's read).
+fn read_window(peer: &Peer) -> Option<String> {
+    let summary = peer.read(WINDOW_ID, "summary").ok().flatten().and_then(|v| v.as_str().map(|s| s.trim().to_string())).filter(|s| !s.is_empty());
+    let recent: Vec<String> = peer.read(WINDOW_ID, "recent").ok().flatten().and_then(|v| v.as_array().cloned()).map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+    if summary.is_none() && recent.is_empty() { return None; }
+    let mut s = String::new();
+    if let Some(sum) = summary { s.push_str(&format!("summary: {sum}\n")); }
+    if !recent.is_empty() { s.push_str("recent turns:\n"); for r in &recent { s.push_str("- "); s.push_str(r); s.push('\n'); } }
+    Some(s.trim_end().to_string())
+}
+
 /// The user message: the mind's banner first (what it left for itself), then `<window>`, the changes. The doctrine is the system message, so every call is doctrine, banner, changes.
-pub fn user_message(banner: Option<&str>, window: &str) -> String {
-    match banner { Some(b) if !b.trim().is_empty() => format!("<banner>\n{b}\n</banner>\n<window>\n{window}\n</window>"), _ => format!("<window>\n{window}\n</window>") }
+pub fn user_message(banner: Option<&str>, memory: Option<&str>, window: &str) -> String {
+    let mut s = String::new();
+    if let Some(b) = banner { if !b.trim().is_empty() { s.push_str(&format!("<banner>\n{b}\n</banner>\n")); } }
+    if let Some(m) = memory { if !m.trim().is_empty() { s.push_str(&format!("<memory>\n{m}\n</memory>\n")); } }
+    s.push_str(&format!("<window>\n{window}\n</window>"));
+    s
 }
 
 /// The system message: the name first (the old doctrine's rule), then the contract; while the name is the default the mind is told to ask the person for a real one and to save it.
