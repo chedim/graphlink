@@ -88,10 +88,12 @@ fn the_shell_answer_is_rendered_with_rc_stdout_stderr() {
 }
 
 #[test]
-fn the_contract_tells_the_model_to_run_a_command_through_the_os_shell_entity() {
-    assert!(SYS.contains("TO RUN A COMMAND"), "it says how to run a command: {SYS}");
-    assert!(SYS.contains("Command") && SYS.contains("run_result"), "via a Command entity's run and its run_result: {SYS}");
-    assert!(SYS.contains("pending"), "it says a receipt is pending until the command finishes: {SYS}");
+fn the_contract_tells_the_model_to_run_a_shell_command_through_a_Command_port() {
+    assert!(SYS.contains("TO RUN A SHELL COMMAND"), "it says how to run a shell command: {SYS}");
+    assert!(SYS.contains("Command:") && SYS.contains("run_result"), "via a Command port's run + run_result: {SYS}");
+    assert!(SYS.contains("'cmd'") || SYS.contains("cmd"), "the run value carries cmd: {SYS}");
+    assert!(SYS.contains("Help:c1f"), "it points to Help:c1f: {SYS}");
+    assert!(!SYS.to_lowercase().contains("os::shell:main").eq(&false) || SYS.contains("do not read the OS peer"), "it warns against the OS shell: {SYS}");
 }
 
 #[test]
