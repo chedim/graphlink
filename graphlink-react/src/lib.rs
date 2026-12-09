@@ -3,6 +3,5 @@ pub mod cli;
 pub mod handler;
 pub mod http;
 pub mod peer;
-pub mod sh;
 pub mod wire;
 pub mod runs;

@@ -4,6 +4,7 @@
 use crate::os;
 use crate::peer::Numbers;
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 #[derive(Debug, PartialEq)]
 pub struct Serve {
@@ -25,6 +26,8 @@ pub struct Serve {
     pub v2: Option<graphlink_shm::v2::V2Params>,
     /// how long one shell line may run before its processes are signalled (so a line that never ends does not leave the seat waiting for ever). The owner's number; 60 when not given.
     pub line_timeout_s: f64,
+    /// filesystem roots to project as `File:`/`Dir:` entities (read-only): `<path>[:<depth>]`, from repeated `--fs-root`. Empty: no fs source.
+    pub fs_roots: Vec<(PathBuf, usize)>,
 }
 
 const VALUED: [&str; 17] = ["--shell-cap", "--peer", "--ns", "--slots", "--key-cap", "--val-cap", "--epoch", "--spins", "--depth", "--nap-ms", "--max-procs", "--token-file", "--queue-bytes", "--window", "--stall-s", "--reassembly-bytes", "--line-timeout-s"];
@@ -35,10 +38,12 @@ pub fn default_ns() -> String { format!("os.{}", os::hostname()) }
 pub fn parse(args: &[String]) -> Result<Serve, String> {
     let mut got: HashMap<&str, &str> = HashMap::new();
     let mut die_with_parent = false;
+    let mut fs_roots: Vec<(PathBuf, usize)> = Vec::new();
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
         if a == "--die-with-parent" { die_with_parent = true; i += 1; continue; }
+        if a == "--fs-root" { let Some(v) = args.get(i + 1) else { return Err("--fs-root needs a value".to_string()) }; fs_roots.push(crate::os::fs::Fs::parse_root(v)?); i += 2; continue; }
         let Some(opt) = VALUED.iter().find(|o| **o == a) else { return Err(format!("unknown option {a}")) };
         let Some(v) = args.get(i + 1) else { return Err(format!("{opt} needs a value")) };
         got.insert(opt, v);
@@ -57,7 +62,7 @@ pub fn parse(args: &[String]) -> Result<Serve, String> {
         v2, line_timeout_s,
         peer: text("--peer")?, ns, shell_cap: num(&got, "--shell-cap")?,
         numbers: Numbers { slots: num(&got, "--slots")?, key_cap: num(&got, "--key-cap")?, val_cap: num(&got, "--val-cap")?, epoch: num(&got, "--epoch")?, spins: num(&got, "--spins")?, depth: num(&got, "--depth")? },
-        nap_ms: num(&got, "--nap-ms")?, max_procs, die_with_parent, token_file: got.get("--token-file").map(|v| v.to_string()),
+        nap_ms: num(&got, "--nap-ms")?, max_procs, die_with_parent, token_file: got.get("--token-file").map(|v| v.to_string()), fs_roots,
     })
 }
 
@@ -90,6 +95,16 @@ mod tests {
         assert_eq!(parse(&a).unwrap().line_timeout_s, 12.5);
         let mut b = base(); b.extend(["--line-timeout-s", "0"].iter().map(|s| s.to_string()));
         assert!(parse(&b).is_err(), "zero is not a timeout");
+    }
+
+    #[test]
+    fn fs_roots_are_repeatable_paths_with_optional_depth() {
+        let mut a = base();
+        a.extend(["--fs-root", "/tmp/x", "--fs-root", "/tmp/y:0"].iter().map(|s| s.to_string()));
+        let s = parse(&a).unwrap();
+        let got: Vec<(String, usize)> = s.fs_roots.iter().map(|(p, d)| (p.to_string_lossy().to_string(), *d)).collect();
+        assert_eq!(got, vec![("/tmp/x".to_string(), 2), ("/tmp/y".to_string(), 0)]);
+        assert!(parse(&base()).unwrap().fs_roots.is_empty(), "no flag, no fs source");
     }
 
     #[test]

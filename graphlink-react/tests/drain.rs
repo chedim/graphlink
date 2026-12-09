@@ -29,7 +29,7 @@ fn the_ring_is_drained_and_acknowledged_while_a_model_call_is_in_flight() {
     ctl.send(&seat.open()).unwrap();
     let params = V2Params { queue_bytes: 8_192, window: 1_000, stall_s: 60.0, reassembly_bytes: 1_000_000 };
     let mut peer = Peer::attach_with(&name, "mind", &NUMBERS, Some(params)).unwrap();
-    let mut handler = Handler::new(Config { ns: "mind".into(), os_ns: "os".into(), curl_bin: fake.display().to_string(), base_url: "http://127.0.0.1:1".into(), model: "m".into(), key_env: None, term_wait: Duration::from_secs(1) });
+    let mut handler = Handler::new(Config { ns: "mind".into(), os_ns: "os".into(), curl_bin: fake.display().to_string(), base_url: "http://127.0.0.1:1".into(), model: "m".into(), key_env: None, door_url: None, door_token: None, term_wait: Duration::from_secs(1) });
 
     // the mind subscribes; the seat publishes a person's message to its REPLICA (the owed is computed from it), so a call starts
     let mut answered = false;

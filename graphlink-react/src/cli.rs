@@ -26,11 +26,15 @@ pub struct Serve {
     pub die_with_parent: bool,
     /// The file holding the token the seat made for this peer (`<data dir>/peers/<name>.token`).
     pub token_file: Option<String>,
+    /// The seat door base URL (`http://127.0.0.1:<port>`): the reactor calls its `/mcp` tools for entity/pack ops when given.
+    pub door_url: Option<String>,
+    /// The file holding a door token the reactor may call `/mcp` with (the admin token).
+    pub door_token_file: Option<String>,
     /// the four numbers of protocol v2 (docs/events-v2.md), all or none: with them this peer lists version 2 in its hello; none given, it speaks version 1 only
     pub v2: Option<graphlink_shm::v2::V2Params>,
 }
 
-const VALUED: [&str; 20] = ["--peer", "--ns", "--os-ns", "--curl-bin", "--base-url", "--model", "--key-env", "--slots", "--key-cap", "--val-cap", "--epoch", "--spins", "--depth", "--nap-ms", "--term-wait-ms", "--token-file", "--queue-bytes", "--window", "--stall-s", "--reassembly-bytes"];
+const VALUED: [&str; 22] = ["--peer", "--ns", "--os-ns", "--curl-bin", "--base-url", "--model", "--key-env", "--slots", "--key-cap", "--val-cap", "--epoch", "--spins", "--depth", "--nap-ms", "--term-wait-ms", "--token-file", "--door-url", "--door-token-file", "--queue-bytes", "--window", "--stall-s", "--reassembly-bytes"];
 
 pub fn parse(args: &[String]) -> Result<Serve, String> {
     let mut got: HashMap<&str, &str> = HashMap::new();
@@ -56,5 +60,7 @@ pub fn parse(args: &[String]) -> Result<Serve, String> {
         key_env: got.get("--key-env").filter(|v| !v.is_empty()).map(|v| v.to_string()),
         numbers: Numbers { slots: num(&got, "--slots")?, key_cap: num(&got, "--key-cap")?, val_cap: num(&got, "--val-cap")?, epoch: num(&got, "--epoch")?, spins: num(&got, "--spins")?, depth: num(&got, "--depth")? },
         nap_ms: num(&got, "--nap-ms")?, term_wait_ms: num(&got, "--term-wait-ms")?, die_with_parent, token_file: got.get("--token-file").map(|v| v.to_string()),
+        door_url: got.get("--door-url").filter(|v| !v.is_empty()).map(|v| v.to_string()),
+        door_token_file: got.get("--door-token-file").filter(|v| !v.is_empty()).map(|v| v.to_string()),
     })
 }
