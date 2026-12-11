@@ -6,6 +6,8 @@
 //!   (`--seat-name <name>`: what the seat is called across the link, for two seats that are both `membrane`: said in the hello to the remote, put before the seat's ids going out and required on the ids coming in)
 //!   (optional: --token-file <f> the token the seat minted for this peer, put in the hello to the seat; --remote-token-file <f> the token the remote asks for, put in the hello to the remote;
 //!    --secret-file <f> check every remote hello: its token must verify and name the remote's namespace; required with --allow-remote)
+//!   (--seek <ns> --seek-ttl <n>: `connect` only: <addr> is a ROUTER, not the owner. The bridge's hello asks it to front the namespace `ns` (protocol 3 `seek`); the router forwards to the owner,
+//!    directly or through another router. The bridge then learns that namespace as the remote's and shows it to the seat as always, so the seat and the graph never see the router)
 //!   (TLS: `listen --tls-dir <dir> [--tls-san <name>]...` speaks TLS with a self-signed certificate made in <dir> at the first run (its names: the address, `localhost` when it is loopback, and the --tls-san ones);
 //!    `connect --tls-cert <file> [--tls-name <name>]` trusts exactly that certificate and checks it covers the name dialled)
 //!   graphlink-bridge listen  <addr> --peer <name> ... the same ... [--allow-remote]   wait for the remote to connect (a loopback address unless --allow-remote)
@@ -24,7 +26,7 @@ use std::process::exit;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use graphlink_auth::check_hello;
-use graphlink_core::frame::{Frame, Op, Target, ValBody, VERSION};
+use graphlink_core::frame::{Frame, Op, Seek, Target, ValBody, VERSION, V3};
 use graphlink_core::link::{Event, Link, Me};
 use graphlink_core::transport::Transport;
 use graphlink_net::{Listener, Tcp};
@@ -39,7 +41,7 @@ fn usage(msg: &str) -> ! {
     exit(2)
 }
 
-struct Config { seat_name: Option<String>, tls_dir: Option<String>, tls_cert: Option<String>, tls_name: Option<String>, sans: Vec<String>, token_file: Option<String>, remote_token_file: Option<String>, secret_file: Option<String>, listen: bool, addr: String, peer: String, slots: u64, key_cap: u32, val_cap: u32, epoch: u64, spins: u64, depth: usize }
+struct Config { seat_name: Option<String>, tls_dir: Option<String>, tls_cert: Option<String>, tls_name: Option<String>, sans: Vec<String>, token_file: Option<String>, remote_token_file: Option<String>, secret_file: Option<String>, seek: Option<(String, u32)>, listen: bool, addr: String, peer: String, slots: u64, key_cap: u32, val_cap: u32, epoch: u64, spins: u64, depth: usize }
 
 fn parse(args: &[String]) -> Config {
     let listen = match args.first().map(String::as_str) { Some("connect") => false, Some("listen") => true, _ => usage("the command is `connect` or `listen`") };
@@ -55,7 +57,7 @@ fn parse(args: &[String]) -> Config {
             let parent = std::env::var("GRAPHLINK_PARENT").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or_else(std::os::unix::process::parent_id);
             PARENT.store(parent, std::sync::atomic::Ordering::Relaxed); i += 1; continue; }
         if args[i] == "--tls-san" { sans.push(args.get(i + 1).unwrap_or_else(|| usage("--tls-san needs a value")).clone()); i += 2; continue; }
-        if let Some(o) = ["--token-file", "--remote-token-file", "--secret-file", "--tls-dir", "--tls-cert", "--tls-name", "--seat-name"].iter().find(|o| **o == args[i]) {
+        if let Some(o) = ["--token-file", "--remote-token-file", "--secret-file", "--tls-dir", "--tls-cert", "--tls-name", "--seat-name", "--seek", "--seek-ttl"].iter().find(|o| **o == args[i]) {
             optional.insert(o, args.get(i + 1).unwrap_or_else(|| usage(&format!("{o} needs a value"))).clone());
             i += 2;
             continue;
@@ -75,15 +77,28 @@ fn parse(args: &[String]) -> Config {
     if allow_remote && !optional.contains_key("--secret-file") { usage("--allow-remote needs --secret-file: a bridge open beyond loopback must check every remote's token"); }
     if listen && (optional.contains_key("--tls-cert") || optional.contains_key("--tls-name")) { usage("--tls-cert and --tls-name are for `connect`; a listening bridge has --tls-dir"); }
     if !listen && (optional.contains_key("--tls-dir") || !sans.is_empty()) { usage("--tls-dir and --tls-san are for `listen`; a connecting bridge has --tls-cert"); }
-    Config { seat_name: optional.get("--seat-name").cloned(), tls_dir: optional.get("--tls-dir").cloned(), tls_cert: optional.get("--tls-cert").cloned(), tls_name: optional.get("--tls-name").cloned(), sans, token_file: optional.get("--token-file").cloned(), remote_token_file: optional.get("--remote-token-file").cloned(), secret_file: optional.get("--secret-file").cloned(), listen, addr, peer: given["--peer"].clone(), slots: num(&given, "--slots"), key_cap: num(&given, "--key-cap"), val_cap: num(&given, "--val-cap"), epoch: num(&given, "--epoch"), spins: num(&given, "--spins"), depth: num(&given, "--depth") }
+    // `--seek <ns>`: the link reaches the remote namespace THROUGH A ROUTER (protocol 3): the router fronts `ns` and forwards. It needs the ttl (the number of hops it may take).
+    let seek = match (optional.get("--seek"), optional.get("--seek-ttl")) {
+        (None, None) => None,
+        (Some(ns), Some(ttl)) => {
+            let ttl: u32 = ttl.parse().unwrap_or_else(|_| usage(&format!("--seek-ttl is a positive integer, not {ttl}")));
+            if ttl == 0 { usage("--seek-ttl must be at least 1"); }
+            Some((ns.clone(), ttl))
+        }
+        _ => usage("--seek and --seek-ttl go together"),
+    };
+    if listen && seek.is_some() { usage("--seek is for `connect`: a listening bridge waits for the remote to dial it"); }
+    Config { seat_name: optional.get("--seat-name").cloned(), tls_dir: optional.get("--tls-dir").cloned(), tls_cert: optional.get("--tls-cert").cloned(), tls_name: optional.get("--tls-name").cloned(), sans, token_file: optional.get("--token-file").cloned(), remote_token_file: optional.get("--remote-token-file").cloned(), secret_file: optional.get("--secret-file").cloned(), seek, listen, addr, peer: given["--peer"].clone(), slots: num(&given, "--slots"), key_cap: num(&given, "--key-cap"), val_cap: num(&given, "--val-cap"), epoch: num(&given, "--epoch"), spins: num(&given, "--spins"), depth: num(&given, "--depth") }
 }
 
 fn fail(msg: &str) -> ! { eprintln!("graphlink-bridge: {msg}"); exit(1) }
 
-fn me(ns: &str, initiator: bool) -> Me {
+fn me_with(ns: &str, initiator: bool, support: Vec<u32>) -> Me {
     let epoch = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
-    Me { ns: ns.into(), build: format!("graphlink-bridge {}", env!("CARGO_PKG_VERSION")), epoch, support: vec![VERSION], initiator }
+    Me { ns: ns.into(), build: format!("graphlink-bridge {}", env!("CARGO_PKG_VERSION")), epoch, support, initiator }
 }
+
+fn me(ns: &str, initiator: bool) -> Me { me_with(ns, initiator, vec![VERSION]) }
 
 /// the process that started the bridge, when it was told to die with it (`--die-with-parent`); 0 = not told
 static PARENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -300,8 +315,11 @@ pub fn run() {
                 }
             }.unwrap_or_else(|e| fail(&format!("cannot connect to {}: {e}", cfg.addr))),
         };
-        // say the seat's namespace (and the token the owner gave for the remote), learn the remote's
-        let mut link = Link::new(me(&wire.name, !cfg.listen));
+        // say the seat's namespace (and the token the owner gave for the remote), learn the remote's. With `--seek` the remote is a router: the hello asks it to front `ns`.
+        let mut link = match &cfg.seek {
+            Some((ns, ttl)) => Link::new(me_with(&wire.name, !cfg.listen, vec![VERSION, V3])).with_seek(Seek { ns: ns.clone(), ttl: *ttl, path: vec![] }),
+            None => Link::new(me(&wire.name, !cfg.listen)),
+        };
         if let Some(t) = &remote_token { link = link.with_token(t.clone()); }
         let _ = tcp.send(&link.open());
         let mut early: Vec<Event> = vec![];

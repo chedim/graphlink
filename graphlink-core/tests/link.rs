@@ -1,5 +1,5 @@
 //! The link state machine and the transport trait: two links over an in-memory pipe (docs/frames.md, "A link").
-use graphlink_core::frame::{Frame, Op, Target};
+use graphlink_core::frame::{Frame, Op, Seek, Target, V3};
 use graphlink_core::link::{Event, Link, Me};
 use graphlink_core::transport::{pipe, Transport};
 
@@ -115,7 +115,7 @@ fn a_frame_in_a_version_not_negotiated_is_refused() {
 }
 
 fn hello_frame(n: u64, support: &[u32]) -> Frame {
-    Frame { v: 1, n, ack: 0, ops: vec![Op::Hello { ns: "peer".into(), build: "t".into(), epoch: 1.0, have: Default::default(), support: support.to_vec(), token: None }] }
+    Frame { v: 1, n, ack: 0, ops: vec![Op::Hello { ns: "peer".into(), build: "t".into(), epoch: 1.0, have: Default::default(), support: support.to_vec(), token: None, seek: None }] }
 }
 
 #[test]
@@ -183,10 +183,37 @@ fn a_hello_carries_the_token_its_link_was_given_and_the_peer_sees_it() {
 
 #[test]
 fn a_hello_with_a_token_survives_the_wire_and_a_hello_without_one_has_no_token_field() {
-    use graphlink_core::frame::Frame;
-    let with = Frame { v: 1, n: 1, ack: 0, ops: vec![Op::Hello { ns: "k".into(), build: "t".into(), epoch: 1.0, have: Default::default(), support: vec![1], token: Some("x.y.z".into()) }] };
+    let with = Frame { v: 1, n: 1, ack: 0, ops: vec![Op::Hello { ns: "k".into(), build: "t".into(), epoch: 1.0, have: Default::default(), support: vec![1], token: Some("x.y.z".into()), seek: None }] };
     assert_eq!(Frame::decode(&with.encode()).unwrap(), with);
-    let without = Frame { ops: vec![Op::Hello { ns: "k".into(), build: "t".into(), epoch: 1.0, have: Default::default(), support: vec![1], token: None }], ..with.clone() };
+    let without = Frame { ops: vec![Op::Hello { ns: "k".into(), build: "t".into(), epoch: 1.0, have: Default::default(), support: vec![1], token: None, seek: None }], ..with.clone() };
     assert!(without.encode().to_string().find("token").is_none(), "{}", without.encode());
     assert_eq!(Frame::decode(&without.encode()).unwrap(), without);
+}
+
+#[test]
+fn a_hello_carries_the_seek_its_link_was_given_and_the_peer_sees_it_on_v3() {
+    let (mut ta, mut tb) = pipe();
+    let (mut a, mut b) = (
+        Link::new(me("seat", &[1, 3])).with_seek(Seek { ns: "kitchen".into(), ttl: 8, path: vec![] }),
+        Link::new(me("router", &[1, 3])),
+    );
+    ta.send(&a.open()).unwrap();
+    tb.send(&b.open()).unwrap();
+    let eb = pump(&mut b, &mut tb);
+    assert!(matches!(&eb[..], [Event::Opened { peer_seek: Some(s), version: 3, .. }] if s.ns == "kitchen" && s.ttl == 8), "{eb:?}");
+    let ea = pump(&mut a, &mut ta);
+    assert!(matches!(&ea[..], [Event::Opened { peer_seek: None, version: 3, .. }]), "the router asks for nothing: {ea:?}");
+}
+
+#[test]
+fn a_seek_is_ignored_on_a_link_that_did_not_agree_on_v3() {
+    let (mut ta, mut tb) = pipe();
+    let (mut a, mut b) = (
+        Link::new(me("seat", &[1, V3])).with_seek(Seek { ns: "kitchen".into(), ttl: 8, path: vec![] }),
+        Link::new(me("router", &[1])),
+    );
+    ta.send(&a.open()).unwrap();
+    tb.send(&b.open()).unwrap();
+    let eb = pump(&mut b, &mut tb);
+    assert!(matches!(&eb[..], [Event::Opened { peer_seek: None, version: 1, .. }]), "a v1 link ignores seek: {eb:?}");
 }

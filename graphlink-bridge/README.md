@@ -11,6 +11,7 @@ graphlink-bridge listen  <addr> ...the same... [--allow-remote]
 - What the seat asks (`sub`, `unsub`, `read`, `query`, `wr`) goes to the remote; the remote's values become cells; receipts and pages come back over the rings. A node outside the remote's namespace is dropped both ways.
 - **`--seat-name <name>`**: what the seat is called across the link, for two seats that are both `membrane`.
 - **Tokens:** `--token-file` (put in the hello to the seat), `--remote-token-file` (put in the hello to the remote), `--secret-file` (check every remote's hello; required with `--allow-remote`).
+- **Routing (`connect` only):** `--seek <ns> --seek-ttl <n>` points the bridge at a **router** instead of the owner. Its hello asks the router to front the namespace `ns` (protocol 3 `seek`); the router forwards to the owner, directly or through another router, and the bridge learns that namespace as the remote's. A seat that reads `ns::...` then gets the owner's values through the router, with nothing in the graph knowing a router was involved.
 - **TLS:** `listen --tls-dir <dir>` makes a self-signed certificate once; `connect --tls-cert <file>` trusts exactly that file.
 - **`--die-with-parent`** ends the bridge with the process that supervises it (named by `GRAPHLINK_PARENT`).
 

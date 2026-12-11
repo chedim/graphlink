@@ -1,10 +1,10 @@
 [workspace]
-members = ["graphlink-core", "graphlink-net", "graphlink-cli", "graphlink-shm", "graphlink-bridge", "graphlink-auth", "graphlink-claude", "graphlink-anthropic", "graphlink-openai", "graphlink-react", "graphlink-store-bridge", "graphlink-os"]
+members = ["graphlink-core", "graphlink-net", "graphlink-cli", "graphlink-shm", "graphlink-bridge", "graphlink-router", "graphlink-auth", "graphlink-claude", "graphlink-anthropic", "graphlink-openai", "graphlink-react", "graphlink-store-bridge", "graphlink-os"]
 resolver = "2"
 
 # One version for every crate: a release publishes them all at that version (the tag is `v<version>`: .github/workflows/publish.yml)
 [workspace.package]
-version = "0.1.29"
+version = "0.1.30"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/chedim/graphlink"
@@ -13,7 +13,8 @@ categories = ["network-programming"]
 
 # the crates depend on each other by path in the tree and by version once published: the version here is the workspace's own, bumped with it
 [workspace.dependencies]
-graphlink-core = { path = "graphlink-core", version = "0.1.29" }
-graphlink-auth = { path = "graphlink-auth", version = "0.1.29" }
-graphlink-net = { path = "graphlink-net", version = "0.1.29" }
-graphlink-shm = { path = "graphlink-shm", version = "0.1.29" }
+graphlink-core = { path = "graphlink-core", version = "0.1.30" }
+graphlink-auth = { path = "graphlink-auth", version = "0.1.30" }
+graphlink-net = { path = "graphlink-net", version = "0.1.30" }
+graphlink-shm = { path = "graphlink-shm", version = "0.1.30" }
+graphlink-router = { path = "graphlink-router", version = "0.1.30" }

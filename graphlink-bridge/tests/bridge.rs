@@ -6,7 +6,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use graphlink_core::frame::{Frame, Op, QueryBy, Target, VERSION};
+use graphlink_core::frame::{Frame, Op, QueryBy, Seek, Target, VERSION, V3};
 use graphlink_core::link::{Event, Link, Me};
 use graphlink_core::transport::Transport;
 use graphlink_shm::cells::{Cells, CellState, CellsReader};
@@ -53,7 +53,9 @@ fn serve_with(extra: &[&str]) -> Serve {
 struct Seat { _names: Names, name: String, ctl: Shm, sc: Cells, link: Link, events: Vec<Event>, bridge: Option<Kill>, pc: Option<CellsReader> }
 impl Seat {
     fn start(remote: &Serve) -> Seat { Seat::start_with(remote, &[]) }
-    fn start_with(remote: &Serve, extra: &[&str]) -> Seat {
+    fn start_with(remote: &Serve, extra: &[&str]) -> Seat { Seat::start_at(&remote.addr, extra) }
+    /// the bridge connects to `addr` (a remote, or a router when `--seek` is given); the seat's rings and cell table are made as always
+    fn start_at(addr: &str, extra: &[&str]) -> Seat {
         let name = peer_name();
         let names = Names(name.clone());
         let mut ctl = Shm::create(format!("/gl-{name}-ctl"), 4096).unwrap();
@@ -61,7 +63,7 @@ impl Seat {
         let mut link = Link::new(Me { ns: "membrane".into(), build: "t".into(), epoch: 1.0, support: vec![VERSION], initiator: true });
         ctl.send(&link.open()).unwrap();
         let bridge = Command::new(BRIDGE)
-            .args(["connect", &remote.addr, "--peer", &name, "--slots", "64", "--key-cap", "128", "--val-cap", "1024", "--epoch", "1", "--spins", &SPINS.to_string(), "--depth", &DEPTH.to_string()]).args(extra)
+            .args(["connect", addr, "--peer", &name, "--slots", "64", "--key-cap", "128", "--val-cap", "1024", "--epoch", "1", "--spins", &SPINS.to_string(), "--depth", &DEPTH.to_string()]).args(extra)
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
         Seat { _names: names, name, ctl, sc, link, events: vec![], bridge: Some(Kill(bridge)), pc: None }
     }
@@ -561,4 +563,76 @@ fn a_full_table_takes_the_cells_that_did_not_fit_once_the_seat_has_acknowledged_
     assert_eq!(g, 4);
     seat.sc.ack_seen(g).unwrap();
     assert!(seat.until(10000, |s| gone(s, "kitchen::Lamp:n4")), "after the acknowledgement the fifth takes a freed slot\n{}", seat.stderr());
+}
+
+// ---- routing: the bridge says `seek` and a router fronts the namespace (protocol 3) ----------------------------------------------------------
+
+/// A stand-in for a router: it fronts `ns`, records the `seek` the bridge's hello carried, and serves one node. (The real router is
+/// exercised in `graphlink-router`; here the point is that the bridge asks it to front `ns` instead of dialing the owner directly.)
+fn fake_front(ns: &str, node: (&str, &str, J)) -> (String, std::sync::Arc<std::sync::Mutex<Option<Seek>>>) {
+    let l = graphlink_net::Listener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap().to_string();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let seen2 = seen.clone();
+    let (ns, id, prop) = (ns.to_string(), node.0.to_string(), node.1.to_string());
+    let value = node.2;
+    std::thread::spawn(move || {
+        let end = Instant::now() + Duration::from_secs(10);
+        let mut tcp = loop {
+            if let Some(t) = l.accept().unwrap() { break t; }
+            if Instant::now() > end { return; }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let mut link = Link::new(Me { ns: ns.clone(), build: "front".into(), epoch: 1.0, support: vec![VERSION, V3], initiator: false });
+        // the bridge speaks first: take its hello (the seek), then answer as the namespace it fronts
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            match tcp.recv() {
+                Ok(Some(f)) => {
+                    let (evs, _) = link.receive(f);
+                    if let Some(Event::Opened { peer_seek, .. }) = evs.iter().find(|e| matches!(e, Event::Opened { .. })) { *seen2.lock().unwrap() = peer_seek.clone(); }
+                    if evs.iter().any(|e| matches!(e, Event::Opened { .. })) { let h = link.open(); let _ = tcp.send(&h); break; }
+                }
+                Ok(None) => {}
+                Err(_) => return,
+            }
+            if Instant::now() > end { return; }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        loop {
+            match tcp.recv() {
+                Ok(Some(f)) => {
+                    let (evs, reply) = link.receive(f);
+                    if let Some(r) = reply { let _ = tcp.send(&r); }
+                    let mut out = vec![];
+                    for e in evs { if let Event::Op(Op::Sub { target: Target::Id(i), .. }) = e { if i == id { let mut m = serde_json::Map::new(); m.insert(prop.clone(), value.clone()); out.push(Op::Val { id: id.clone(), r: 1.0, rid: None, body: graphlink_core::frame::ValBody::Props(J::Object(m)) }); } } }
+                    if !out.is_empty() { if let Ok(f) = link.send(out) { let _ = tcp.send(&f); } }
+                }
+                Ok(None) => { if tcp.is_closed() { return; } }
+                Err(_) => return,
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    (addr, seen)
+}
+
+#[test]
+fn a_bridge_told_to_seek_reaches_its_namespace_through_a_router() {
+    let (addr, seen) = fake_front("kitchen", ("kitchen::Lamp:desk", "power", json!("off")));
+    let mut seat = Seat::start_at(&addr, &["--seek", "kitchen", "--seek-ttl", "8"]);
+    assert!(seat.until(10000, opened), "the bridge never opened toward the seat: {}", seat.stderr());
+    // the bridge's hello toward the front carried seek=kitchen (the router fronts it, the bridge learns it as the remote ns)
+    assert_eq!(seen.lock().unwrap().as_ref().map(|s| s.ns.clone()), Some("kitchen".to_string()));
+    let ns = seat.events.iter().find_map(|e| if let Event::Opened { peer_ns, .. } = e { Some(peer_ns.clone()) } else { None });
+    assert_eq!(ns.as_deref(), Some("kitchen"), "the seat sees the namespace the router fronts");
+    seat.send(vec![Op::Sub { target: Target::Id("kitchen::Lamp:desk".into()), props: Some(vec!["power".into()]), limit: None }]);
+    assert!(seat.until(10000, |s| s.cell(&key("kitchen::Lamp:desk", "power")) == Some(json!("off"))), "no value through the router: {}", seat.stderr());
+}
+
+#[test]
+fn seek_and_seek_ttl_go_together() {
+    let o = Command::new(BRIDGE).args(["connect", "127.0.0.1:1", "--peer", "x", "--seek", "kitchen", "--slots", "64", "--key-cap", "128", "--val-cap", "1024", "--epoch", "1", "--spins", "1", "--depth", "1"]).stdin(Stdio::null()).output().unwrap();
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("--seek-ttl"), "{}", String::from_utf8_lossy(&o.stderr));
 }

@@ -1,7 +1,7 @@
 //! Frames and version negotiation (docs/frames.md).
 use std::collections::BTreeMap;
 
-use graphlink_core::frame::{negotiate, Frame, Negotiated, Op, QueryBy, Target, ValBody, VERSION};
+use graphlink_core::frame::{negotiate, Frame, Negotiated, Op, QueryBy, Seek, Target, ValBody, VERSION, V3};
 use serde_json::json;
 
 fn roundtrip(f: &Frame) -> Frame { Frame::decode(&f.encode()).expect("decodes") }
@@ -9,7 +9,7 @@ fn roundtrip(f: &Frame) -> Frame { Frame::decode(&f.encode()).expect("decodes") 
 #[test]
 fn a_frame_with_every_op_survives_encode_then_decode() {
     let f = Frame { v: VERSION, n: 7, ack: 4, ops: vec![
-        Op::Hello { ns: "kitchen".into(), build: "b1".into(), epoch: 3.0, have: BTreeMap::from([("kitchen::Lamp:desk".to_string(), 12.0)]), support: vec![1], token: None },
+        Op::Hello { ns: "kitchen".into(), build: "b1".into(), epoch: 3.0, have: BTreeMap::from([("kitchen::Lamp:desk".to_string(), 12.0)]), support: vec![1], token: None, seek: None },
         Op::Failed { support: vec![1, 2], why: "no common version".into() },
         Op::Sub { target: Target::Id("kitchen::Lamp:desk".into()), props: Some(vec!["power".into()]), limit: None },
         Op::Sub { target: Target::Prefix("kitchen::".into()), props: None, limit: Some(50) },
@@ -153,4 +153,27 @@ fn a_chunk_op_survives_encode_then_decode_and_has_its_wire_shape() {
     let f = Frame { v: 2, n: 1, ack: 0, ops: vec![Op::Chunk { id: "a::B:c".into(), r: 5.0, prop: "text".into(), gen: 3, part: 1, of: 4, data: "piece".into() }] };
     assert_eq!(roundtrip(&f), f);
     assert_eq!(f.encode()["ops"][0], json!({"op": "chunk", "id": "a::B:c", "r": 5.0, "prop": "text", "gen": 3, "part": 1, "of": 4, "data": "piece"}));
+}
+
+#[test]
+fn a_seek_in_a_hello_survives_and_has_its_wire_shape() {
+    let seek = Seek { ns: "kitchen".into(), ttl: 8, path: vec!["r1".into(), "r2".into()] };
+    let f = Frame { v: V3, n: 1, ack: 0, ops: vec![Op::Hello { ns: "seat".into(), build: "b".into(), epoch: 1.0, have: BTreeMap::new(), support: vec![1, V3], token: None, seek: Some(seek) }] };
+    assert_eq!(roundtrip(&f), f);
+    assert_eq!(f.encode()["ops"][0]["seek"], json!({"ns": "kitchen", "ttl": 8, "path": ["r1", "r2"]}));
+    assert!(f.encode()["ops"][0].get("token").is_none(), "no token: none on the wire");
+}
+
+#[test]
+fn a_hello_with_no_seek_has_no_seek_field_and_a_malformed_one_is_refused() {
+    let plain = json!({"op": "hello", "ns": "a", "build": "b", "epoch": 1.0, "have": {}, "support": [1]});
+    assert!(Frame::decode(&json!({"v": 1, "n": 1, "ack": 0, "ops": [plain]})).unwrap().encode()["ops"][0].get("seek").is_none());
+    for bad in [
+        json!({"op": "hello", "ns": "a", "build": "b", "epoch": 1.0, "have": {}, "support": [3], "seek": 5}),
+        json!({"op": "hello", "ns": "a", "build": "b", "epoch": 1.0, "have": {}, "support": [3], "seek": {"ttl": 8}}),
+        json!({"op": "hello", "ns": "a", "build": "b", "epoch": 1.0, "have": {}, "support": [3], "seek": {"ns": "x"}}),
+        json!({"op": "hello", "ns": "a", "build": "b", "epoch": 1.0, "have": {}, "support": [3], "seek": {"ns": "x", "ttl": 8, "path": 1}}),
+    ] {
+        assert!(Frame::decode(&json!({"v": 3, "n": 1, "ack": 0, "ops": [bad]})).is_err(), "{bad}");
+    }
 }

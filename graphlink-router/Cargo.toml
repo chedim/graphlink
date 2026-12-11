@@ -1,0 +1,25 @@
+[package]
+name = "graphlink-router"
+version.workspace = true
+edition.workspace = true
+description = "graphlink-router: a transparent router for GraphLink: fronts the namespace a client seeks (protocol v3 `seek`) and forwards to the owner, directly or through another router"
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "graphlink-router"
+path = "src/main.rs"
+
+[dependencies]
+graphlink-core = { workspace = true }
+graphlink-net = { workspace = true }
+graphlink-auth = { workspace = true }
+
+[dev-dependencies]
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
