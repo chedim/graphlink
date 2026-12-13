@@ -230,7 +230,7 @@ impl State {
         }
         let lost: Vec<String> = self.goals.iter().filter(|(_, g)| g.plan_msg.is_some()).map(|(k, _)| k.clone()).collect();
         for goal in lost {
-            let prompt = if self.plan_pending(&goal) && !self.capped(&goal) { Some(self.planner_text(&goal)) } else { None };
+            let prompt = if self.plan_pending(&goal) && !self.capped(&goal) { self.goals.get(&goal).filter(|g| g.status == "open" && !g.parked).map(|_| self.planner_text(&goal)) } else { None };
             if let Some(g) = self.goals.get_mut(&goal) {
                 g.plan_msg = None;
                 changed = true;
@@ -475,6 +475,7 @@ impl State {
     }
 
     fn call_planner(&mut self, goal: &str, now: f64) -> bool {
+        if let Some(g) = self.goals.get(goal) { if g.status != "open" || g.parked { return false } }
         if !self.plan_pending(goal) || self.capped(goal) { return false }
         let Some(g) = self.goals.get(goal) else { return false };
         if g.plan_called == g.replan { return false }
@@ -533,7 +534,7 @@ impl State {
     /// Start a planner turn: a goal with a pending reason and no turn in flight. The caller runs the model and returns
     /// the answer through `planner_reply`.
     pub fn begin_plan(&mut self, now: f64) -> Result<Option<(String, String)>, String> {
-        let goal = self.goals.iter().find(|(k, g)| g.plan_prompt.is_some() && g.plan_msg.is_none() && self.plan_pending(k)).map(|(k, _)| k.clone());
+        let goal = self.goals.iter().find(|(k, g)| g.status == "open" && !g.parked && g.plan_prompt.is_some() && g.plan_msg.is_none() && self.plan_pending(k)).map(|(k, _)| k.clone());
         let Some(goal) = goal else { return Ok(None) };
         let prompt = self.goals[&goal].plan_prompt.clone().unwrap_or_default();
         if let Some(g) = self.goals.get_mut(&goal) { g.plan_msg = Some("inline".into()); g.plan_asked_ts = Some(now); }
