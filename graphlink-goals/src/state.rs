@@ -1,0 +1,1249 @@
+//! The goal graph the peer owns. A goal is state, not a derived property, so it lives here rather than in the seat's
+//! derivation (docs/field-as-derivation.md). The rules are the goalgraph pack's, ported to the peer:
+//! - a Goal is created by a `create` write with text and an optional plan; without a plan the default plan is seeded;
+//! - a plan is validated whole (unique keys, known edges, no cycle, waits with a condition/pace/deadline) and applied;
+//! - a task with nothing blocking it is `owed`, else `open`; a blocked task is not "moving" for the report;
+//! - every state is persisted as one JSON file and published back to the seat.
+//! The plan merge, worker lifecycle (take/reply/finish/split, result entities), wait checks, report readiness and the
+//! planner/worker turns (a JSON planner reply; a worker tool loop on the seat door) are here; goal tells and the seat
+//! wiring are the next slice.
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value as J};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub const NS: &str = "goals";
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct State {
+    #[serde(skip)]
+    pub path: PathBuf,
+    pub goals: BTreeMap<String, Goal>,
+    pub tasks: BTreeMap<String, Task>,
+    pub waits: BTreeMap<String, Wait>,
+    pub decisions: BTreeMap<String, Decision>,
+    pub results: BTreeMap<String, TaskResult>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Goal {
+    pub text: String,
+    pub status: String,
+    pub parked: bool,
+    pub max_plans: Option<u32>,
+    pub plan_calls: u32,
+    pub plan: Option<J>,
+    pub plan_result: Option<J>,
+    pub plan_prompt: Option<String>,
+    pub plan_msg: Option<String>,
+    pub plan_asked_ts: Option<f64>,
+    pub plan_called: Option<String>,
+    pub plan_chat: Option<String>,
+    pub idled: Option<String>,
+    pub replan: Option<String>,
+    pub planned_replan: Option<String>,
+    pub claim: Option<String>,
+    pub report: Option<String>,
+    pub reported_ts: Option<f64>,
+    pub reported_graph: Option<String>,
+    pub report_handled_ts: Option<f64>,
+    pub tell: Option<String>,
+    pub at: f64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TaskResult {
+    pub name: String,
+    pub task: String,
+    pub goal: String,
+    pub outcome: String,
+    pub receipt: String,
+    pub session: Option<String>,
+    pub ts: f64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Task {
+    pub goal: String,
+    pub key: String,
+    pub title: String,
+    pub text: String,
+    pub status: String,
+    /// full eids this task waits on (after + blocks)
+    pub deps: Vec<String>,
+    /// full eids this task blocks
+    pub blocks: Vec<String>,
+    pub parent: Option<String>,
+    pub redo: bool,
+    pub finish: Option<J>,
+    pub receipt: Option<String>,
+    pub worker_msg: Option<String>,
+    pub runs: u32,
+    pub continues: u32,
+    pub carry: Option<String>,
+    pub started_ts: Option<f64>,
+    pub ended_ts: Option<f64>,
+    pub result: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Wait {
+    pub goal: String,
+    pub key: String,
+    pub title: String,
+    pub status: String,
+    pub condition: J,
+    pub every_s: u64,
+    pub deadline_min: u64,
+    pub deps: Vec<String>,
+    pub blocks: Vec<String>,
+    pub armed_ts: Option<f64>,
+    pub ended_ts: Option<f64>,
+    pub last_check_ts: Option<f64>,
+    pub last_check_result: Option<String>,
+    pub receipt: Option<String>,
+    pub escalate: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Decision {
+    pub goal: String,
+    pub key: String,
+    pub name: String,
+    pub summary: String,
+    pub status: String,
+    pub deps: Vec<String>,
+    pub blocks: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Plan {
+    #[serde(default)] pub tasks: Vec<TaskSpec>,
+    #[serde(default)] pub waits: Vec<WaitSpec>,
+    #[serde(default)] pub cards: Vec<CardSpec>,
+    #[serde(default)] pub drop: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TaskSpec {
+    pub key: String,
+    #[serde(default)] pub title: Option<String>,
+    #[serde(default)] pub detail: Option<String>,
+    #[serde(default)] pub text: Option<String>,
+    #[serde(default)] pub after: Vec<String>,
+    #[serde(default)] pub blocks: Vec<String>,
+    #[serde(default)] pub parent: Option<String>,
+    #[serde(default)] pub redo: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WaitSpec {
+    pub key: String,
+    #[serde(default)] pub title: Option<String>,
+    pub condition: J,
+    pub every_s: u64,
+    pub deadline_min: u64,
+    #[serde(default)] pub after: Vec<String>,
+    #[serde(default)] pub blocks: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CardSpec {
+    pub key: String,
+    #[serde(default)] pub name: Option<String>,
+    #[serde(default)] pub summary: Option<String>,
+    #[serde(default)] pub after: Vec<String>,
+    #[serde(default)] pub blocks: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Create {
+    pub text: String,
+    #[serde(default)] pub plan: Option<Plan>,
+    #[serde(default)] pub max_plans: Option<u32>,
+}
+
+fn goal_eid(k: &str) -> String { format!("{NS}::Goal:{k}") }
+fn task_eid(g: &str, k: &str) -> String { format!("{NS}::Task:{g}:{k}") }
+fn wait_eid(g: &str, k: &str) -> String { format!("{NS}::Wait:{g}:{k}") }
+fn card_eid(g: &str, k: &str) -> String { format!("{NS}::Decision:{g}:{k}") }
+fn result_eid(g: &str, k: &str, n: u32) -> String { format!("{NS}::Result:{g}:{k}:{n}") }
+
+fn key_ok(k: &str) -> bool { !k.is_empty() && !k.contains(':') && k.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) }
+fn now() -> f64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0) }
+fn head(s: &str, n: usize) -> String { s.chars().take(n).collect() }
+fn text_of(v: &J) -> String { v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()) }
+
+/// The last FULFILLED line in a planner reply: its text is the claim that the goal is done.
+fn fulfilled(text: &str) -> Option<String> {
+    let mut last = None;
+    for line in text.lines() {
+        let s = line.trim();
+        if s.to_lowercase().starts_with("fulfilled") {
+            let rest = s[9..].trim();
+            let clean = if rest.starts_with(':') || rest.starts_with('-') { rest[1..].trim() } else { rest };
+            if !clean.is_empty() { last = Some(clean.to_string()); }
+        }
+    }
+    last
+}
+
+/// The last verdict line in a worker reply, with its receipt text: DONE/FAILED/STUCK/SPLIT starts a line, then a space,
+/// colon or dash. No verdict means the reply did not end.
+fn parse_verdict(text: &str) -> Option<(String, String)> {
+    let mut last = None;
+    for line in text.lines() {
+        let s = line.trim();
+        let low = s.to_lowercase();
+        for v in ["done", "failed", "stuck", "split"] {
+            if low == v || low.starts_with(&format!("{v} ")) || low.starts_with(&format!("{v}:")) || low.starts_with(&format!("{v}-")) {
+                let rest = s[v.len()..].trim();
+                let clean = if rest.starts_with(':') || rest.starts_with('-') { rest[1..].trim() } else { rest };
+                last = Some((v.to_string(), clean.to_string()));
+            }
+        }
+    }
+    last
+}
+
+impl State {
+    pub fn open(path: impl AsRef<Path>) -> Result<State, String> {
+        let path = path.as_ref().to_path_buf();
+        let mut state = match fs::read_to_string(&path) {
+            Ok(t) if !t.trim().is_empty() => serde_json::from_str(&t).map_err(|e| format!("{}: the goals state is not JSON: {e} (it is never replaced)", path.display()))?,
+            Ok(_) => State::default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => State::default(),
+            Err(e) => return Err(format!("{}: cannot read the goals state: {e}", path.display())),
+        };
+        state.path = path;
+        state.boot()?;
+        Ok(state)
+    }
+
+    /// A task owed or running when the seat stopped goes back to the pool, and a planner pass cut off by the stop is
+    /// asked again (goalgraph's `reowe` / `boot`).
+    fn boot(&mut self) -> Result<(), String> {
+        let mut changed = false;
+        for t in self.tasks.values_mut() {
+            if t.status == "running" { t.status = "owed".into(); changed = true; }
+        }
+        let lost: Vec<String> = self.goals.iter().filter(|(_, g)| g.plan_msg.is_some()).map(|(k, _)| k.clone()).collect();
+        for goal in lost {
+            let prompt = if self.plan_pending(&goal) && !self.capped(&goal) { Some(self.planner_text(&goal)) } else { None };
+            if let Some(g) = self.goals.get_mut(&goal) {
+                g.plan_msg = None;
+                changed = true;
+                if let Some(p) = prompt {
+                    g.plan_calls += 1;
+                    g.plan_called = g.replan.clone();
+                    g.plan_prompt = Some(p);
+                    g.plan_asked_ts = Some(now());
+                }
+            }
+        }
+        if changed { self.save()?; }
+        Ok(())
+    }
+
+    /// A write the seat forwarded to `<ns>::...`. Goal commands are `create`, `text`, `plan`, `max_plans`, `park`, `close`,
+    /// `report_handled_ts`; a task accepts `redo` and `drop`; a decision accepts `answer`. Everything else is the module's state and
+    /// is refused from outside. The write is validated whole and nothing changes on a refusal.
+    pub fn apply(&mut self, id: &str, prop: &str, value: &J) -> Result<(), String> {
+        let rest = id.strip_prefix(&format!("{NS}::")).ok_or_else(|| format!("{id} is not in the {NS} namespace"))?;
+        let (class, key) = rest.split_once(':').ok_or_else(|| format!("{id}: an entity id is <Class>:<key>"))?;
+        if prop.is_empty() {
+            return match class {
+                "Goal" if value.is_null() => { self.delete_goal(key)?; self.save() }
+                "Goal" => {
+                    let props = value.get("props").cloned().unwrap_or_else(|| value.clone());
+                    self.apply_goal(key, "create", &props, id).and_then(|_| self.save())
+                }
+                _ => Err(format!("{id}: {class} is the module's state; a birth/death is only a Goal")),
+            };
+        }
+        match class {
+            "Goal" => self.apply_goal(key, prop, value, id),
+            "Task" => self.apply_task(key, prop, value, id),
+            "Decision" => self.apply_decision(key, prop, value, id),
+            _ => Err(format!("{id}: {class} is the module's state; only Goal/Task/Decision command properties are writable")),
+        }
+        .and_then(|_| self.save())
+    }
+
+    fn delete_goal(&mut self, key: &str) -> Result<(), String> {
+        if self.goals.remove(key).is_none() { return Err(format!("{NS}::Goal:{key}: no such goal")) }
+        let goal = goal_eid(key);
+        self.tasks.retain(|_, t| t.goal != key);
+        self.waits.retain(|_, w| w.goal != key);
+        self.decisions.retain(|_, d| d.goal != key);
+        self.results.retain(|_, r| r.goal != goal);
+        Ok(())
+    }
+
+    fn apply_goal(&mut self, key: &str, prop: &str, value: &J, id: &str) -> Result<(), String> {
+        if !key_ok(key) { return Err(format!("{id}: a goal key is letters, digits, _ . - (no colon)")) }
+        if prop != "create" && !self.goals.contains_key(key) {
+            // the door's entity_create arrives as the property writes of the new entity: the first Goal write makes it.
+            let text = if prop == "text" { value.as_str().unwrap_or("").trim().to_string() } else { String::new() };
+            self.goals.insert(key.into(), Goal { text, status: "open".into(), at: now(), ..Default::default() });
+        }
+        if prop == "create" {
+            if self.goals.contains_key(key) { return Err(format!("{id}: the goal exists; write plan/text/park/close or use another key")) }
+            let c: Create = serde_json::from_value(value.clone()).map_err(|e| format!("{id}.create: {e}"))?;
+            let text = c.text.trim().to_string();
+            if text.is_empty() { return Err(format!("{id}.create: text is required")) }
+            let plan = match c.plan { Some(p) => { validate_plan(&p, &self, key)?; Some(p) } None => Some(default_plan()) };
+            let mut g = Goal { text, status: "open".into(), parked: false, max_plans: c.max_plans, plan_calls: 0, at: now(), ..Default::default() };
+            self.goals.insert(key.to_string(), g.clone());
+            if let Some(p) = &plan { self.apply_plan(key, p)?; g.plan = Some(serde_json::to_value(p).unwrap_or(J::Null)); g.plan_calls = 1; g.plan_result = Some(json!({"ok": true})); }
+            self.goals.insert(key.to_string(), g);
+            return Ok(());
+        }
+        let g = self.goals.get(key).cloned().ok_or_else(|| format!("{id}: no such goal (write create first)"))?;
+        match prop {
+            "text" => { let t = value.as_str().ok_or_else(|| format!("{id}.text: text is required"))?.trim().to_string(); if t.is_empty() { return Err(format!("{id}.text: text is required")) } let mut g = g; g.text = t; self.goals.insert(key.into(), g); }
+            "max_plans" => { let n = value.as_u64().ok_or_else(|| format!("{id}.max_plans: a whole number is required"))?; let mut g = g; g.max_plans = Some(n as u32); self.goals.insert(key.into(), g); }
+            "park" | "parked" => { let b = value.as_bool().ok_or_else(|| format!("{id}.{prop}: true or false"))?; let mut g = g; g.parked = b; self.goals.insert(key.into(), g); }
+            "close" => { let b = value.as_bool().ok_or_else(|| format!("{id}.{prop}: true or false"))?; let mut g = g; g.status = if b { "closed".into() } else { "open".into() }; self.goals.insert(key.into(), g); }
+            "plan" => {
+                let p: Plan = serde_json::from_value(value.clone()).map_err(|e| format!("{id}.plan: {e}"))?;
+                validate_plan(&p, &self, key)?;
+                self.apply_plan(key, &p)?;
+                let mut g = g; g.plan = Some(serde_json::to_value(&p).unwrap_or(J::Null)); g.plan_result = Some(json!({"ok": true})); g.planned_replan = g.replan.clone(); self.goals.insert(key.into(), g);
+            }
+            "report_handled_ts" => { let t = value.as_f64().ok_or_else(|| format!("{id}.report_handled_ts: a number is required"))?; let mut g = g; g.report_handled_ts = Some(t); self.goals.insert(key.into(), g); }
+            _ => return Err(format!("{id}.{prop} is the module's state; writable: create, text, plan, max_plans, park, close, report_handled_ts")),
+        }
+        Ok(())
+    }
+
+    fn apply_task(&mut self, key: &str, prop: &str, value: &J, id: &str) -> Result<(), String> {
+        let (g, k) = key.split_once(':').ok_or_else(|| format!("{id}: a task id is <goal>:<key>"))?;
+        let eid = task_eid(g, k);
+        let t = self.tasks.get(&eid).cloned().ok_or_else(|| format!("{id}: no such task"))?;
+        if t.goal != g { return Err(format!("{id}: no such task")) }
+        match prop {
+            "redo" if value.as_bool() == Some(true) => { let mut t = t; t.status = if t.deps.is_empty() { "owed".into() } else { "open".into() }; t.finish = None; self.tasks.insert(eid, t); }
+            "drop" if value.as_bool() == Some(true) => { let mut t = t; t.status = "dropped".into(); self.tasks.insert(eid, t); }
+            _ => return Err(format!("{id}.{prop} is the module's state; writable: redo/drop (true)")),
+        }
+        Ok(())
+    }
+
+    fn apply_decision(&mut self, key: &str, prop: &str, value: &J, id: &str) -> Result<(), String> {
+        let (g, k) = key.split_once(':').ok_or_else(|| format!("{id}: a decision id is <goal>:<key>"))?;
+        let eid = card_eid(g, k);
+        let d = self.decisions.get(&eid).cloned().ok_or_else(|| format!("{id}: no such decision"))?;
+        if prop != "answer" { return Err(format!("{id}.{prop} is the module's state; writable: answer")) }
+        let goal = d.goal.clone();
+        let mut d = d; d.status = "decided".into(); d.summary = value.as_str().unwrap_or("").to_string(); self.decisions.insert(eid.clone(), d);
+        if let Some(g) = self.goals.get_mut(&goal) { g.replan = Some(format!("card {eid} decided")); }
+        Ok(())
+    }
+
+    /// Apply a validated plan. New keys create nodes; a listed task keeps its state unless it is stuck/failed (or
+    /// done with redo), which runs again; drop frees tasks; edges append to the goal's existing edges; readiness is
+    /// recomputed (goalgraph's `apply-plan`).
+    fn apply_plan(&mut self, goal: &str, p: &Plan) -> Result<(), String> {
+        for k in &p.drop {
+            let e = if k.contains(':') { k.clone() } else { task_eid_key(goal, k) };
+            if let Some(t) = self.tasks.get_mut(&e) { t.status = "dropped".into(); }
+        }
+        let mut kinds: HashMap<String, String> = HashMap::new();
+        for t in &p.tasks { kinds.insert(t.key.clone(), task_eid(goal, &t.key)); }
+        for w in &p.waits { kinds.insert(w.key.clone(), wait_eid(goal, &w.key)); }
+        for c in &p.cards { kinds.insert(c.key.clone(), card_eid(goal, &c.key)); }
+        for (e, t) in self.tasks.iter().filter(|(_, t)| t.goal == goal) { kinds.entry(t.key.clone()).or_insert_with(|| e.clone()); }
+        for (e, w) in self.waits.iter().filter(|(_, w)| w.goal == goal) { kinds.entry(w.key.clone()).or_insert_with(|| e.clone()); }
+        for (e, d) in self.decisions.iter().filter(|(_, d)| d.goal == goal) { kinds.entry(d.key.clone()).or_insert_with(|| e.clone()); }
+        let node = |k: &str| -> String {
+            if k.contains(':') { k.to_string() } else { kinds.get(k).cloned().unwrap_or_else(|| task_eid(goal, k)) }
+        };
+        let mut edges: Vec<(String, String)> = Vec::new();
+        for t in &p.tasks {
+            let e = task_eid(goal, &t.key);
+            for a in &t.after { edges.push((node(a), e.clone())); }
+            for b in &t.blocks { edges.push((e.clone(), node(b))); }
+        }
+        for w in &p.waits {
+            let e = wait_eid(goal, &w.key);
+            for a in &w.after { edges.push((node(a), e.clone())); }
+            for b in &w.blocks { edges.push((e.clone(), node(b))); }
+        }
+        for c in &p.cards {
+            let e = card_eid(goal, &c.key);
+            for a in &c.after { edges.push((node(a), e.clone())); }
+            for b in &c.blocks { edges.push((e.clone(), node(b))); }
+        }
+        for t in &p.tasks {
+            let e = task_eid(goal, &t.key);
+            if let Some(t0) = self.tasks.get(&e) {
+                if t0.status == "stuck" || t0.status == "failed" || (t0.status == "done" && t.redo) {
+                    if let Some(t1) = self.tasks.get_mut(&e) { t1.status = "open".into(); t1.redo = t.redo; }
+                }
+                continue;
+            }
+            let title = t.title.clone().or_else(|| t.text.clone()).unwrap_or_else(|| t.key.clone());
+            let text = t.detail.clone().or_else(|| t.text.clone()).unwrap_or_default();
+            self.tasks.insert(e.clone(), Task { goal: goal.into(), key: t.key.clone(), title, text, status: "open".into(), parent: t.parent.as_deref().map(|p| node(p)), redo: t.redo, ..Default::default() });
+        }
+        for w in &p.waits {
+            let e = wait_eid(goal, &w.key);
+            if self.waits.contains_key(&e) { continue; }
+            self.waits.insert(e, Wait { goal: goal.into(), key: w.key.clone(), title: w.title.clone().unwrap_or_else(|| w.key.clone()), status: "open".into(), condition: w.condition.clone(), every_s: w.every_s, deadline_min: w.deadline_min, ..Default::default() });
+        }
+        for c in &p.cards {
+            let e = card_eid(goal, &c.key);
+            if self.decisions.contains_key(&e) { continue; }
+            self.decisions.insert(e, Decision { goal: goal.into(), key: c.key.clone(), name: c.name.clone().unwrap_or_else(|| c.key.clone()), summary: c.summary.clone().unwrap_or_default(), status: "open".into(), ..Default::default() });
+        }
+        for (src, tgt) in edges {
+            if let Some(t) = self.tasks.get_mut(&src) { if !t.blocks.contains(&tgt) { t.blocks.push(tgt.clone()); } t.blocks.sort(); t.blocks.dedup(); }
+            else if let Some(w) = self.waits.get_mut(&src) { if !w.blocks.contains(&tgt) { w.blocks.push(tgt.clone()); } w.blocks.sort(); w.blocks.dedup(); }
+            else if let Some(d) = self.decisions.get_mut(&src) { if !d.blocks.contains(&tgt) { d.blocks.push(tgt.clone()); } d.blocks.sort(); d.blocks.dedup(); }
+        }
+        for t in &p.tasks {
+            let Some(parent) = &t.parent else { continue };
+            if let Some(p) = self.tasks.get_mut(&node(parent)) {
+                if matches!(p.status.as_str(), "open" | "owed") { p.status = "split".into(); }
+            }
+        }
+        self.rebuild_deps(goal);
+        self.recompute(goal);
+        Ok(())
+    }
+
+    /// Dependencies are derived from the whole goal's blocks (an earlier plan's edges stay).
+    fn rebuild_deps(&mut self, goal: &str) {
+        for t in self.tasks.values_mut().filter(|t| t.goal == goal) { t.deps.clear(); }
+        for w in self.waits.values_mut().filter(|w| w.goal == goal) { w.deps.clear(); }
+        for d in self.decisions.values_mut().filter(|d| d.goal == goal) { d.deps.clear(); }
+        let edges: Vec<(String, String)> = self.tasks.values().filter(|t| t.goal == goal).flat_map(|t| t.blocks.iter().map(|b| (task_eid(goal, &t.key), b.clone())))
+            .chain(self.waits.values().filter(|w| w.goal == goal).flat_map(|w| w.blocks.iter().map(|b| (wait_eid(goal, &w.key), b.clone()))))
+            .chain(self.decisions.values().filter(|d| d.goal == goal).flat_map(|d| d.blocks.iter().map(|b| (card_eid(goal, &d.key), b.clone())))).collect();
+        for (src, tgt) in edges {
+            if let Some(t) = self.tasks.get_mut(&tgt) { t.deps.push(src.clone()); }
+            else if let Some(w) = self.waits.get_mut(&tgt) { w.deps.push(src.clone()); }
+            else if let Some(d) = self.decisions.get_mut(&tgt) { d.deps.push(src.clone()); }
+        }
+        for t in self.tasks.values_mut().filter(|t| t.goal == goal) { t.deps.sort(); t.deps.dedup(); }
+        for w in self.waits.values_mut().filter(|w| w.goal == goal) { w.deps.sort(); w.deps.dedup(); }
+        for d in self.decisions.values_mut().filter(|d| d.goal == goal) { d.deps.sort(); d.deps.dedup(); }
+    }
+
+    /// A task with no unfinished dependency and status open is owed; a wait with none is armed. Other states are never
+    /// demoted, so a running task and an armed wait keep their state (goalgraph's `is_ready` / `is_blocked`).
+    fn recompute(&mut self, goal: &str) {
+        let finished: HashSet<String> = self.tasks.iter().filter(|(_, t)| t.goal == goal && matches!(t.status.as_str(), "done" | "dropped")).map(|(e, _)| e.clone())
+            .chain(self.waits.iter().filter(|(_, w)| w.goal == goal && matches!(w.status.as_str(), "done" | "dropped")).map(|(e, _)| e.clone()))
+            .chain(self.decisions.iter().filter(|(_, d)| d.goal == goal && matches!(d.status.as_str(), "decided" | "closed" | "dropped")).map(|(e, _)| e.clone())).collect();
+        for t in self.tasks.values_mut().filter(|t| t.goal == goal) {
+            if t.status != "open" { continue }
+            if !t.deps.iter().any(|d| !finished.contains(d)) { t.status = "owed".into(); }
+        }
+        for w in self.waits.values_mut().filter(|w| w.goal == goal) {
+            if w.status != "open" { continue }
+            if !w.deps.iter().any(|d| !finished.contains(d)) {
+                w.status = "armed".into();
+                if w.armed_ts.is_none() { w.armed_ts = Some(now()); }
+            }
+        }
+    }
+
+    /// One beat of goalgraph's reflex and planner: an idle goal asks for a plan, and a pending reason calls the planner
+    /// once (goalgraph's `reflex-plan` / `call-planner`). The model turn runs outside; `planner_reply` lands its answer.
+    pub fn tick(&mut self, now: f64) -> Result<(), String> {
+        let goals: Vec<String> = self.goals.keys().cloned().collect();
+        let mut changed = false;
+        for goal in goals {
+            changed |= self.reflex(&goal, now);
+            changed |= self.call_planner(&goal, now);
+        }
+        if changed { self.save()?; }
+        Ok(())
+    }
+
+    fn reflex(&mut self, goal: &str, now: f64) -> bool {
+        let Some(g) = self.goals.get(goal) else { return false };
+        if g.status != "open" || g.parked || g.text.trim().is_empty() { return false }
+        if self.plan_pending(goal) || self.moving(goal, now) || self.capped(goal) { return false }
+        let reason = format!("idle {}", self.graph_sig(goal));
+        if g.idled.as_deref() == Some(reason.as_str()) { return false }
+        if let Some(g) = self.goals.get_mut(goal) { g.idled = Some(reason.clone()); g.replan = Some(reason); }
+        true
+    }
+
+    fn call_planner(&mut self, goal: &str, now: f64) -> bool {
+        if !self.plan_pending(goal) || self.capped(goal) { return false }
+        let Some(g) = self.goals.get(goal) else { return false };
+        if g.plan_called == g.replan { return false }
+        let prompt = self.planner_text(goal);
+        let replan = g.replan.clone();
+        if let Some(g) = self.goals.get_mut(goal) {
+            g.plan_called = replan;
+            g.plan_calls += 1;
+            g.plan_prompt = Some(prompt);
+            g.plan_asked_ts = Some(now);
+        }
+        true
+    }
+
+    /// The prompt a planner pass would get now, or None when the goal is closed, not pending or capped.
+    pub fn plan_due(&self, goal: &str) -> Option<String> {
+        let g = self.goals.get(goal)?;
+        if g.status != "open" || !self.plan_pending(goal) || self.capped(goal) { return None }
+        Some(self.planner_text(goal))
+    }
+
+    fn plan_pending(&self, goal: &str) -> bool {
+        self.goals.get(goal).map(|g| g.replan.is_some() && g.replan != g.planned_replan).unwrap_or(false)
+    }
+
+    fn capped(&self, goal: &str) -> bool {
+        self.goals.get(goal).and_then(|g| g.max_plans.map(|m| g.plan_calls >= m)).unwrap_or(false)
+    }
+
+    /// The planner lane's answer: the last FULFILLED line is the claim, and the pass answers the reason it was called
+    /// for, even when it wrote no plan, so the goal does not wait for ever (goalgraph's `planner-claim`).
+    pub fn planner_reply(&mut self, goal: &str, text: &str) -> Result<(), String> {
+        let mut g = self.goals.get(goal).cloned().ok_or_else(|| format!("{goal}: no such goal"))?;
+        g.plan_msg = None;
+        if let Some(claim) = fulfilled(text) { g.claim = Some(head(&claim, 600)); }
+        g.planned_replan = g.plan_called.clone().or(g.planned_replan);
+        self.goals.insert(goal.into(), g);
+        self.save()
+    }
+
+    fn planner_text(&self, goal: &str) -> String {
+        let g = match self.goals.get(goal) { Some(g) => g, None => return String::new() };
+        let refused = match &g.plan_result {
+            Some(v) if v.get("ok") == Some(&J::Bool(false)) => format!("Your last plan was refused: {} Nothing it said was applied.\n\n", text_of(v.get("error").unwrap_or(&J::Null))),
+            _ => String::new(),
+        };
+        let p1 = "Reply with ONE JSON object and NOTHING else: {\"plan\": {\"tasks\": [{\"key\": \"k1\", \"text\": \"what to do and the receipt that proves it\", \"after\": [\"<an earlier key>\"], \"parent\": \"<a split task key, for its sub-task>\"}], \"cards\": [], \"waits\": [], \"drop\": []}, \"verdict\": \"PLANNED <what changed>\"}. Omit a task's parent (or write null) when it has none. Add a card ONLY for a real operator decision, and a wait ONLY for time outside a turn.";
+        let p2 = "A task is one worker turn: one task for the whole job, not read/write/check steps. A task that ended split was too big: give it sub-tasks whose parent is its key. Listing a stuck or failed task key again runs it again; a done one runs again with redo: true; drop frees a task. Keep existing keys to update the graph; a running or done task keeps its state. A wait is {key, title, condition: {field, prop, equals}, every_s (at least 10), deadline_min, after?, blocks?}; a card is {key, name, summary, after?, blocks?}.";
+        let p3 = "When every task is done and the receipts prove the goal, reply {\"verdict\": \"FULFILLED <receipt>\"} and no plan. When the graph needs nothing new, reply {\"verdict\": \"UNCHANGED <why>\"}. You never close a goal; the receipts and the report do.";
+        let p4 = "The verdict is one line, quoted in the JSON string: PLANNED <what changed> / FULFILLED <receipt> / UNCHANGED <why>.";
+        format!("You are the PLANNER for goal {}: {}\nWhy you were called: {}\n\nThe goal graph now:\n{}\n\n{}{}\n{}\n{}\n{}",
+            goal_eid(goal), g.text, head(g.replan.as_deref().unwrap_or("no reason given"), 400),
+            self.graph_lines(goal), refused, p1, p2, p3, p4)
+    }
+
+    /// Start a planner turn: a goal with a pending reason and no turn in flight. The caller runs the model and returns
+    /// the answer through `planner_reply`.
+    pub fn begin_plan(&mut self, now: f64) -> Result<Option<(String, String)>, String> {
+        let goal = self.goals.iter().find(|(k, g)| g.plan_prompt.is_some() && g.plan_msg.is_none() && self.plan_pending(k)).map(|(k, _)| k.clone());
+        let Some(goal) = goal else { return Ok(None) };
+        let prompt = self.goals[&goal].plan_prompt.clone().unwrap_or_default();
+        if let Some(g) = self.goals.get_mut(&goal) { g.plan_msg = Some("inline".into()); g.plan_asked_ts = Some(now); }
+        self.save()?;
+        Ok(Some((goal, prompt)))
+    }
+
+    /// Keep a refused plan on the goal, so the next planner pass is told (goalgraph's `plan_result`).
+    pub fn remember_plan_error(&mut self, goal: &str, error: &str) -> Result<(), String> {
+        if let Some(g) = self.goals.get_mut(goal) { g.plan_result = Some(json!({"ok": false, "error": error})); }
+        self.save()
+    }
+
+    /// The worker lane's text for a running task: the task, its goal and what it waited on.
+    pub fn worker_text(&self, eid: &str) -> Result<String, String> {
+        let t = self.tasks.get(eid).ok_or_else(|| format!("{eid}: no such task"))?;
+        let mut done = Vec::new();
+        for d in &t.deps {
+            if let Some(x) = self.tasks.get(d) { if matches!(x.status.as_str(), "done" | "dropped") { done.push(format!("{d}: {}", x.receipt.clone().unwrap_or_default())); } }
+            else if let Some(w) = self.waits.get(d) { if w.status == "done" { done.push(format!("{d}: {}", w.receipt.clone().unwrap_or_default())); } }
+            else if let Some(c) = self.decisions.get(d) { if c.status == "decided" { done.push(format!("{d}: {}", c.summary)); } }
+        }
+        let carry = t.carry.as_ref().map(|c| format!("\n\nYour last step ended without a verdict. It said: {c}\nContinue from there.")).unwrap_or_default();
+        Ok(format!("You are a WORKER on task {eid} of goal {}.\nTask: {}\n{}{}\n\nWhat it waited on is done: {}\n\nDo this task now with your tools, to the end of this turn: as many calls as the task needs. There is no shell. The Process port is an ENTITY: entity_write {{spec:'os::Process:<key>', prop:'spawn', value:{{'id':'<new>','argv':['<program>','<arg>',...],'cwd':...,'timeout_s':...}}}}, then entity_read {{spec:'os::Process:<key>', props:['status','running','rc','output','errors']}}; NEVER call os::Process(...) in run_cliff and never use sh -c/bash -lc (argv is literal). If it is still running, do not report a false DONE -- end STUCK and a later task/read collects it. Do not plan other work. Only a task too big for one turn ends with SPLIT. End with one line: DONE <the receipt that proves it> / FAILED <what went wrong> / STUCK <what you need: a decision or other work> / SPLIT <the parts it needs>. A DONE without a receipt is not done.",
+            goal_eid(&t.goal), t.title, t.text, carry, if done.is_empty() { "nothing".to_string() } else { done.join("; ") }))
+    }
+
+    /// The wait adapter reports what it saw: due at the wait's own pace, done when the condition holds, failed once the
+    /// deadline passes (goalgraph's `check-wait`). The adapter reads the seat's field; the module owns the verdict.
+    pub fn check_wait(&mut self, eid: &str, seen: &J, now: f64) -> Result<(), String> {
+        let w = self.waits.get(eid).cloned().ok_or_else(|| format!("{eid}: no such wait"))?;
+        if w.status != "armed" { return Ok(()) }
+        if let Some(last) = w.last_check_ts { if now - last < w.every_s.max(10) as f64 { return Ok(()) } }
+        let holds = w.condition.get("equals").map(|e| e == seen).unwrap_or(false);
+        let field = w.condition.get("field").map(text_of).unwrap_or_default();
+        let prop = w.condition.get("prop").map(text_of).unwrap_or_default();
+        let shown = format!("{field}.{prop} = {}", text_of(seen));
+        let mut w = w;
+        w.last_check_ts = Some(now);
+        w.last_check_result = Some(shown.clone());
+        let goal = w.goal.clone();
+        if holds {
+            w.receipt = Some(shown);
+            w.ended_ts = Some(now);
+            w.status = "done".into();
+        } else if now - w.armed_ts.unwrap_or(now) >= 60.0 * w.deadline_min as f64 {
+            w.receipt = Some(format!("unmet after {} min: {shown}", w.deadline_min));
+            w.ended_ts = Some(now);
+            w.escalate = Some(format!("goal {}: the wait {} failed -- unmet after {} min: {shown}", goal_eid(&goal), w.title, w.deadline_min));
+            w.status = "failed".into();
+        }
+        let failed = w.status == "failed";
+        self.waits.insert(eid.into(), w);
+        if failed { if let Some(g) = self.goals.get_mut(&goal) { g.replan = Some(format!("wait {eid} failed")); } }
+        self.recompute(&goal);
+        self.save()
+    }
+
+    /// The report the chat turn should get, if the graph is quiet and this state was not reported yet (goalgraph's
+    /// `report_due`). Recording it is `report`.
+    pub fn report_due(&self, goal: &str, now: f64) -> Option<String> {
+        let g = self.goals.get(goal)?;
+        if g.status != "open" || g.parked { return None }
+        if g.replan.is_some() && g.replan != g.planned_replan { return None }
+        if self.moving(goal, now) || self.graph_nodes(goal) == 0 { return None }
+        if g.reported_graph.as_deref() == Some(self.report_sig(goal).as_str()) { return None }
+        Some(self.report_text(goal, now))
+    }
+
+    /// Record that the chat turn was told: fill `report` once per graph state (goalgraph's `tell-graph`).
+    pub fn report(&mut self, goal: &str, now: f64) -> Result<Option<String>, String> {
+        let Some(text) = self.report_due(goal, now) else { return Ok(None) };
+        let sig = self.report_sig(goal);
+        if let Some(g) = self.goals.get_mut(goal) {
+            g.reported_graph = Some(sig);
+            g.reported_ts = Some(now);
+            g.report = Some(text.clone());
+        }
+        self.save()?;
+        Ok(Some(text))
+    }
+
+    fn report_sig(&self, goal: &str) -> String {
+        let replan = self.goals.get(goal).and_then(|g| g.replan.clone()).unwrap_or_default();
+        format!("{}|{replan}", self.graph_sig(goal))
+    }
+
+    fn graph_sig(&self, goal: &str) -> String {
+        let mut parts: Vec<String> = self.tasks.iter().filter(|(_, t)| t.goal == goal).map(|(e, t)| format!("{e}:{}", t.status))
+            .chain(self.waits.iter().filter(|(_, w)| w.goal == goal).map(|(e, w)| format!("{e}:{}", w.status)))
+            .chain(self.decisions.iter().filter(|(_, d)| d.goal == goal).map(|(e, d)| format!("{e}:{}", d.status))).collect();
+        parts.sort();
+        parts.join(",")
+    }
+
+    fn graph_nodes(&self, goal: &str) -> usize {
+        self.tasks.values().filter(|t| t.goal == goal).count()
+            + self.waits.values().filter(|w| w.goal == goal).count()
+            + self.decisions.values().filter(|d| d.goal == goal).count()
+    }
+
+    fn stalled(&self, goal: &str, now: f64) -> Vec<String> {
+        let mut v: Vec<String> = self.tasks.iter().filter(|(_, t)| t.goal == goal && t.status == "running" && now - t.started_ts.unwrap_or(now) > 900.0).map(|(e, _)| e.clone()).collect();
+        v.sort();
+        v
+    }
+
+    fn report_text(&self, goal: &str, now: f64) -> String {
+        let Some(g) = self.goals.get(goal) else { return String::new() };
+        let mut rows = vec![format!("goal {} has nothing moving (replan: {})", goal_eid(goal), g.replan.clone().unwrap_or_else(|| "None".into()))];
+        rows.push(match &g.claim { Some(c) => format!("The planner says FULFILLED: {c}"), None => "The planner has not claimed the goal done.".into() });
+        let stalled = self.stalled(goal, now);
+        if !stalled.is_empty() { rows.push(format!("Stalled (running over 15 minutes): {}", stalled.join(", "))); }
+        if let Some(m) = g.max_plans { if g.plan_calls >= m { rows.push(format!("The planner limit is reached (max_plans {m}): no more planner passes are made for this goal. Raise max_plans, or close the goal.")); } }
+        rows.push("The goal graph now:".into());
+        rows.push(self.graph_lines(goal));
+        rows.push("Close the goal if the receipts prove it, or send it back with what is missing.".into());
+        rows.join("\n")
+    }
+
+    fn graph_lines(&self, goal: &str) -> String {
+        let mut rows: Vec<String> = Vec::new();
+        for (e, t) in self.tasks.iter().filter(|(_, t)| t.goal == goal) {
+            let waits = if t.deps.is_empty() { String::new() } else { format!(" (waits on {})", t.deps.join(", ")) };
+            let receipt = t.receipt.as_ref().map(|r| format!(" -- receipt: {}", head(r, 160))).unwrap_or_default();
+            rows.push(format!("- task {e} [{}] {}{}{}", t.status, t.title, waits, receipt));
+        }
+        for (e, w) in self.waits.iter().filter(|(_, w)| w.goal == goal) {
+            let waits = if w.deps.is_empty() { String::new() } else { format!(" (waits on {})", w.deps.join(", ")) };
+            let note = w.receipt.clone().or_else(|| w.last_check_result.clone()).map(|r| format!(" -- {}", head(&r, 160))).unwrap_or_default();
+            rows.push(format!("- wait {e} [{}] {}{}{}", w.status, w.title, waits, note));
+        }
+        for (e, d) in self.decisions.iter().filter(|(_, d)| d.goal == goal) {
+            let value = if d.summary.is_empty() { String::new() } else { format!(" = {}", d.summary) };
+            rows.push(format!("- card {e} [{}] {}{}", d.status, d.name, value));
+        }
+        if rows.is_empty() { "(empty: nothing planned yet)".into() } else { rows.join("\n") }
+    }
+
+    /// The worker pool (goalgraph's `Pool.pump`): one owed task is taken when a slot is free. The caller runs the returned
+    /// task's worker turn and writes its reply back into this state.
+    pub fn pump(&mut self, size: u32) -> Result<Option<String>, String> {
+        let busy = self.tasks.values().filter(|t| t.status == "running").count() as u32;
+        if busy >= size { return Ok(None); }
+        let next = self.tasks.iter().filter(|(_, t)| t.status == "owed").map(|(e, _)| e.clone()).next();
+        match next {
+            Some(e) => { self.take(&e)?; Ok(Some(e)) }
+            None => Ok(None),
+        }
+    }
+
+    /// A worker takes an owed task (goalgraph's `take`).
+    pub fn take(&mut self, eid: &str) -> Result<(), String> {
+        let t = self.tasks.get_mut(eid).ok_or_else(|| format!("{eid}: no such task"))?;
+        if t.status != "owed" { return Err(format!("{eid}: only an owed task can be taken (it is {})", t.status)) }
+        t.status = "running".into();
+        t.started_ts = Some(now());
+        self.save()
+    }
+
+    /// A task owed or running when the seat stopped goes back to the pool (goalgraph's `reowe`).
+    pub fn reowe(&mut self, eid: &str) -> Result<(), String> {
+        let t = self.tasks.get_mut(eid).ok_or_else(|| format!("{eid}: no such task"))?;
+        if !matches!(t.status.as_str(), "owed" | "running") { return Err(format!("{eid}: only an owed or running task can be reowed (it is {})", t.status)) }
+        t.status = "owed".into();
+        self.save()
+    }
+
+    /// The worker lane's text for a running task: the last DONE/FAILED/STUCK/SPLIT line ends it; a reply with none of them
+    /// continues the same task twice, then ends it stuck (goalgraph's `worker_reply`).
+    pub fn worker_reply(&mut self, eid: &str, text: &str, session: Option<&str>) -> Result<(), String> {
+        let t = self.tasks.get(eid).cloned().ok_or_else(|| format!("{eid}: no such task"))?;
+        if t.status != "running" { return Err(format!("{eid}: only a running task takes a reply (it is {})", t.status)) }
+        match parse_verdict(text) {
+            Some((v, clean)) => self.finish(eid, &v, &clean, session),
+            None if t.continues < 2 && !text.trim().is_empty() => {
+                let mut t = t;
+                t.continues += 1;
+                t.carry = Some(head(text.trim(), 600));
+                t.status = "owed".into();
+                self.tasks.insert(eid.into(), t);
+                self.save()
+            }
+            None => {
+                let detail = format!("the worker ended without DONE / FAILED / STUCK: {}", head(text, 200));
+                self.finish(eid, "stuck", &detail, session)
+            }
+        }
+    }
+
+    /// A worker verdict ends a running task and leaves a Result entity for the run (goalgraph's `finish`).
+    pub fn finish(&mut self, eid: &str, verdict: &str, detail: &str, session: Option<&str>) -> Result<(), String> {
+        let t = self.tasks.get(eid).cloned().ok_or_else(|| format!("{eid}: no such task"))?;
+        let v = if matches!(verdict, "done" | "failed" | "stuck" | "split") { verdict } else { "stuck" };
+        let n = t.runs + 1;
+        let res = result_eid(&t.goal, &t.key, n);
+        let receipt = head(detail, 600);
+        let label = if t.title.is_empty() { eid.to_string() } else { t.title.clone() };
+        let name = format!("{v} {label}");
+        self.results.insert(res.clone(), TaskResult { name, task: eid.into(), goal: goal_eid(&t.goal), outcome: v.into(), receipt: receipt.clone(), session: session.map(str::to_string), ts: now() });
+        let mut t = t;
+        t.runs = n;
+        t.continues = 0;
+        t.result = Some(res);
+        t.receipt = Some(receipt);
+        t.ended_ts = Some(now());
+        t.status = v.into();
+        let goal = t.goal.clone();
+        let has_children = self.tasks.values().any(|x| x.parent.as_deref() == Some(eid));
+        self.tasks.insert(eid.into(), t);
+        if matches!(v, "done" | "failed" | "stuck") || (v == "split" && !has_children) {
+            if let Some(g) = self.goals.get_mut(&goal) { g.replan = Some(format!("task {eid} {v}")); }
+        }
+        self.settle_splits(&goal);
+        self.recompute(&goal);
+        self.save()
+    }
+
+    /// A split task ends when every sub-task has ended done or dropped; it is done when one is done (goalgraph's
+    /// `close-split`), and its own parent is settled next.
+    fn settle_splits(&mut self, goal: &str) {
+        loop {
+            let mut changed = false;
+            let split: Vec<String> = self.tasks.iter().filter(|(_, t)| t.goal == goal && t.status == "split").map(|(e, _)| e.clone()).collect();
+            for eid in split {
+                let kids: Vec<String> = self.tasks.values().filter(|t| t.parent.as_deref() == Some(eid.as_str())).map(|t| t.status.clone()).collect();
+                if kids.is_empty() || !kids.iter().all(|s| matches!(s.as_str(), "done" | "dropped")) { continue }
+                let any_done = kids.iter().any(|s| s == "done");
+                if let Some(p) = self.tasks.get_mut(&eid) {
+                    p.receipt = Some(if any_done { "its sub-tasks are done".into() } else { "all its sub-tasks were dropped".into() });
+                    p.status = if any_done { "done" } else { "dropped" }.into();
+                    p.ended_ts = Some(now());
+                    changed = true;
+                }
+                if any_done {
+                    if let Some(g) = self.goals.get_mut(goal) { g.replan = Some(format!("task {eid} done")); }
+                }
+            }
+            if !changed { break }
+        }
+    }
+
+    fn save(&self) -> Result<(), String> {
+        let path = &self.path;
+        if path.as_os_str().is_empty() { return Err("the goals state has no store path".into()); }
+        if let Some(dir) = path.parent() { fs::create_dir_all(dir).map_err(|e| format!("{}: cannot make the folder: {e}", dir.display()))?; }
+        let text = serde_json::to_string(self).map_err(|e| e.to_string())?;
+        let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+        fs::write(&tmp, text).map_err(|e| format!("{}: cannot write: {e}", tmp.display()))?;
+        fs::rename(&tmp, path).map_err(|e| { let _ = fs::remove_file(&tmp); format!("{}: cannot replace: {e}", path.display()) })
+    }
+
+    /// The cells to publish: one entity per goal/task/wait/decision, with the properties the reactor, the page and Memo read.
+    pub fn rows(&self) -> BTreeMap<String, Map<String, J>> {
+        let now = now();
+        let mut out = BTreeMap::new();
+        for (k, g) in &self.goals {
+            let mut p = Map::new();
+            p.insert("text".into(), json!(g.text)); p.insert("status".into(), json!(g.status)); p.insert("parked".into(), json!(g.parked));
+            if let Some(n) = g.max_plans { p.insert("max_plans".into(), json!(n)); }
+            p.insert("plan_calls".into(), json!(g.plan_calls));
+            if let Some(v) = &g.plan { p.insert("plan".into(), v.clone()); }
+            if let Some(v) = &g.plan_result { p.insert("plan_result".into(), v.clone()); }
+            if let Some(v) = &g.replan { p.insert("replan".into(), json!(v)); }
+            if let Some(v) = &g.planned_replan { p.insert("planned_replan".into(), json!(v)); }
+            if let Some(v) = &g.plan_prompt { p.insert("plan_prompt".into(), json!(v)); }
+            if let Some(v) = &g.plan_msg { p.insert("plan_msg".into(), json!(v)); }
+            if let Some(v) = g.plan_asked_ts { p.insert("plan_asked_ts".into(), json!(v)); }
+            if let Some(v) = &g.plan_called { p.insert("plan_called".into(), json!(v)); }
+            if let Some(v) = &g.plan_chat { p.insert("plan_chat".into(), json!(v)); }
+            if let Some(v) = &g.idled { p.insert("idled".into(), json!(v)); }
+            if let Some(v) = &g.claim { p.insert("claim".into(), json!(v)); }
+            if let Some(v) = &g.report { p.insert("report".into(), json!(v)); }
+            if let Some(v) = g.reported_ts { p.insert("reported_ts".into(), json!(v)); }
+            if let Some(v) = &g.reported_graph { p.insert("reported_graph".into(), json!(v)); }
+            if let Some(v) = g.report_handled_ts { p.insert("report_handled_ts".into(), json!(v)); }
+            if let Some(v) = &g.tell { p.insert("tell".into(), json!(v)); }
+            p.insert("moving".into(), json!(self.moving(k, now)));
+            p.insert("at".into(), json!(g.at));
+            out.insert(goal_eid(k), p);
+        }
+        for (e, t) in &self.tasks {
+            let mut p = Map::new();
+            p.insert("goal".into(), json!(goal_eid(&t.goal))); p.insert("key".into(), json!(t.key)); p.insert("title".into(), json!(t.title)); p.insert("text".into(), json!(t.text)); p.insert("status".into(), json!(t.status));
+            p.insert("deps".into(), json!(t.deps)); p.insert("blocks".into(), json!(t.blocks)); p.insert("open_blockers".into(), json!(t.deps.len()));
+            if let Some(v) = &t.parent { p.insert("parent".into(), json!(v)); }
+            if t.redo { p.insert("redo".into(), json!(true)); }
+            if let Some(v) = &t.finish { p.insert("finish".into(), v.clone()); }
+            if let Some(v) = &t.receipt { p.insert("receipt".into(), json!(v)); }
+            if let Some(v) = &t.worker_msg { p.insert("worker_msg".into(), json!(v)); }
+            if t.runs > 0 { p.insert("runs".into(), json!(t.runs)); }
+            if let Some(v) = &t.result { p.insert("result".into(), json!(v)); }
+            if let Some(v) = t.started_ts { p.insert("started_ts".into(), json!(v)); }
+            if let Some(v) = t.ended_ts { p.insert("ended_ts".into(), json!(v)); }
+            if let Some(v) = &t.carry { p.insert("carry".into(), json!(v)); }
+            out.insert(e.clone(), p);
+        }
+        for (e, w) in &self.waits {
+            let mut p = Map::new();
+            p.insert("goal".into(), json!(goal_eid(&w.goal))); p.insert("key".into(), json!(w.key)); p.insert("title".into(), json!(w.title)); p.insert("status".into(), json!(w.status));
+            p.insert("condition".into(), w.condition.clone()); p.insert("every_s".into(), json!(w.every_s)); p.insert("deadline_min".into(), json!(w.deadline_min));
+            p.insert("deps".into(), json!(w.deps)); p.insert("blocks".into(), json!(w.blocks));
+            if let Some(v) = w.armed_ts { p.insert("armed_ts".into(), json!(v)); }
+            if let Some(v) = w.ended_ts { p.insert("ended_ts".into(), json!(v)); }
+            if let Some(v) = w.last_check_ts { p.insert("last_check_ts".into(), json!(v)); }
+            if let Some(v) = &w.last_check_result { p.insert("last_check_result".into(), json!(v)); }
+            if let Some(v) = &w.receipt { p.insert("receipt".into(), json!(v)); }
+            if let Some(v) = &w.escalate { p.insert("escalate".into(), json!(v)); }
+            out.insert(e.clone(), p);
+        }
+        for (e, d) in &self.decisions {
+            let mut p = Map::new();
+            p.insert("goal".into(), json!(goal_eid(&d.goal))); p.insert("key".into(), json!(d.key)); p.insert("name".into(), json!(d.name)); p.insert("summary".into(), json!(d.summary)); p.insert("status".into(), json!(d.status));
+            p.insert("deps".into(), json!(d.deps)); p.insert("blocks".into(), json!(d.blocks));
+            out.insert(e.clone(), p);
+        }
+        for (e, r) in &self.results {
+            let mut p = Map::new();
+            p.insert("name".into(), json!(r.name)); p.insert("task".into(), json!(r.task)); p.insert("goal".into(), json!(r.goal));
+            p.insert("outcome".into(), json!(r.outcome)); p.insert("receipt".into(), json!(r.receipt)); p.insert("ts".into(), json!(r.ts));
+            if let Some(v) = &r.session { p.insert("session".into(), json!(v)); }
+            out.insert(e.clone(), p);
+        }
+        out
+    }
+
+    /// The blocked-goal rule: only owed/running tasks (a run over 15 minutes is stalled), armed waits and open decisions are
+    /// moving. An open task/wait is represented by its blockers, so a goal blocked by a failed/stuck task or failed wait is
+    /// not "moving forever".
+    fn moving(&self, goal: &str, now: f64) -> bool {
+        self.tasks.values().any(|t| t.goal == goal && (t.status == "owed" || (t.status == "running" && now - t.started_ts.unwrap_or(now) <= 900.0)))
+            || self.waits.values().any(|w| w.goal == goal && w.status == "armed")
+            || self.decisions.values().any(|d| d.goal == goal && d.status == "open")
+    }
+}
+
+fn task_eid_key(goal: &str, key: &str) -> String { format!("{NS}::Task:{goal}:{key}") }
+
+fn default_plan() -> Plan {
+    Plan { tasks: vec![
+        TaskSpec { key: "plan".into(), title: Some("Plan this goal".into()), detail: Some("Read the goal and write a concrete plan back onto the goal (the plan property), then end with DONE.".into()), text: None, after: vec![], blocks: vec![], parent: None, redo: false },
+        TaskSpec { key: "implement".into(), title: Some("Implement the plan".into()), detail: Some("Do the plan; end with DONE and a receipt, or FAILED/STUCK/SPLIT.".into()), text: None, after: vec!["plan".into()], blocks: vec![], parent: None, redo: false },
+        TaskSpec { key: "update".into(), title: Some("Record the outcome".into()), detail: Some("Record what changed, update the goal, and close it; end with DONE.".into()), text: None, after: vec!["implement".into()], blocks: vec![], parent: None, redo: false },
+    ], waits: vec![], cards: vec![], drop: vec![] }
+}
+
+fn validate_plan(p: &Plan, s: &State, goal: &str) -> Result<(), String> {
+    let mut keys = HashSet::new();
+    for k in p.tasks.iter().map(|t| &t.key).chain(p.waits.iter().map(|w| &w.key)).chain(p.cards.iter().map(|c| &c.key)) {
+        if !key_ok(k) { return Err(format!("plan: `{k}`: a key is letters, digits, _ . - (no colon)")) }
+        if !keys.insert(k.clone()) { return Err(format!("plan: `{k}` is listed twice")) }
+    }
+    let mut kinds: HashMap<String, String> = HashMap::new();
+    for t in &p.tasks { kinds.insert(t.key.clone(), task_eid(goal, &t.key)); }
+    for w in &p.waits { kinds.insert(w.key.clone(), wait_eid(goal, &w.key)); }
+    for c in &p.cards { kinds.insert(c.key.clone(), card_eid(goal, &c.key)); }
+    for (e, t) in s.tasks.iter().filter(|(_, t)| t.goal == goal) { kinds.entry(t.key.clone()).or_insert_with(|| e.clone()); }
+    for (e, w) in s.waits.iter().filter(|(_, w)| w.goal == goal) { kinds.entry(w.key.clone()).or_insert_with(|| e.clone()); }
+    for (e, d) in s.decisions.iter().filter(|(_, d)| d.goal == goal) { kinds.entry(d.key.clone()).or_insert_with(|| e.clone()); }
+    let node = |k: &str| if k.contains(':') { k.to_string() } else { kinds.get(k).cloned().unwrap_or_else(|| task_eid(goal, k)) };
+    let mut edges: Vec<(String, String)> = Vec::new();
+    for t in &p.tasks {
+        if t.title.as_deref().unwrap_or("").trim().is_empty() && t.text.as_deref().unwrap_or("").trim().is_empty() && t.detail.as_deref().unwrap_or("").trim().is_empty() { return Err(format!("plan: task `{}` needs a title or text", t.key)) }
+        for a in t.after.iter().chain(t.blocks.iter()) { if !a.contains(':') && !keys.contains(a) && !kinds.contains_key(a) { return Err(format!("plan: task `{}` names `{a}`, which is not in the plan", t.key)) } }
+        for a in &t.after { edges.push((node(a), task_eid(goal, &t.key))); }
+        for b in &t.blocks { edges.push((task_eid(goal, &t.key), node(b))); }
+    }
+    for w in &p.waits {
+        if !w.condition.is_object() || w.every_s < 10 || w.deadline_min == 0 { return Err(format!("plan: wait `{}` needs a condition {{field, prop, equals}}, every_s (at least 10) and deadline_min (above 0)", w.key)) }
+        for a in w.after.iter().chain(w.blocks.iter()) { if !a.contains(':') && !keys.contains(a) && !kinds.contains_key(a) { return Err(format!("plan: wait `{}` names `{a}`, which is not in the plan", w.key)) } }
+        for a in &w.after { edges.push((node(a), wait_eid(goal, &w.key))); }
+        for b in &w.blocks { edges.push((wait_eid(goal, &w.key), node(b))); }
+    }
+    for c in &p.cards {
+        for a in c.after.iter().chain(c.blocks.iter()) { if !a.contains(':') && !keys.contains(a) && !kinds.contains_key(a) { return Err(format!("plan: card `{}` names `{a}`, which is not in the plan", c.key)) } }
+        for a in &c.after { edges.push((node(a), card_eid(goal, &c.key))); }
+        for b in &c.blocks { edges.push((card_eid(goal, &c.key), node(b))); }
+    }
+    for (e, t) in s.tasks.iter().filter(|(_, t)| t.goal == goal) { for b in &t.blocks { edges.push((e.clone(), b.clone())); } }
+    for (e, w) in s.waits.iter().filter(|(_, w)| w.goal == goal) { for b in &w.blocks { edges.push((e.clone(), b.clone())); } }
+    for (e, d) in s.decisions.iter().filter(|(_, d)| d.goal == goal) { for b in &d.blocks { edges.push((e.clone(), b.clone())); } }
+    let mut g: HashMap<String, Vec<String>> = HashMap::new();
+    let mut nodes: HashSet<String> = HashSet::new();
+    for (a, b) in edges { g.entry(a.clone()).or_default().push(b.clone()); nodes.insert(a); nodes.insert(b); }
+    let mut st: HashMap<String, u8> = HashMap::new();
+    fn dfs(n: &str, edges: &HashMap<String, Vec<String>>, st: &mut HashMap<String, u8>) -> Result<(), String> {
+        match st.get(n) { Some(1) => return Err(format!("plan: a cycle reaches `{n}`")), Some(2) => return Ok(()), _ => {} }
+        st.insert(n.into(), 1);
+        for d in edges.get(n).into_iter().flatten() { dfs(d, edges, st)?; }
+        st.insert(n.into(), 2); Ok(())
+    }
+    for n in &nodes { dfs(n, &g, &mut st)?; }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    fn tmp() -> PathBuf {
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!("goals-state-{}-{}-{}", std::process::id(), n, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()))
+    }
+
+    fn open() -> (PathBuf, State) { let p = tmp(); let s = State::open(&p).unwrap(); (p, s) }
+
+    #[test]
+    fn a_goal_without_a_plan_gets_the_default_three_tasks_and_survives_a_reload() {
+        let (p, mut s) = open();
+        s.apply("goals::Goal:g", "create", &json!({"text": "ship it"})).unwrap();
+        let g = &s.goals["g"];
+        assert_eq!(g.status, "open");
+        assert_eq!(s.tasks.len(), 3);
+        assert_eq!(s.tasks["goals::Task:g:plan"].status, "owed");
+        assert_eq!(s.tasks["goals::Task:g:implement"].status, "open");
+        let r = State::open(&p).unwrap();
+        assert_eq!(r.goals["g"].text, "ship it");
+        assert_eq!(r.tasks.len(), 3, "the default plan is durable");
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn a_plan_is_validated_whole_and_a_bad_cycle_changes_nothing() {
+        let (_p, mut s) = open();
+        let bad = json!({"plan": {"tasks": [{"key":"a","text":"a","after":["b"]},{"key":"b","text":"b","after":["a"]}]}, "text":"x"});
+        let e = s.apply("goals::Goal:g", "create", &bad).unwrap_err();
+        assert!(e.contains("cycle"), "{e}");
+        assert!(!s.goals.contains_key("g"), "a refused plan creates nothing");
+    }
+
+    #[test]
+    fn a_supplied_plan_and_readiness_are_applied() {
+        let (_p, mut s) = open();
+        let plan = json!({"plan": {"tasks": [{"key":"a","text":"a"},{"key":"b","text":"b","after":["a"]},{"key":"c","text":"c","blocks":["b"]}]}, "text":"x", "max_plans": 2});
+        s.apply("goals::Goal:g", "create", &plan).unwrap();
+        assert_eq!(s.tasks["goals::Task:g:a"].status, "owed");
+        assert_eq!(s.tasks["goals::Task:g:b"].status, "open");
+        assert_eq!(s.tasks["goals::Task:g:c"].status, "owed", "blocks b: c is owed, b waits on c");
+        s.tasks.get_mut("goals::Task:g:a").unwrap().status = "done".into();
+        s.tasks.get_mut("goals::Task:g:c").unwrap().status = "done".into();
+        s.recompute("g");
+        assert_eq!(s.tasks["goals::Task:g:b"].status, "owed", "both a and c are finished");
+    }
+
+    #[test]
+    fn a_refused_write_does_not_change_the_goal() {
+        let (_p, mut s) = open();
+        s.apply("goals::Goal:g", "create", &json!({"text": "x"})).unwrap();
+        assert!(s.apply("goals::Goal:g", "status", &json!("closed")).is_err());
+        assert_eq!(s.goals["g"].status, "open");
+        assert!(s.apply("other::Goal:g", "text", &json!("x")).is_err());
+    }
+
+    #[test]
+    fn a_taken_task_runs_and_its_done_verdict_unblocks_the_next_task() {
+        let (p, mut s) = open();
+        s.apply("goals::Goal:g", "create", &json!({"text": "x"})).unwrap();
+        let e = s.pump(1).unwrap().expect("the plan task is owed");
+        assert_eq!(e, "goals::Task:g:plan");
+        assert_eq!(s.tasks[&e].status, "running");
+        s.worker_reply(&e, "read the goal\nDONE wrote the plan", Some("sess-1")).unwrap();
+        assert_eq!(s.tasks[&e].status, "done");
+        assert_eq!(s.tasks[&e].receipt.as_deref(), Some("wrote the plan"));
+        assert_eq!(s.tasks["goals::Task:g:implement"].status, "owed", "finishing unblocks the next task");
+        let r = State::open(&p).unwrap();
+        let res = r.results["goals::Result:g:plan:1"].clone();
+        assert_eq!(res.outcome, "done");
+        assert_eq!(res.receipt, "wrote the plan");
+        assert_eq!(res.session.as_deref(), Some("sess-1"));
+        assert_eq!(res.task, "goals::Task:g:plan");
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn a_reply_without_a_verdict_continues_twice_then_ends_stuck() {
+        let (_p, mut s) = open();
+        s.apply("goals::Goal:g", "create", &json!({"text": "x"})).unwrap();
+        let e = s.pump(1).unwrap().unwrap();
+        s.worker_reply(&e, "still working", None).unwrap();
+        assert_eq!(s.tasks[&e].status, "owed");
+        assert_eq!(s.tasks[&e].continues, 1);
+        assert_eq!(s.tasks[&e].carry.as_deref(), Some("still working"));
+        s.take(&e).unwrap();
+        s.worker_reply(&e, "still working again", None).unwrap();
+        assert_eq!(s.tasks[&e].continues, 2);
+        s.take(&e).unwrap();
+        s.worker_reply(&e, "no verdict at all", None).unwrap();
+        assert_eq!(s.tasks[&e].status, "stuck");
+        assert!(s.tasks[&e].receipt.as_deref().unwrap().contains("without DONE"));
+        let res = s.results.values().next().unwrap();
+        assert_eq!(res.outcome, "stuck");
+    }
+
+    #[test]
+    fn a_running_task_is_reowed_and_a_full_pool_takes_nothing() {
+        let (_p, mut s) = open();
+        let plan = json!({"plan": {"tasks": [{"key":"a","text":"a"},{"key":"b","text":"b"}]}, "text":"x"});
+        s.apply("goals::Goal:g", "create", &plan).unwrap();
+        let a = s.pump(1).unwrap().unwrap();
+        assert_eq!(a, "goals::Task:g:a");
+        assert!(s.pump(1).unwrap().is_none(), "the slot is full");
+        s.reowe(&a).unwrap();
+        assert_eq!(s.tasks[&a].status, "owed");
+        assert_eq!(s.pump(2).unwrap().as_deref(), Some("goals::Task:g:a"));
+    }
+
+    #[test]
+    fn a_split_parent_closes_when_its_sub_task_is_done() {
+        let (_p, mut s) = open();
+        let plan = json!({"plan": {"tasks": [{"key":"p","text":"parent"},{"key":"c","text":"child","parent":"p"}]}, "text":"x"});
+        s.apply("goals::Goal:g", "create", &plan).unwrap();
+        assert_eq!(s.tasks["goals::Task:g:p"].status, "split");
+        let c = s.pump(1).unwrap().expect("the sub-task is owed");
+        assert_eq!(c, "goals::Task:g:c");
+        s.worker_reply(&c, "DONE did the child work", None).unwrap();
+        assert_eq!(s.tasks["goals::Task:g:p"].status, "done");
+        assert_eq!(s.tasks["goals::Task:g:p"].receipt.as_deref(), Some("its sub-tasks are done"));
+    }
+
+    #[test]
+    fn boot_sends_a_running_task_back_to_the_pool() {
+        let (p, mut s) = open();
+        s.apply("goals::Goal:g", "create", &json!({"text": "x"})).unwrap();
+        let e = s.pump(1).unwrap().unwrap();
+        assert_eq!(s.tasks[&e].status, "running");
+        drop(s);
+        let r = State::open(&p).unwrap();
+        assert_eq!(r.tasks[&e].status, "owed");
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn finishing_a_task_asks_the_goal_to_replan_and_a_plan_answers_it() {
+        let (_p, mut s) = open();
+        s.apply("goals::Goal:g", "create", &json!({"text": "x"})).unwrap();
+        let e = s.pump(1).unwrap().unwrap();
+        s.worker_reply(&e, "DONE wrote it", None).unwrap();
+        assert_eq!(s.goals["g"].replan.as_deref(), Some("task goals::Task:g:plan done"));
+        s.apply("goals::Goal:g", "plan", &json!({"tasks":[{"key":"next","text":"next"}]})).unwrap();
+        assert_eq!(s.goals["g"].planned_replan.as_deref(), Some("task goals::Task:g:plan done"), "the plan answers the replan");
+    }
+
+    #[test]
+    fn a_wait_that_holds_is_done_and_unblocks_its_task() {
+        let (_p, mut s) = open();
+        let plan = json!({"plan": {"tasks": [{"key":"b","text":"b","after":["w"]}],
+            "waits": [{"key":"w","title":"ci","condition":{"field":"X","prop":"status","equals":"green"},"every_s":10,"deadline_min":1}]}, "text":"x"});
+        s.apply("goals::Goal:g", "create", &plan).unwrap();
+        let w = "goals::Wait:g:w";
+        assert_eq!(s.waits[w].status, "armed");
+        assert_eq!(s.tasks["goals::Task:g:b"].status, "open");
+        let t = s.waits[w].armed_ts.unwrap();
+        s.check_wait(w, &json!("green"), t + 10.0).unwrap();
+        assert_eq!(s.waits[w].status, "done");
+        assert_eq!(s.tasks["goals::Task:g:b"].status, "owed");
+    }
+
+    #[test]
+    fn a_wait_past_its_deadline_fails_and_asks_for_a_replan() {
+        let (_p, mut s) = open();
+        let plan = json!({"plan": {"waits": [{"key":"w","title":"ci","condition":{"field":"X","prop":"status","equals":"green"},"every_s":10,"deadline_min":1}]}, "text":"x"});
+        s.apply("goals::Goal:g", "create", &plan).unwrap();
+        let w = "goals::Wait:g:w";
+        let t = s.waits[w].armed_ts.unwrap();
+        s.check_wait(w, &json!("red"), t + 61.0).unwrap();
+        assert_eq!(s.waits[w].status, "failed");
+        assert!(s.waits[w].receipt.as_deref().unwrap().contains("unmet after 1 min"));
+        assert!(s.waits[w].escalate.is_some());
+        assert_eq!(s.goals["g"].replan.as_deref(), Some("wait goals::Wait:g:w failed"));
+    }
+
+    #[test]
+    fn a_quiet_goal_reports_once() {
+        let (_p, mut s) = open();
+        s.apply("goals::Goal:g", "create", &json!({"text": "x"})).unwrap();
+        assert!(s.report_due("g", now()).is_none(), "the plan task is owed");
+        for e in ["goals::Task:g:plan", "goals::Task:g:implement", "goals::Task:g:update"] {
+            s.take(e).unwrap();
+            s.worker_reply(e, "DONE did it", None).unwrap();
+        }
+        assert!(s.report_due("g", now()).is_none(), "the last replan is unanswered");
+        let g = s.goals.get_mut("g").unwrap();
+        g.planned_replan = g.replan.clone();
+        let text = s.report("g", now()).unwrap().expect("quiet now");
+        assert!(text.contains("nothing moving"), "{text}");
+        assert!(s.report("g", now()).unwrap().is_none(), "the same graph is not told twice");
+    }
+
+    #[test]
+    fn a_replan_keeps_existing_state_and_only_reruns_stuck_or_redo() {
+        let (_p, mut s) = open();
+        s.apply("goals::Goal:g", "create", &json!({"plan": {"tasks": [{"key":"a","text":"a"},{"key":"b","text":"b","after":["a"]}]}, "text":"x"})).unwrap();
+        let a = "goals::Task:g:a";
+        s.take(a).unwrap();
+        s.worker_reply(a, "DONE did a", None).unwrap();
+        assert_eq!(s.tasks[a].status, "done");
+        assert_eq!(s.tasks["goals::Task:g:b"].status, "owed");
+        s.apply("goals::Goal:g", "plan", &json!({"tasks":[{"key":"a","text":"a"},{"key":"b","text":"b","after":["a"]},{"key":"c","text":"c","after":["b"]}]})).unwrap();
+        assert_eq!(s.tasks[a].status, "done", "a listed again keeps its state");
+        assert_eq!(s.tasks["goals::Task:g:b"].status, "owed", "an owed task is not demoted");
+        assert_eq!(s.tasks["goals::Task:g:c"].status, "open");
+        assert_eq!(s.tasks["goals::Task:g:b"].deps, vec!["goals::Task:g:a".to_string()]);
+        assert_eq!(s.tasks["goals::Task:g:c"].deps, vec!["goals::Task:g:b".to_string()]);
+        s.apply("goals::Goal:g", "plan", &json!({"tasks":[{"key":"a","text":"a","redo":true}]})).unwrap();
+        assert_eq!(s.tasks[a].status, "owed", "redo runs a done task again");
+    }
+
+    #[test]
+    fn a_plan_that_closes_a_cycle_through_an_earlier_plan_is_refused() {
+        let (_p, mut s) = open();
+        s.apply("goals::Goal:g", "create", &json!({"plan": {"tasks": [{"key":"a","text":"a"},{"key":"b","text":"b","after":["a"]}]}, "text":"x"})).unwrap();
+        let e = s.apply("goals::Goal:g", "plan", &json!({"tasks":[{"key":"a","text":"a","after":["b"]}]})).unwrap_err();
+        assert!(e.contains("cycle"), "{e}");
+        assert_eq!(s.tasks["goals::Task:g:a"].status, "owed", "the refused plan changed nothing");
+        assert_eq!(s.tasks["goals::Task:g:b"].status, "open");
+    }
+
+    #[test]
+    fn an_idle_goal_calls_the_planner_once_and_its_reply_answers_the_reason() {
+        let (_p, mut s) = open();
+        s.apply("goals::Goal:g", "create", &json!({"text":"x","plan":{"tasks":[],"waits":[],"cards":[]}})).unwrap();
+        assert!(s.plan_due("g").is_none(), "nothing pending yet");
+        s.tick(1.0).unwrap();
+        let reason = s.goals["g"].replan.clone().expect("the reflex asked");
+        assert!(reason.starts_with("idle "), "{reason}");
+        assert_eq!(s.goals["g"].plan_calls, 2, "the supplied plan was pass 1, the reflex pass 2");
+        assert_eq!(s.goals["g"].plan_called.as_deref(), Some(reason.as_str()));
+        assert!(s.goals["g"].plan_prompt.as_deref().unwrap().contains("You are the PLANNER for goal"));
+        assert!(s.plan_due("g").is_some());
+        let calls = s.goals["g"].plan_calls;
+        s.tick(2.0).unwrap();
+        assert_eq!(s.goals["g"].plan_calls, calls, "a pending reason is called once");
+        s.planner_reply("g", "PLANNED k1\nFULFILLED all green").unwrap();
+        assert_eq!(s.goals["g"].claim.as_deref(), Some("all green"));
+        assert_eq!(s.goals["g"].planned_replan.as_deref(), Some(reason.as_str()));
+        assert!(s.plan_due("g").is_none(), "the reason is answered");
+    }
+
+    #[test]
+    fn the_planner_ceiling_stops_a_call() {
+        let (_p, mut s) = open();
+        s.apply("goals::Goal:g", "create", &json!({"text":"x","max_plans":1,"plan":{"tasks":[],"waits":[],"cards":[]}})).unwrap();
+        s.tick(1.0).unwrap();
+        assert_eq!(s.goals["g"].plan_calls, 1, "max_plans 1 is already used");
+        assert!(s.goals["g"].replan.is_none(), "a capped goal is not called");
+        assert!(s.plan_due("g").is_none());
+    }
+
+    #[test]
+    fn a_planner_pass_lost_at_boot_is_asked_again() {
+        let (p, mut s) = open();
+        s.apply("goals::Goal:g", "create", &json!({"text":"x","plan":{"tasks":[],"waits":[],"cards":[]}})).unwrap();
+        s.tick(1.0).unwrap();
+        assert_eq!(s.goals["g"].plan_calls, 2);
+        s.goals.get_mut("g").unwrap().plan_msg = Some("lane-1".into());
+        s.save().unwrap();
+        drop(s);
+        let r = State::open(&p).unwrap();
+        assert!(r.goals["g"].plan_msg.is_none(), "the lost lane is dropped");
+        assert_eq!(r.goals["g"].plan_calls, 3, "the lost pass is asked again");
+        assert!(r.goals["g"].plan_prompt.is_some());
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn a_pending_reason_is_taken_once_and_worker_text_names_the_task() {
+        let (_p, mut s) = open();
+        s.apply("goals::Goal:g", "create", &json!({"text":"x","plan":{"tasks":[],"waits":[],"cards":[]}})).unwrap();
+        assert!(s.begin_plan(1.0).unwrap().is_none(), "no reason yet");
+        s.tick(1.0).unwrap();
+        let (goal, prompt) = s.begin_plan(2.0).unwrap().expect("the planner is due");
+        assert_eq!(goal, "g");
+        assert!(prompt.contains("PLANNER for goal"));
+        assert!(s.begin_plan(3.0).unwrap().is_none(), "a turn is in flight");
+        s.planner_reply("g", "UNCHANGED nothing to do").unwrap();
+        assert!(s.begin_plan(4.0).unwrap().is_none(), "the reason is answered");
+
+        let (_p2, mut w) = open();
+        w.apply("goals::Goal:h", "create", &json!({"text":"x"})).unwrap();
+        let t = w.pump(1).unwrap().unwrap();
+        let text = w.worker_text(&t).unwrap();
+        assert!(text.contains(&t) && text.contains("You are a WORKER"), "{text}");
+        assert!(text.contains("DONE"), "the verdict format is in the prompt");
+    }
+
+    #[test]
+    fn a_forwarded_create_makes_a_goal_and_a_null_death_removes_it() {
+        let (_p, mut s) = open();
+        let birth = json!({"cls":"Goal","props":{"text":"ship it","max_plans":2}});
+        s.apply("goals::Goal:g", "", &birth).unwrap();
+        assert_eq!(s.goals["g"].text, "ship it");
+        assert_eq!(s.goals["g"].max_plans, Some(2));
+        assert_eq!(s.tasks.len(), 3, "the default plan is seeded");
+        s.apply("goals::Goal:g", "", &J::Null).unwrap();
+        assert!(!s.goals.contains_key("g"));
+        assert!(s.tasks.is_empty(), "the goal's nodes go with it");
+    }
+
+    #[test]
+    fn the_first_property_write_makes_the_goal_without_a_default_plan() {
+        let (_p, mut s) = open();
+        s.apply("goals::Goal:g", "text", &json!("ship it")).unwrap();
+        assert_eq!(s.goals["g"].text, "ship it");
+        assert!(s.tasks.is_empty(), "an explicit plan can still follow; nothing was seeded");
+        s.apply("goals::Goal:g", "max_plans", &json!(2)).unwrap();
+        assert_eq!(s.goals["g"].max_plans, Some(2));
+        s.apply("goals::Goal:g", "plan", &json!({"tasks":[{"key":"a","text":"a"}]})).unwrap();
+        assert_eq!(s.tasks["goals::Task:g:a"].status, "owed");
+    }
+}
