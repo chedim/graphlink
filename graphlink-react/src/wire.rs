@@ -8,7 +8,7 @@ pub struct Msg { pub role: String, pub content: String, pub tool_calls: Option<J
 
 /// The body of one call. The API keeps nothing, so every call carries the whole history. The seat's assistant calls have no ids and the API wants one per call and the same on the tool
 /// message that answers it: the ids are made here, `call_<message index>_<call index>`, and each `tool` message takes the next id not yet answered (the seat writes the results in the order of the calls).
-pub fn build_body(model: &str, msgs: &[Msg], specs: &[J], max_new: Option<u64>) -> Result<J, String> {
+pub fn build_body(model: &str, msgs: &[Msg], specs: &[J], max_new: Option<u64>, reasoning: Option<&J>) -> Result<J, String> {
     let mut out: Vec<J> = Vec::new();
     let mut pending: std::collections::VecDeque<String> = Default::default();
     for (i, m) in msgs.iter().enumerate() {
@@ -39,6 +39,7 @@ pub fn build_body(model: &str, msgs: &[Msg], specs: &[J], max_new: Option<u64>) 
     body.insert("stream_options".into(), json!({"include_usage": true}));
     if !specs.is_empty() { body.insert("tools".into(), J::Array(specs.to_vec())); }
     if let Some(n) = max_new { body.insert("max_tokens".into(), json!(n)); }
+    if let Some(r) = reasoning { body.insert("reasoning".into(), r.clone()); }
     Ok(J::Object(body))
 }
 

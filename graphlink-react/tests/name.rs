@@ -34,7 +34,7 @@ fn the_user_message_carries_the_local_mind_window_as_memory() {
 #[test]
 fn the_ports_are_subscribed_for_their_receipts_but_not_fetch() {
     let subs = subscriptions("react");
-    for p in ["Command:", "File:", "Dir:", "SqlSource:", "SqlQuery:", "Channel:", "Cron:"] {
+    for p in ["File:", "Dir:", "SqlSource:", "SqlQuery:", "Cron:"] {
         assert!(subs.iter().any(|(x, props)| x == p && props.is_none()), "{p} is subscribed with all props, so a driver's receipt wakes the mind");
     }
     // NOT `Fetch:`: the seat's OWN SemText/embed machinery drives `Fetch:embed`/`Fetch:recall:*`, so subscribing `Fetch:` would wake the mind on every embedding and recall call (the churn

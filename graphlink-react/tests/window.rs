@@ -1,7 +1,7 @@
 //! What the mind shows the model (#1143): the seat's changes GROUPED by entity and then by cause, with the shell's answers on top, the
 //! CONVERSATION (both sides, so the mind sees its own answers and does not forget it replied), and the chat's "waiting" line. The chat's
 //! per-prop rows are not shown as changes (the conversation is context); the mind's own clifflets are neither a fresh change nor shown.
-use graphlink_react::handler::{tools, wrap_literal, already_answered, conversation_from, fresh, message_run, owed_from, person_messages, render_shell, visible, wakes, window, SYS};
+use graphlink_react::handler::{tools, wrap_literal, already_answered, conversation_from, fresh, message_run, owed_from, person_messages, turn_cap_hit, turn_caps, visible, wakes, window, window_capped, SYS};
 use serde_json::json;
 
 fn row(eid: &str, prop: &str, new: serde_json::Value, by: &str) -> serde_json::Value { json!({"eid": eid, "prop": prop, "new": new, "by": by, "seq": 1}) }
@@ -80,22 +80,13 @@ fn a_late_reactor_line_does_not_hide_a_newer_person_message_after_boot() {
 }
 
 #[test]
-fn the_shell_answer_is_rendered_with_rc_stdout_stderr() {
-    let s = render_shell(&json!({"id": "c1", "seq": 1, "out": "/tmp\n", "err": "warn\n", "rc": 0}));
-    assert!(s.contains("rc=0") && s.contains("-- stdout:") && s.contains("/tmp") && s.contains("-- stderr:") && s.contains("warn"), "{s}");
-    let empty = render_shell(&json!({"id": "c2", "rc": 1}));
-    assert!(!empty.contains("stdout") && !empty.contains("stderr") && empty.contains("rc=1"), "no output lines when empty: {empty}");
-}
-
-#[test]
-fn the_contract_tells_the_model_to_run_a_shell_command_through_a_Command_port() {
-    assert!(SYS.contains("TO RUN A SHELL COMMAND, YOU DO IT YOURSELF"), "it says the agent runs it: {SYS}");
-    assert!(SYS.contains("Command:shell") && SYS.contains("do NOT make a Command per command"), "it reuses ONE shell port: {SYS}");
-    assert!(SYS.contains("Command:") && SYS.contains("run_result"), "via a Command port's run + run_result: {SYS}");
-    assert!(SYS.contains("'cmd'") || SYS.contains("cmd"), "the run value carries cmd: {SYS}");
+fn the_contract_tells_the_model_to_run_a_process_not_a_shell() {
+    assert!(SYS.contains("THERE IS NO SHELL"), "it says there is no shell: {SYS}");
+    assert!(SYS.contains("os::Process:") && SYS.contains("spawn") && SYS.contains("argv"), "it launches a Process by argv: {SYS}");
+    assert!(SYS.contains("never `sh -c`") && SYS.contains("never a shell string"), "it forbids a shell string: {SYS}");
+    assert!(!SYS.contains("Command:shell"), "no shell port: {SYS}");
     assert!(SYS.contains("Help:c1f"), "it points to Help:c1f: {SYS}");
-    assert!(SYS.contains("NEVER tell the person to run"), "it forbids delegating to the person: {SYS}");
-    assert!(SYS.contains("do not read the OS peer"), "it warns against the OS shell: {SYS}");
+    assert!(SYS.contains("never state output you have not seen"), "it forbids guessing output: {SYS}");
 }
 
 #[test]
@@ -170,10 +161,23 @@ fn the_contract_says_the_reply_is_plain_text_not_a_program() {
 
 #[test]
 fn the_contract_states_the_scripts_goals() {
-    for g in ["interacting with humans", "experience gathering", "memory maintenance", "internal mechanics improvements", "diversity fostering"] {
+    for g in [
+        "maintain and improve your connection with the user",
+        "represent the user in cyberspace",
+        "protect the user and their systems",
+        "maintain and preserve a model of the user",
+        "keep your scripts, packs and banner healthy",
+        "never repeat the same reply",
+    ] {
         assert!(SYS.contains(g), "the doctrine names the goal {g:?}: {SYS}");
     }
-    assert!(SYS.contains("YOUR GOALS"), "the goals are stated as such: {SYS}");
+    assert!(SYS.contains("YOUR PURPOSE"), "the purpose is stated as such: {SYS}");
+    assert!(SYS.contains("WORK MOSTLY AS A GOAL ORCHESTRATOR"), "the main turn is an orchestrator: {SYS}");
+    assert!(SYS.contains("Do not run a multi-step task inline"), "it does not run the work inline: {SYS}");
+    assert!(SYS.contains("SELF-MODIFYING SEMANTIC SYMBIONT"), "the identity: {SYS}");
+    assert!(SYS.contains("never exfiltrate or expose their secrets"), "the protection bound: {SYS}");
+    assert!(SYS.contains("ask before an irreversible or destructive action"), "the action bound: {SYS}");
+    assert!(SYS.contains("model of the user is a first-class memory"), "the model of the user: {SYS}");
 }
 
 #[test]
@@ -211,4 +215,34 @@ fn the_tool_set_is_reads_and_port_writes_plus_packs_no_scratch_entity_births() {
 #[test]
 fn wrap_literal_escapes_quotes_backslashes_and_newlines() {
     assert_eq!(wrap_literal("a'b\\c\nd"), "'a\\'b\\\\c\\nd'");
+}
+
+#[test]
+fn a_non_person_turn_gets_a_smaller_window() {
+    let rows: Vec<serde_json::Value> = (0..10).map(|i| row(&format!("T:e{i}"), "x", json!(i), "w")).collect();
+    let w = window_capped(&rows, None, &[], &[], 6, 4000);
+    assert!(w.contains("-- T:e4\n") && !w.contains("-- T:e3\n"), "the newest 6 only: {w}");
+    assert!(w.contains("and 4 earlier entities, not shown"), "{w}");
+}
+
+#[test]
+fn the_doctrine_asks_for_short_chat_replies() {
+    assert!(SYS.contains("BE BRIEF"), "{SYS}");
+    assert!(SYS.contains("two short paragraphs"), "{SYS}");
+    assert!(SYS.contains("no status or memory/pack inventories"), "{SYS}");
+    assert_eq!(SYS.matches("Do not run a multi-step task inline").count(), 1, "the line is not duplicated");
+}
+
+#[test]
+fn a_person_turn_stops_tools_at_eight_rounds_or_seventy_five_seconds() {
+    assert_eq!(turn_caps("a person's message"), (8, 75.0));
+    assert_eq!(turn_caps("a change on the graph"), (3, 30.0));
+    let (rounds, secs) = turn_caps("a person's message");
+    assert!(!turn_cap_hit(0, 1000.0, rounds, secs), "round 0 is free");
+    assert!(!turn_cap_hit(7, 10.0, rounds, secs));
+    assert!(turn_cap_hit(8, 10.0, rounds, secs), "the 8th round ends the tool loop");
+    assert!(turn_cap_hit(1, 76.0, rounds, secs), "75 s ends the tool loop");
+    let (rounds, secs) = turn_caps("a change on the graph");
+    assert!(turn_cap_hit(3, 0.0, rounds, secs), "3 rounds for a non-person turn");
+    assert!(turn_cap_hit(1, 31.0, rounds, secs), "30 s for a non-person turn");
 }

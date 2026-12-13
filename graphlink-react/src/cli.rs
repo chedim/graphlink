@@ -1,6 +1,7 @@
 //! The command line of `graphlink-react serve`, the program the seat starts from its `peers` fact. Every number is the owner's and has no default (the regions' sizes must equal what the
 //! seat declared), and so are the server and the model. The API key is never an option: `--key-env` names the environment variable that holds it.
 use crate::peer::Numbers;
+use serde_json::Value as J;
 use std::collections::HashMap;
 
 #[derive(Debug, PartialEq)]
@@ -32,9 +33,11 @@ pub struct Serve {
     pub door_token_file: Option<String>,
     /// the four numbers of protocol v2 (docs/events-v2.md), all or none: with them this peer lists version 2 in its hello; none given, it speaks version 1 only
     pub v2: Option<graphlink_shm::v2::V2Params>,
+    /// The `reasoning` object sent with every call, as JSON (e.g. `{"enabled": false}` to turn the model's hidden reasoning off). None = not sent.
+    pub reasoning: Option<J>,
 }
 
-const VALUED: [&str; 22] = ["--peer", "--ns", "--os-ns", "--curl-bin", "--base-url", "--model", "--key-env", "--slots", "--key-cap", "--val-cap", "--epoch", "--spins", "--depth", "--nap-ms", "--term-wait-ms", "--token-file", "--door-url", "--door-token-file", "--queue-bytes", "--window", "--stall-s", "--reassembly-bytes"];
+const VALUED: [&str; 23] = ["--peer", "--ns", "--os-ns", "--curl-bin", "--base-url", "--model", "--key-env", "--slots", "--key-cap", "--val-cap", "--epoch", "--spins", "--depth", "--nap-ms", "--term-wait-ms", "--token-file", "--door-url", "--door-token-file", "--queue-bytes", "--window", "--stall-s", "--reassembly-bytes", "--reasoning"];
 
 pub fn parse(args: &[String]) -> Result<Serve, String> {
     let mut got: HashMap<&str, &str> = HashMap::new();
@@ -54,8 +57,12 @@ pub fn parse(args: &[String]) -> Result<Serve, String> {
         v.parse::<T>().map_err(|_| format!("{o}: {v:?} is not a number"))
     }
     let v2 = graphlink_shm::v2::V2Params::parse(&|o| got.get(o).map(|v| v.to_string()))?;
+    let reasoning = match got.get("--reasoning").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        Some(s) => Some(serde_json::from_str::<J>(s).map_err(|e| format!("--reasoning: {e} (a JSON object, e.g. {{\"enabled\": false}})"))?),
+        None => None,
+    };
     Ok(Serve {
-        v2,
+        v2, reasoning,
         peer: text("--peer")?, ns: text("--ns")?, os_ns: text("--os-ns")?, curl_bin: text("--curl-bin")?, base_url: text("--base-url")?, model: text("--model")?,
         key_env: got.get("--key-env").filter(|v| !v.is_empty()).map(|v| v.to_string()),
         numbers: Numbers { slots: num(&got, "--slots")?, key_cap: num(&got, "--key-cap")?, val_cap: num(&got, "--val-cap")?, epoch: num(&got, "--epoch")?, spins: num(&got, "--spins")?, depth: num(&got, "--depth")? },

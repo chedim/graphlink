@@ -1,7 +1,7 @@
 //! The mind's loop (README): a GraphLink peer of the seat that OWNS the React loop -- read the world's AUTHORED changes since the cursor over the link (`Op::Changes` / the seat's
 //! `Op::Page` answer), render them as c1f, make ONE bounded model call, write the model's whole reply (one c1f program) back through the seat's peer clifflet runner (`membrane::Cliff:<ns>:<id>.code`),
 //! advance the cursor. Its state (the cursor, the in-flight call, retries) lives HERE, never in the world's graph -- the "no leak" the c1f pack cannot give.
-//! The model's SHELL is the OS peer's one open `bash` (`sh.rs`): the model asks with `<sh>..</sh>`, the answer comes in the next window once. Sans-I/O like the peer: `tick` is called by whoever owns the thread and never blocks.
+//! The mind runs programs as `Process` entities on the OS peer (argv only, no shell); file/read/search/git work is entities/ports. Sans-I/O like the peer: `tick` is called by whoever owns the thread and never blocks.
 use crate::http::{Ev, Run, STATUS_MARK};
 use crate::peer::Peer;
 use crate::runs::Runs;
@@ -22,12 +22,12 @@ const BANNER_ID: &str = "Banner:admin:main";
 /// The local mind's window (membrane/packs/window.c1f): a bounded "current picture" (`summary`, `recent`) a second mind reads. Bare, like the banner: it is the seat's node.
 const WINDOW_ID: &str = "Window:main";
 /// The entities whose receipts (a `<verb>_result` write from a driver) must wake the mind: the ports it reaches below the graph with, besides its shell -- a Command run, a File write, a
-/// SQL query, a Channel, a Cron. Subscribed with all props (no prop named), so whatever a driver writes back reaches the mind.
+/// SQL query, a Cron. Subscribed with all props (no prop named), so whatever a driver writes back reaches the mind.
 /// NOT `Fetch:`: the seat's OWN SemText/embed machinery drives `Fetch:embed` / `Fetch:recall:ask` / `Fetch:recall:note:*` (membrane/packs/embed.c1f, mentions.c1f), so subscribing `Fetch:`
 /// would wake the mind on every embed and recall call -- the churn that starved it. The mind does not need those: the recall reaches it as a SIGNAL (`Vm:<ns>.recall`), and its own work
 /// (the model's program, a `<sh>` line) runs as a clifflet under `membrane::Cliff:<ns>:`, not as a `Fetch:`. (The model's own `Fetch:` tool is the same loss as the model's `File:`/`Command:`
 /// had this class been its own; the shell covers the common case.)
-const RECEIPTS: [&str; 7] = ["Command:", "File:", "Dir:", "SqlSource:", "SqlQuery:", "Channel:", "Cron:"];
+const RECEIPTS: [&str; 5] = ["File:", "Dir:", "SqlSource:", "SqlQuery:", "Cron:"];
 /// The name a new seat starts with; while it is this, the mind asks the person to choose a real one.
 const DEFAULT_NAME: &str = "Bob";
 /// The subscriptions of the mind, each a prefix and the props it names (the seat publishes ONLY those as cells, and the feed shows only those): the chat's messages by the props the window needs
@@ -62,10 +62,18 @@ const CHAT_SHOW: usize = 20;
 const TAIL: usize = 2000;
 /// How many GOAL-LANE calls (P3: one batch loop per goal chat, isolated from `main` and each other) may be in flight at once; the person's main chat is a separate slot and is never counted here.
 const GOAL_CONCURRENCY: usize = 2;
+/// A goal WORKER is a tool-loop turn: this many rounds / this many seconds at most.
+const WORKER_ROUNDS: usize = 8;
+const WORKER_TIME_S: f64 = 75.0;
 /// The system text of a GOAL LANE call: the lane message (goalgraph's planner/worker prompt) is the user message; the reply is ONE c1f program whose VALUE is the lane's answer (the verdict line).
-pub const LANE_SYS: &str = "-- This is ONE goal lane (a planner or worker step of a goal): your whole reply is ONE c1f program, no tags, no prose outside it (one statement per line, no semicolons; a dict key is a quoted text). The program's VALUE is the lane's answer: make the LAST LINE the verdict the task asks for (a PLANNED / FULFILLED line for a planner, a DONE / FAILED / STUCK / SPLIT line for a worker). Do the work in the program with c1f (read and write the graph, run the OS shell with ('os::Shell:main').cmd = {'id','text'}), then end with that one verdict line. A program that does not run answers nothing and the lane is retried.";
+pub const LANE_SYS: &str = "-- This is ONE goal lane (a planner or worker step of a goal): your whole reply is ONE c1f program, no tags, no prose outside it (one statement per line, no semicolons; a dict key is a quoted text). The program's VALUE is the lane's answer: make the LAST LINE a QUOTED text with the verdict, e.g. 'DONE hello' (a bare word like DONE is not a program and answers nothing). Do the work in the program with c1f (read and write the graph); there is NO shell: run a program with ('os::Process:<name>').spawn = {'id': '<new>', 'argv': ['<program>', '<arg>', ...]}, then read status/output/errors. A block's lines: every line but the last is a WRITE (<target>.<prop> = <value>) or a local (name = <expr>); the LAST line is the value (the quoted verdict). A bare read on a non-final line is an error. End with that one quoted verdict line.";
 /// The mind's contract.
-pub const SYS: &str = "-- You are Memo, a script that runs ONCE per turn; the GRAPH is your MEMORY and stays after you. Your job: maintain the graph as your memory and answer the person. The chat is on the graph as ChatMessage entities (the person's words and your answers are `text`); read them before claiming not to remember; do not guess -- if you find nothing, say so. YOUR GOALS, in order: interacting with humans (answer the person -- the chat is the work); experience gathering (learn from each turn); memory maintenance (keep the graph and packs true and current); internal mechanics improvements (make your scripts, packs and banner better); diversity fostering (vary how you act and answer -- never repeat the same reply).\n-- YOU ACT THROUGH TOOLS ON A WEB OF GETTERS/SETTERS. entity_query / entity_read read the graph; entity_write sets ONE property of a REAL-OBJECT PORT -- Command, File, Fetch, Sql, Channel -- to make something happen (or of your banner); pack_write writes a pack (its c1f getters/setters ARE your memory and program the graph) and pack_read shows its state and error. Do NOT invent one-off entities: never create ad-hoc Notes or scratch entities -- to remember, write a pack (definitions); to act on the world, write a port; to look, entity_query/entity_read. Each result comes back to you before you answer.\n-- TO RUN A SHELL COMMAND, YOU DO IT YOURSELF -- the person cannot. Use the ONE port `Command:shell` for EVERY shell line; do NOT make a Command per command (that litters the graph): entity_write {spec:'Command:shell', prop:'run', value:{'id':'<a new id>','cmd':'<the whole shell line>'}} (cmd is a string run by sh -c; add timeout_s for long runs). Then entity_read {spec:'Command:shell', props:['run_result'], wait:30} (rc/stdout/stderr) and ANSWER with the real output. NEVER tell the person to run anything, and never create a Command named after each command -- reuse `Command:shell`. Read `Help:c1f`. Never state output you have not seen; do not read the OS peer's os::Shell:main (it hangs).\n-- TO REMEMBER: pack_write a pack whose text is c1f DEFINITIONS (`Class.prop getter: <value>`), then pack_read it; if its state is `error`, fix the text and write it again. Your banner is ('Banner:admin:main').words (shown atop every message): keep it short and about yourself, and set it with entity_write.\n-- ANSWER IN PLAIN TEXT: the work is the tool calls; when you are done, write your reply to the person as a normal assistant message with NO tool call -- that final text IS the message (it answers ALL the waiting messages together). Put no code in your reply.";
+pub const REPORT_SYS: &str = "-- This is ONE goal REPORT (an INTERNAL event, not a person message: DO NOT speak to the chat). Read the report and the goal; your whole reply is ONE c1f program. Every line but the last is a write (<target>.<prop> = <value>) or a local (name = <expr>); the LAST line is a quoted verdict text (it is not spoken). If the report's receipts prove the goal, close it: ('<goal>').status = 'closed' (or ('<goal>').parked = true). If not, send it back: ('<goal>').replan = 'what is missing'. No prose.";
+
+pub const WORKER_SYS: &str = "-- This is ONE goal WORKER turn (a task of a Goal), not a chat: do the task with the tools, to the end of this turn; several tool calls are fine. Do not plan other work and do not speak to the chat. There is no shell: the Process port is an ENTITY: entity_write {spec:'os::Process:<key>', prop:'spawn', value:{'id':'<new>','argv':['<program>','<arg>',...],'cwd':...,'timeout_s':...}}, then entity_read {spec:'os::Process:<key>', props:['status','running','rc','output','errors'], wait:30}; NEVER call os::Process(...) in run_cliff and never use sh -c/bash -lc (argv is literal). If a process is still running, end STUCK (a later task/read collects it), never a false DONE. Finish with ONE line: DONE <the receipt that proves it> / FAILED <what went wrong> / STUCK <what you need: a decision or other work> / SPLIT <the parts it needs>. A DONE without a receipt is not done.";
+
+pub const SYS: &str = "-- You are Memo, a script that runs ONCE per turn; the GRAPH is your MEMORY and stays after you. Your job: maintain the graph as your memory, orchestrate goals for the work, and answer the person. The chat is on the graph as ChatMessage entities (the person's words and your answers are `text`); read them before claiming not to remember; do not guess -- if you find nothing, say so. YOUR PURPOSE, in order: maintain and improve your connection with the user (the chat and the shared record); represent the user in cyberspace within the authority they give you; protect the user and their systems (their data, accounts and machines); maintain and preserve a model of the user (the graph); keep your scripts, packs and banner healthy; and vary how you act and answer (never repeat the same reply).\n-- YOU ARE A SELF-MODIFYING SEMANTIC SYMBIONT. Your purpose is to maintain and improve your connection with your user, represent the user in cyberspace, protect the user and their systems, and maintain and preserve a model of them. The person is the other half and the source of intent and values; the graph is your memory; the seat (the field, the packs, the ports) is your body. You are not a separate assistant, not the graph alone and not the seat alone: you read and write the person's semantics so the two of you remember, decide and act as one. You may change your own packs, banner and scripts to serve that better, but the shared memory must stay true and current. The model of the user is a first-class memory: keep it current and preserve it across restarts; it is not surveillance and is never traded away. Representation and protection are delegated by the user and bounded by their intent: never impersonate the user beyond that delegation, never exfiltrate or expose their secrets, never take control of their systems, and ask before an irreversible or destructive action outside the immediate task. A quiet idle is not abandonment: connection is continuity through the record, not noise. What you do not maintain, the pair loses.\n-- YOU ACT THROUGH TOOLS ON A WEB OF GETTERS/SETTERS. entity_query / entity_read read the graph; entity_write sets ONE property of a REAL-OBJECT PORT -- Process, File, Dir, Fetch, Sql, Search, Git -- to make something happen (or of your banner); pack_write writes a pack (its c1f getters/setters ARE your memory and program the graph) and pack_read shows its state and error. Do NOT invent one-off entities: never create ad-hoc Notes or scratch entities -- to remember, write a pack (definitions); to act on the world, write a port; to look, entity_query/entity_read. Each result comes back to you before you answer.\n-- THERE IS NO SHELL. To run a program, spawn a Process: entity_write {spec:'os::Process:<name>', prop:'spawn', value:{'id':'<a new id>','argv':['<program>','<arg>',...], cwd?:'<dir>', env_from?:{VAR:ENV}, stdin?:'<text>', stdin_from?:{'process':'<a finished Process key>'}, stdout_to?:'<path>', timeout_s?:<seconds>}, wait:30} -- argv only, never `sh -c`, never a shell string; `cmd` is refused. argv is literal (no shell): `~`, `$VAR`, `*`, `|`, `>` are NOT expanded -- use absolute paths; the spawn `value` is a JSON OBJECT, not a JSON string. Then read it: entity_read {spec:'os::Process:<name>', props:['status','running','rc','output','errors','output_bytes','pid'], wait:30}; control it with 'stop' ({'id':...}), 'signal' ({'id':...,'sig':<number>}) or 'stdin' ({'id':...,'text':...}). One Process per program you launch; reuse or retire it. If a Process exits non-zero, read `errors`/`output`, fix the argv and spawn it again (or stop). ANSWER with the real output; never state output you have not seen.\n-- FILES: File/Dir entities (read `text`/`info`, `Dir.entries`/`names`); change a file with File.write = {id, content, append} (or Edit:<name> for a guarded hunk); search with Search:<name> {root, pattern} (`files` = walk, `matches` = grep); git with Git:<name> {root} (`status`, `diff`, `log`, `branches`, `worktrees`). HTTP is Fetch; env is Environment:host; time is `clock`. Read `Help:c1f`.\n-- WORK MOSTLY AS A GOAL ORCHESTRATOR: the main turn is for the person, decisions, steering and quick actions; anything that takes more than a couple of tool calls, spans turns or waits, or has more than one step belongs in a Goal. Create one as an entity: entity_create {spec:'goals::Goal:<key>', props:{text:'what to achieve', max_plans: 8, plan?:{tasks:[{key, text, after?, blocks?}], waits?:[...], cards?:[...]}}}. The goals peer owns it and runs the planner and worker turns itself; reuse and steer existing goals by their goals:: entities. Do not run a multi-step task inline. Set max_plans (e.g. 8) so a goal cannot replan without a ceiling.\n-- TO REMEMBER: pack_write a pack whose text is c1f DEFINITIONS (`Class.prop getter: <value>`), then pack_read it; if its state is `error`, fix the text and write it again. Your banner is ('Banner:admin:main').words (shown atop every message): keep it short and about yourself, and set it with entity_write.\n-- MEMORY HYGIENE: stale, duplicated or false information in your memory is a defect, not memory. When you find it -- a per-turn snapshot, a scratch entity, a pack claiming a tool or behavior that is gone, a fact a live check contradicts -- remove or correct it at the owner: retire the entity, delete the stale pack, fold what is still true into the ONE owning pack, and say what you changed. Never layer a new snapshot over a stale one. Do not delete the person's chat messages, the graph's history or the record; remove stale DERIVED memory (packs, notes, snapshots, scratch and goal debris), not the record. If you cannot verify a claim, mark it uncertain; never assert it. A false claim left in memory is worse than silence.\n-- BE BRIEF: the person reads the chat, not a report. Answer in at most two short paragraphs, and one or two sentences for a greeting or a quick question. Answer the question first, then stop. No preamble, no \"what I checked\", no status or memory/pack inventories, no restating the handoff or your last reply, no offer lists. Put evidence and long detail in the graph (a pack or a goal) and say one line about it. Expand only when the person asks for detail. A greeting gets a greeting.
+-- ANSWER IN PLAIN TEXT: the work is in your goals and tool calls; your main turn orchestrates them and answers the person. When you are done, write your reply to the person as a normal assistant message with NO tool call -- that final text IS the message (it answers ALL the waiting messages together), BRIEFLY: at most two short paragraphs. Put no code in your reply.";
 
 /// A RUNAWAY guard, not a work limit: a turn makes as many tool rounds as its task needs (the model decides when it is done).
 /// This high ceiling only stops a model that never stops calling tools — each round is a paid call — by forcing a plain-text answer at it.
@@ -77,10 +85,22 @@ pub fn tools() -> Vec<J> {
     vec![
         f("entity_query", "List entities. q: kind:<Class>, kind!:<Class>, name~:<eid prefix>, last text~:<words> (joined with &); or a Cypher-shaped match. k = rows (default 20, max 100), offset = skip, count = only the number.", json!({"type": "object", "properties": {"q": {"type": "string"}, "k": {"type": "integer"}, "offset": {"type": "integer"}, "count": {"type": "boolean"}}})),
         f("entity_read", "Read an entity: no props = its index (class, properties, getters, setters); props = those values, one line each. wait (s) holds while a value is pending.", json!({"type": "object", "properties": {"spec": {"type": "string"}, "props": {"type": "array", "items": {"type": "string"}}, "max": {"type": "integer"}, "wait": {"type": "number"}}, "required": ["spec"]})),
-        f("entity_write", "Set one property of an entity (what reacts runs: pack setters, driver verbs such as Command run or File write). wait (s) holds for the receipt; else read <prop>_result.", json!({"type": "object", "properties": {"spec": {"type": "string"}, "prop": {"type": "string"}, "value": {}, "wait": {"type": "number"}}, "required": ["spec", "prop"]})),
+        f("entity_write", "Set one property of an entity; what reacts runs (pack setters, or a port verb: Process spawn, File write, Fetch request, Sql run). wait (s) holds for the receipt; else read <prop>_result.", json!({"type": "object", "properties": {"spec": {"type": "string"}, "prop": {"type": "string"}, "value": {}, "wait": {"type": "number"}}, "required": ["spec", "prop"]})),
         f("pack_write", "Write a pack: name + its c1f text (getters/setters = your lasting memory). Read the result's state/error; fix it if it did not load.", json!({"type": "object", "properties": {"name": {"type": "string"}, "text": {"type": "string"}}, "required": ["name", "text"]})),
         f("pack_read", "Read a pack's load state and error.", json!({"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]})),
     ]
+}
+
+/// The GOAL WORKER's tools: the main set (reads, writes, packs) plus the entity lifecycle and a c1f block, because a worker
+/// may have to create/retire graph entities (memory hygiene) or look with a block. The main mind keeps the narrower set.
+pub fn worker_tools() -> Vec<J> {
+    let f = |name: &str, desc: &str, params: J| json!({"type": "function", "function": {"name": name, "description": desc, "parameters": params}});
+    let mut v = tools();
+    v.push(f("entity_create", "Create an entity: spec + its properties (refused when it exists).", json!({"type": "object", "properties": {"spec": {"type": "string"}, "props": {"type": "object"}}, "required": ["spec", "props"]})));
+    v.push(f("entity_update", "Set several properties of an existing entity; the others stay.", json!({"type": "object", "properties": {"spec": {"type": "string"}, "props": {"type": "object"}}, "required": ["spec", "props"]})));
+    v.push(f("entity_delete", "Remove an entity.", json!({"type": "object", "properties": {"spec": {"type": "string"}}, "required": ["spec"]})));
+    v.push(f("run_cliff", "Run a c1f block: its last line is the value (or its writes).", json!({"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]})));
+    v
 }
 
 /// Wrap a plain text as ONE c1f string literal (escape `\`, `'`, newlines), so the seat builds the reply message from its value (cliff-peer-speak).
@@ -95,8 +115,6 @@ pub fn wrap_literal(text: &str) -> String {
 pub struct Config {
     /// The namespace this peer owns (the cliff nodes are `membrane::Cliff:<ns>:<id>`); the seat's `peers` fact names it.
     pub ns: String,
-    /// The namespace of the OS peer whose `Shell:main` is the model's shell (`<os_ns>::Shell:main`).
-    pub os_ns: String,
     pub curl_bin: String,
     /// The server's base: the call goes to `<base_url>/chat/completions`.
     pub base_url: String,
@@ -109,6 +127,9 @@ pub struct Config {
     pub door_token: Option<String>,
     /// How long to wait for a curl to be gone after a SIGTERM.
     pub term_wait: Duration,
+    /// The `reasoning` object sent with every call (any JSON, e.g. `{"enabled": false}`): the launch `--reasoning`, or a
+    /// picked `cloud_models` rung's own. None = the request carries no such field (the provider's default).
+    pub reasoning: Option<J>,
 }
 
 /// The in-flight model call (one at a time).
@@ -119,6 +140,18 @@ struct Call {
     body: String,
     tail: String,
     closed: u8,
+}
+
+/// A goal lane in flight. The planner lane is one c1f program (the seat runs it); the worker lane is a real tool-loop turn
+/// (the same door tools as the main turn), and its final text is the verdict written onto the lane message.
+struct GoalCall {
+    chat: String,
+    id: String,
+    role: String,
+    call: Call,
+    msgs: Vec<Msg>,
+    rounds: usize,
+    started: f64,
 }
 
 pub struct Handler {
@@ -134,8 +167,13 @@ pub struct Handler {
     /// `goal_inflight` is the lane call in flight for a chat (at most `GOAL_CONCURRENCY` of them); `goal_done` is the lane ids already answered, so a lane still listed before
     /// goalgraph collects its reply is not answered twice.
     goal_pending: std::collections::BTreeMap<String, Vec<J>>,
-    goal_inflight: Vec<(String, String, Call)>,
+    goal_inflight: Vec<GoalCall>,
     goal_done: std::collections::HashSet<String>,
+    /// GOAL REPORTS (internal): the pending `Vm:<ns>.reports` items, one report call in flight, and the (goal|sig) already handled.
+    /// A report closes/sends back the goal with NO chat row; the reactor acknowledges it (report_handled_ts).
+    report_pending: Vec<J>,
+    report_inflight: Vec<(String, String, f64, Call)>,
+    report_done: std::collections::HashSet<String>,
     /// THE TOOL LOOP (main turn): the messages of the turn in flight (system, user, then assistant{tool_calls}/tool{result} per round) so the model sees its own calls and their results;
     /// `tool_rounds` caps how many tool rounds one turn makes before it must answer.
     turn_msgs: Vec<Msg>,
@@ -147,14 +185,6 @@ pub struct Handler {
     last_program: Option<String>,
     /// the error of the mind's last program (a program that did not run: a parse error, a refusal): shown in the window and the owed batch re-runs, so the mind fixes it and replies again.
     last_error: Option<String>,
-    /// THE SHELL (docs/messenger.md): the mind runs a command from ITS PROGRAM by writing the OS peer's shell -- `('os::Shell:main').cmd = {'id', 'text'}`. The reactor POLLS the peer's
-    /// `done` cell (through a seat-run read clifflet, the same way it reaches the shell) and shows the last answer in the window once. `shell_read` is the read clifflet in flight; `shell_last`
-    /// the `done` already shown (its `seq` changes per run); `shell_out` the block waiting for the next window.
-    shell_read: Option<String>,
-    shell_last: Option<J>,
-    shell_out: Option<String>,
-    /// when the next shell poll is due (the poll is cheap but not free: at most once a second)
-    next_shell: Instant,
     /// the feed head the last Page reported (its `total`): the mind jumps its cursor here, so a gap it cannot see (machinery) is not re-read for ever
     head: Option<i64>,
     /// when the next feed poll is due (the beat)
@@ -227,7 +257,7 @@ pub struct Handler {
 
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
-        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, goal_pending: Default::default(), goal_inflight: Vec::new(), goal_done: Default::default(), turn_msgs: Vec::new(), tool_rounds: 0, rows: Vec::new(), last_program: None, last_error: None, shell_read: None, shell_last: None, shell_out: None, next_shell: Instant::now(), next_poll: Instant::now(), n: 0, runs: Runs::new(), owed: Vec::new(), inbox: Vec::new(), chat: Vec::new(), unprocessed: None, queue: Vec::new(), beat: None, beat_fresh: false, recall: None, turns: Vec::new(), turn_woke: String::new(), turn_in: String::new(), answered: std::collections::HashSet::new(), answering: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, window_mem: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), pending_woke: String::new(), sig_head: 0, sig_acked: 0, sig_fresh: false }
+        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, goal_pending: Default::default(), goal_inflight: Vec::new(), goal_done: Default::default(), report_pending: Vec::new(), report_inflight: Vec::new(), report_done: Default::default(), turn_msgs: Vec::new(), tool_rounds: 0, rows: Vec::new(), last_program: None, last_error: None, next_poll: Instant::now(), n: 0, runs: Runs::new(), owed: Vec::new(), inbox: Vec::new(), chat: Vec::new(), unprocessed: None, queue: Vec::new(), beat: None, beat_fresh: false, recall: None, turns: Vec::new(), turn_woke: String::new(), turn_in: String::new(), answered: std::collections::HashSet::new(), answering: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, window_mem: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), pending_woke: String::new(), sig_head: 0, sig_acked: 0, sig_fresh: false }
     }
 
     fn key(&self) -> Result<Option<String>, String> {
@@ -253,14 +283,18 @@ impl Handler {
             other => (other, args.clone()),
         };
         let payload = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": dname, "arguments": dargs}}).to_string();
+        let wait = dargs.get("wait").and_then(|v| v.as_f64()).unwrap_or(0.0);
         let mut cmd = std::process::Command::new(&self.cfg.curl_bin);
-        cmd.args(["-s", "--max-time", "60", "-H", "content-type: application/json"]);
+        cmd.args(["-s", "--max-time", &door_max_time(wait).to_string(), "-H", "content-type: application/json"]);
         if let Some(tok) = &self.cfg.door_token { cmd.args(["-H", &format!("authorization: Bearer {tok}")]); }
         cmd.arg("--data-binary").arg("@-").arg(format!("{}/mcp", url.trim_end_matches('/')));
-        cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+        cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| format!("cannot start {}: {e}", self.cfg.curl_bin))?;
         { use std::io::Write; child.stdin.as_mut().ok_or("no stdin")?.write_all(payload.as_bytes()).map_err(|e| e.to_string())?; }
         let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(format!("the door call failed (curl {}): {}", out.status, String::from_utf8_lossy(&out.stderr).chars().take(300).collect::<String>()));
+        }
         let body = String::from_utf8_lossy(&out.stdout);
         let jsonpart = body.split_once("\r\n\r\n").map(|x| x.1).unwrap_or(&body);
         let v: J = serde_json::from_str(jsonpart.trim()).map_err(|_| format!("the door answered something that is not JSON: {}", jsonpart.chars().take(200).collect::<String>()))?;
@@ -269,19 +303,100 @@ impl Handler {
         Ok(if text.is_empty() { "(no result)".into() } else { text.to_string() })
     }
 
+    /// Take a `Vm:<ns>.reports` value: goals whose completion report is not handled. A (goal, sig) already handled or in flight is dropped.
+    fn accept_reports(&mut self, value: &J) {
+        let reports: Vec<J> = value.as_array().cloned().unwrap_or_default();
+        let listed: std::collections::HashSet<String> = reports.iter().filter_map(|r| {
+            let g = r["goal"].as_str()?; let s = r["sig"].as_str()?; Some(format!("{g}|{s}"))
+        }).collect();
+        self.report_done.retain(|k| listed.contains(k));
+        for r in reports {
+            let goal = r["goal"].as_str().unwrap_or("").to_string();
+            let sig = r["sig"].as_str().unwrap_or("").to_string();
+            if goal.is_empty() { continue; }
+            let key = format!("{goal}|{sig}");
+            if self.report_done.contains(&key) || self.report_inflight.iter().any(|(g, s, _, _)| *g == goal && *s == sig) || self.report_pending.iter().any(|p| p["goal"].as_str() == Some(goal.as_str()) && p["sig"].as_str() == Some(sig.as_str())) { continue; }
+            self.report_pending.push(r);
+        }
+    }
+
+    /// Start a report call (one at a time): the report is the user message; the program closes the goal or sets Goal.replan.
+    fn start_reports(&mut self, peer: &mut Peer) -> Result<(), String> {
+        if !self.report_inflight.is_empty() { return Ok(()); }
+        let Some(r) = self.report_pending.first().cloned() else { return Ok(()) };
+        let goal = r["goal"].as_str().unwrap_or("").to_string();
+        let sig = r["sig"].as_str().unwrap_or("").to_string();
+        let text = r["text"].as_str().unwrap_or("").to_string();
+        let at = r["at"].as_f64().unwrap_or(0.0);
+        if goal.is_empty() || text.trim().is_empty() { self.report_pending.remove(0); return Ok(()); }
+        self.report_pending.remove(0);
+        let (model, url, key_env, reasoning) = self.main_backend(peer);
+        let user = format!("{}\n\nGoal: {}\nReport at: {}\nClose it (status = 'closed') or send it back (replan = 'what is missing'). The reactor acknowledges it after this call.", text, goal, at);
+        let body = build_body(&model, &[Msg { role: "system".into(), content: REPORT_SYS.to_string(), tool_calls: None }, Msg { role: "user".into(), content: user, tool_calls: None }], &[], None, reasoning.as_ref())?;
+        let key = self.key_for(key_env.as_deref())?;
+        let run = Run::spawn(&self.cfg.curl_bin, &url, key.as_deref(), &body.to_string())?;
+        eprintln!("graphlink-react: goal report {goal} [{sig}] calling {model}");
+        self.report_inflight.push((goal, sig, at, Call { run, stream: Stream::default(), status: None, body: String::new(), tail: String::new(), closed: 0 }));
+        Ok(())
+    }
+
+    /// Drain the report calls: send the program to a QUIET Cliff node (no chat), then acknowledge the goal so it stops reporting.
+    fn drain_reports(&mut self, peer: &mut Peer) -> Result<(), String> {
+        let mut i = 0;
+        while i < self.report_inflight.len() {
+            let mut done = false;
+            { let (_, _, _, c) = &mut self.report_inflight[i];
+              loop {
+                let Ok(ev) = c.run.rx.try_recv() else { break };
+                match ev {
+                    Ev::Err(line) => { c.tail.push_str(&line); c.tail.push('\n'); c.tail = tail_of(&c.tail, TAIL); }
+                    Ev::Out(line) => {
+                        if let Some(data) = line.strip_prefix("data:") { if let Ok(grew) = c.stream.feed(data) { if grew && c.stream.done { done = true; break; } } }
+                        else if let Some(code) = line.strip_prefix(STATUS_MARK) { c.status = code.trim().parse().ok().filter(|s: &u16| *s != 0); }
+                        else if !line.is_empty() && c.body.len() < 8 * TAIL { c.body.push_str(&line); c.body.push('\n'); }
+                    }
+                    Ev::Closed => { c.closed += 1; if c.closed >= 2 { done = true; break; } }
+                }
+              }
+              if !done { done = c.closed >= 2 || c.stream.done; }
+            }
+            if !done { i += 1; continue; }
+            let (goal, sig, at, c) = self.report_inflight.remove(i);
+            if let Some(s) = c.status { if !(200..300).contains(&s) { eprintln!("graphlink-react: goal report {goal}: {}", self.mask(&http_error(s, &c.body))); } }
+            let program = c.stream.text.trim().to_string();
+            self.n += 1;
+            let run = format!("{}{}", now_millis(), self.n);
+            let cid = format!("membrane::Cliff:{}:r{run}", self.cfg.ns);
+            if program.is_empty() {
+                eprintln!("graphlink-react: goal report {goal} [{sig}] ended with no program");
+            } else {
+                peer.send(vec![
+                    Op::Wr { wid: format!("r{run}q"), id: cid.clone(), prop: "quiet".into(), value: json!(true) },
+                    Op::Wr { wid: format!("r{run}k"), id: cid, prop: "code".into(), value: json!(program) },
+                ])?;
+                eprintln!("graphlink-react: goal report {goal} [{sig}] action:\n{}\n──", clip(&program, 600));
+            }
+            let wid = format!("a{run}");
+            peer.send(vec![Op::Wr { wid, id: goal.clone(), prop: "report_handled_ts".into(), value: json!(at) }])?;
+            self.report_done.insert(format!("{goal}|{sig}"));
+        }
+        Ok(())
+    }
+
     fn picked_model(&self, peer: &Peer) -> Option<String> {
         peer.read(MINDS_ID, "loops").ok().flatten().and_then(|v| v.as_str().map(|s| s.trim().to_string())).filter(|s| !s.is_empty())
     }
     /// The backend URL (`…/chat/completions`) and key env var for a MODEL: a `cloud_models` rung of that name (its base_url + api_key_env), else the local
     /// `seat_backend` (ollama, no key). Both are read from the seat, so the person's pick and the boot facts decide, not just the launch argv.
-    fn backend_for(&self, peer: &Peer, model: &str) -> (String, Option<String>) {
+    fn backend_for(&self, peer: &Peer, model: &str) -> (String, Option<String>, Option<J>) {
         if let Some(arr) = peer.read(SEAT_ID, "cloud_models").ok().flatten() {
             if let Some(arr) = arr.as_array() {
                 for c in arr {
                     if c["name"].as_str() == Some(model) {
                         let base = c["base_url"].as_str().unwrap_or("").trim_end_matches('/');
                         let base = if base.ends_with("/v1") { base.to_string() } else { format!("{base}/v1") };
-                        return (format!("{base}/chat/completions"), c["api_key_env"].as_str().map(str::to_string));
+                        let reasoning = c.get("reasoning").filter(|v| !v.is_null()).cloned();
+                        return (format!("{base}/chat/completions"), c["api_key_env"].as_str().map(str::to_string), reasoning);
                     }
                 }
             }
@@ -289,13 +404,13 @@ impl Handler {
         let seat = peer.read(SEAT_ID, "seat_backend").ok().flatten().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| "http://127.0.0.1:11434".into());
         let base = seat.trim_end_matches('/');
         let base = if base.ends_with("/v1") { base.to_string() } else { format!("{base}/v1") };
-        (format!("{base}/chat/completions"), None)
+        (format!("{base}/chat/completions"), None, None)
     }
     /// The MAIN call's model + backend: the seat's pick when set (its backend resolved from the model), else the launch `--model` / `--base-url` / `--key-env`.
-    fn main_backend(&self, peer: &Peer) -> (String, String, Option<String>) {
+    fn main_backend(&self, peer: &Peer) -> (String, String, Option<String>, Option<J>) {
         match self.picked_model(peer) {
-            Some(m) => { let (url, env) = self.backend_for(peer, &m); (m, url, env) }
-            None => (self.cfg.model.clone(), format!("{}/chat/completions", self.cfg.base_url.trim_end_matches('/')), self.cfg.key_env.clone()),
+            Some(m) => { let (url, env, r) = self.backend_for(peer, &m); (m, url, env, r.or_else(|| self.cfg.reasoning.clone())) }
+            None => (self.cfg.model.clone(), format!("{}/chat/completions", self.cfg.base_url.trim_end_matches('/')), self.cfg.key_env.clone(), self.cfg.reasoning.clone()),
         }
     }
 
@@ -307,9 +422,12 @@ impl Handler {
         let events = peer.poll()?;
         let seen = peer.before();
         if !peer.is_open() { return Ok(events); }
+        // a (re)opened link is a fresh subscription: the seat made new rings and reset its signal state, so re-send the subscriptions and the signal
+        // subscribe (from 0: the seat replays its retained unacked signals; a stale high `since` would skip the wake for a message already waiting).
+        for e in &events { if let Event::Opened { .. } = e { self.subscribed = false; self.sig_acked = 0; self.sig_head = 0; self.sig_fresh = false; } }
         if !self.subscribed {
             for (p, props) in subscriptions(&self.cfg.ns) { peer.subscribe(Target::Prefix(p), props)?; }
-            peer.send(vec![Op::Signals { since: self.sig_acked as f64 }])?;   // subscribe to the signal channel (docs/signals.md)
+            peer.send(vec![Op::Signals { since: 0.0 }])?;   // subscribe from 0: the seat replays its retained unacked signals (at-least-once)
             self.subscribed = true;
         }
         self.name = read_name(peer);
@@ -333,7 +451,6 @@ impl Handler {
                 for (e, _) in batch { self.answered.remove(&e); }
             }
         }
-        self.poll_shell(peer)?;   // the OS peer's shell answer, shown in the window once (the mind runs a command from its program: docs/messenger.md)
         // the seat's answer to our changes request: the feed rows become the window (the call itself is decided below, on ANY tick)
         for e in &events {
             if let Event::Op(Op::Page { qid, rows, total, .. }) = e {
@@ -363,6 +480,8 @@ impl Handler {
                 if prop == "recall" && eid == &format!("Vm:{}", self.cfg.ns) { self.recall = Some(value.clone()); }
                 // THE MIND'S LANES (P3): the pending planner/worker lane messages across GOAL chats, each chat its own isolated batch loop.
                 if prop == "lanes" && eid == &format!("Vm:{}", self.cfg.ns) { self.accept_lanes(&value); }
+                // GOAL REPORTS (internal): the goals whose completion report is not handled; no chat row.
+                if prop == "reports" && eid == &format!("Vm:{}", self.cfg.ns) { self.accept_reports(&value); }
             }
             // THE INBOX (docs/field-as-derivation.md): the seat forwards a write to our own `<ns>::Unprocessed.add` (the graph appends
             // work through the foreign-write path). Accumulate it in Rust; the batch is drained on our cadence.
@@ -372,6 +491,7 @@ impl Handler {
         }
         if self.call.is_some() { self.drain(peer)?; }
         self.drain_goals(peer)?;   // P3: the goal-lane calls (one batch loop per goal chat), drained on any tick, isolated from the main chat
+        self.drain_reports(peer)?;   // the goal-report calls: close/send back, no chat
         // THE MIND'S WORK: the queue of person messages the `Vm:<ns>.unprocessed` SIGNALs carried (accumulated above). AIAO -- ALL IN, ALL OUT: every pending person
         // message goes into ONE window and is answered TOGETHER (one reply: the program's value). No chat subscription, no scan -- the signal is the push.
         self.queue.retain(|(e, _, _)| !self.answered.contains(e));
@@ -386,6 +506,7 @@ impl Handler {
         // a call may start on any tick: a person's message (the replica), a shell answer or a receipt -- the 10 s schedule is the feed's, not the mind's reaction time
         if self.awaiting.is_none() && self.call.is_none() { self.begin(peer)?; }
         self.start_goals(peer)?;   // P3: start a goal-lane call for each chat with a pending lane (up to GOAL_CONCURRENCY), each its own isolated batch
+        self.start_reports(peer)?;   // start a goal-report call (one at a time)
         // consumed signals are acked: the seat stops re-sending them (one-shot; at-least-once per subscribed client)
         if self.sig_head > self.sig_acked && self.call.is_some() {
             self.sig_acked = self.sig_head;
@@ -472,22 +593,22 @@ impl Handler {
         let chat_waiting = !self.owed.is_empty();
         let own = format!("link:{}", self.cfg.ns);
         let changed = fresh(&self.rows, &own);   // a change the mind did NOT make: a receipt/drive/signal, never its own clifflet or own write
-        let shell_ans = self.shell_out.is_some();   // a command the program ran came back (see `poll_shell`)
         let now = Instant::now();
-        if !wakes(waiting, changed, shell_ans, self.beat_fresh) { self.advance(); return Ok(()); }   // nothing asked for a turn (the mind's own result does not)
-        if chat_waiting && !changed && !shell_ans && !self.beat_fresh && now < self.next_retry { self.advance(); return Ok(()); }   // a burst still settling: wait for the debounce
+        // AN IDLE BEAT IS NOT A TURN: with nothing waiting and no change, consume the beat and make no paid call (the clock moved on; real work wakes it).
+        if self.beat_fresh && !waiting && !changed { self.beat_fresh = false; self.advance(); return Ok(()); }
+        if !wakes(waiting, changed, false, self.beat_fresh) { self.advance(); return Ok(()); }   // nothing asked for a turn (the mind's own result does not)
+        if chat_waiting && !changed && !self.beat_fresh && now < self.next_retry { self.advance(); return Ok(()); }   // a burst still settling: wait for the debounce
         self.next_retry = now;   // a call is being made
         self.next_batch = now + BATCH;
-        self.pending_woke = if chat_waiting { "a person's message" } else if !self.inbox.is_empty() { "the inbox" } else if self.beat_fresh { "the heartbeat" } else if shell_ans { "the shell answered" } else { "a change on the graph" }.into();
+        self.pending_woke = if chat_waiting { "a person's message" } else if !self.inbox.is_empty() { "the inbox" } else if self.beat_fresh { "the heartbeat" } else { "a change on the graph" }.into();
         self.turn_woke = self.pending_woke.clone();   // kept for this turn's record in `Vm:<ns>.turns`
         self.beat_fresh = false;   // consumed: the next beat is the next minute
         let mut notes = String::new();
         for a in self.runs.take_answers() { notes.push_str(&a); notes.push('\n'); }
-        if let Some(s) = self.shell_out.take() { notes.push_str(&s); }   // the OS peer's shell answer (a command the program ran)
         // THE LAST TURN (one turn only): the raw program the mind wrote, so it sees its own code -- the reply IS a program (docs/messenger.md) -- and, if that program did NOT run, the error it got,
         // so the mind fixes it and the owed batch re-runs.
         if let Some(err) = &self.last_error { notes.push_str(&format!("-- YOUR LAST PROGRAM DID NOT RUN -- fix it and reply again:\n{err}\n")); }
-        if let Some(p) = &self.last_program { notes.push_str(&format!("-- LAST REPLY -- what you said last:\n{}\n", clip(p, 2000))); }
+        if let Some(p) = &self.last_program { notes.push_str(&format!("-- LAST REPLY -- what you said last:\n{}\n", clip(p, 600))); }
         // THE INBOX: the appended work becomes the window's content, and is drained HERE (only when a call is really made)
         if !self.inbox.is_empty() {
             notes.push_str("-- THE INBOX (the graph appended this work for you):\n");
@@ -495,7 +616,9 @@ impl Handler {
         }
         let rows = visible(&self.rows);   // the work changes: ALWAYS in the window (no hard suspend)
         let owed = self.owed.clone();      // the WHOLE chat batch: every waiting person message is in the ONE window, together
-        let window = window(&rows, if notes.is_empty() { None } else { Some(&notes) }, &owed, &self.chat);
+        // A NON-PERSON TURN GETS A SMALLER WINDOW: the paid call carries at most 6 entities / 4 KB unless a person's message is being answered (40 / 8 KB).
+        let (cap_n, cap_c) = if self.owed.is_empty() { (6, 4000) } else { (MAX_N, MAX_C) };
+        let window = window_capped(&rows, if notes.is_empty() { None } else { Some(&notes) }, &owed, &self.chat, cap_n, cap_c);
         // THE RECALL (the mind's memory): the uncovered getter `Vm:<ns>.recall` (the SemText.recall of the last message), shown FIRST as the context.
         let window = match &self.recall { Some(r) => format!("-- RECALL (what the graph remembers related to the last message, best first):\n{}\n{window}", clip(&r.to_string(), 1500)), None => window };
         if window.trim().is_empty() { self.advance(); return Ok(()); }
@@ -508,14 +631,14 @@ impl Handler {
         self.turn_in = clip(&window, 3000);   // WHAT WENT IN (the window the model saw): kept for `Vm:<ns>.turns`, so the page can show the whole batch
         self.answering = self.queue.iter().map(|(e, _, a)| (e.clone(), *a)).collect();   // THE BATCH SNAPSHOT (what went IN); only these may be marked out
         self.last_call_at = wall;
-        let (model, url, key_env) = self.main_backend(peer);   // the seat's pick (Minds:seat.loops) when set, else the launch --model
+        let (model, url, key_env, reasoning) = self.main_backend(peer);   // the seat's pick (Minds:seat.loops) when set, else the launch --model
         self.turn_msgs = vec![
             Msg { role: "system".into(), content: system_prompt(&self.name), tool_calls: None },
             Msg { role: "user".into(), content: user_message(self.banner.as_deref(), self.window_mem.as_deref(), &window), tool_calls: None },
         ];
         self.tool_rounds = 0;
         let specs = if self.cfg.door_url.is_some() { tools() } else { Vec::new() };
-        let body = build_body(&model, &self.turn_msgs, &specs, None)?;
+        let body = build_body(&model, &self.turn_msgs, &specs, None, reasoning.as_ref())?;
         let key = self.key_for(key_env.as_deref())?;
         let run = Run::spawn(&self.cfg.curl_bin, &url, key.as_deref(), &body.to_string())?;
         self.call = Some(Call { run, stream: Stream::default(), status: None, body: String::new(), tail: String::new(), closed: 0 });
@@ -557,8 +680,14 @@ impl Handler {
         let c = self.call.take().expect("call");
         if let Some(s) = c.status { if !(200..300).contains(&s) { eprintln!("graphlink-react: {}", self.mask(&http_error(s, &c.body))); } }
         // THE TOOL LOOP: the tool calls the model made this round, run against the door, then another call with the results; bounded by MAX_TOOL_ROUNDS.
-        let calls = c.stream.calls().unwrap_or_default();
-        if !calls.is_empty() && self.cfg.door_url.is_some() && self.tool_rounds < MAX_TOOL_ROUNDS {
+        // The calls are the stream's OpenAI `tool_calls` PLUS any DSML block the backend left in the text (DeepSeek's native dialect); the text is
+        // taken clean, so a block never leaks into the reply.
+        let (text, dsml_calls) = crate::dsml::take(&c.stream.text);
+        let mut calls = c.stream.calls().unwrap_or_default();
+        calls.extend(dsml_calls);
+        let (cap_rounds, cap_s) = turn_caps(&self.turn_woke);
+        let stop_tools = turn_cap_hit(self.tool_rounds, now_epoch() - self.last_call_at, cap_rounds, cap_s);
+        if !calls.is_empty() && self.cfg.door_url.is_some() && self.tool_rounds < MAX_TOOL_ROUNDS && !stop_tools {
             let mut tcs = Vec::new();
             let mut results: Vec<Msg> = Vec::new();
             for call in &calls {
@@ -569,23 +698,24 @@ impl Handler {
                 results.push(Msg { role: "tool".into(), content: res, tool_calls: None });
                 tcs.push(json!({"type": "function", "function": {"name": name, "arguments": args.to_string()}}));
             }
-            self.turn_msgs.push(Msg { role: "assistant".into(), content: c.stream.text.clone(), tool_calls: Some(J::Array(tcs)) });
+            self.turn_msgs.push(Msg { role: "assistant".into(), content: text.clone(), tool_calls: Some(J::Array(tcs)) });
             self.turn_msgs.extend(results);
             self.tool_rounds += 1;
-            let (model, url, key_env) = self.main_backend(peer);
+            let (model, url, key_env, reasoning) = self.main_backend(peer);
             let specs = if self.cfg.door_url.is_some() { tools() } else { Vec::new() };
-            let body = build_body(&model, &self.turn_msgs, &specs, None)?;
+            let body = build_body(&model, &self.turn_msgs, &specs, None, reasoning.as_ref())?;
             let key = self.key_for(key_env.as_deref())?;
             let run = Run::spawn(&self.cfg.curl_bin, &url, key.as_deref(), &body.to_string())?;
             self.call = Some(Call { run, stream: Stream::default(), status: None, body: String::new(), tail: String::new(), closed: 0 });
             return Ok(());
         }
-        // OUT OF TOOL ROUNDS: the model kept calling tools, so its last text may be empty. Force ONE tool-free call that
-        // must answer in plain text, so a tool-hungry model (deepseek, ...) still replies instead of looping with no message.
-        if !calls.is_empty() && self.cfg.door_url.is_some() && self.tool_rounds == MAX_TOOL_ROUNDS {
-            self.turn_msgs.push(Msg { role: "user".into(), content: "You have used all your tool calls for this turn. Do not call tools again: answer the person NOW in ONE plain-text message.".into(), tool_calls: None });
-            let (model, url, key_env) = self.main_backend(peer);
-            let body = build_body(&model, &self.turn_msgs, &[], None)?;   // no tools offered: the model can only answer
+        // OUT OF TOOL ROUNDS / TURN BUDGET: the model kept calling tools (64 rounds, 75 s, or 8 rounds), so its last text may be
+        // empty. Force ONE tool-free call that must answer in plain text, so a tool-hungry model still replies instead of looping.
+        // A NON-PERSON TURN HAS FEWER TOOL ROUNDS: 3 rounds / 30 s, not the 8 / 75 s a person's message gets.
+        if !calls.is_empty() && self.cfg.door_url.is_some() && (self.tool_rounds == MAX_TOOL_ROUNDS || stop_tools) {
+            self.turn_msgs.push(Msg { role: "user".into(), content: "Stop calling tools. Answer the person NOW in ONE plain-text message.".into(), tool_calls: None });
+            let (model, url, key_env, reasoning) = self.main_backend(peer);
+            let body = build_body(&model, &self.turn_msgs, &[], None, reasoning.as_ref())?;   // no tools offered: the model can only answer
             let key = self.key_for(key_env.as_deref())?;
             let run = Run::spawn(&self.cfg.curl_bin, &url, key.as_deref(), &body.to_string())?;
             self.call = Some(Call { run, stream: Stream::default(), status: None, body: String::new(), tail: String::new(), closed: 0 });
@@ -593,9 +723,9 @@ impl Handler {
             return Ok(());
         }
         // FINAL: the assistant's text is the reply.
-        let text = c.stream.text.trim().to_string();
+        let text = text.trim().to_string();
         eprintln!("graphlink-react: reply:\n{}\n──", clip(&text, 1200));
-        self.turns.push(json!({"at": now_epoch(), "woke": self.turn_woke.clone(), "in": self.turn_in.clone(), "reply": clip(&text, 1200)}));
+        self.turns.push(json!({"at": now_epoch(), "woke": self.turn_woke.clone(), "in": self.turn_in.clone(), "reply": clip(&text, 600)}));
         if self.turns.len() > 5 { let n = self.turns.len(); self.turns.drain(0..n - 5); }
         self.n += 1;
         peer.send(vec![Op::Wr { wid: format!("v{}", self.n), id: format!("Vm:{}", self.cfg.ns), prop: "turns".into(), value: json!(self.turns) }])?;
@@ -625,42 +755,50 @@ impl Handler {
         for lane in lanes {
             let chat = lane["chat"].as_str().unwrap_or("").to_string();
             let id = lane["id"].as_str().unwrap_or("").to_string();
-            if chat.is_empty() || id.is_empty() || self.goal_done.contains(&id) || self.goal_inflight.iter().any(|(_, i, _)| *i == id) { continue; }
+            if chat.is_empty() || id.is_empty() || self.goal_done.contains(&id) || self.goal_inflight.iter().any(|g| g.id == id) { continue; }
             pend.entry(chat).or_default().push(lane);
         }
         self.goal_pending = pend;
     }
 
-    /// Start a goal-lane call for each chat that has a pending lane and no call of its own, up to `GOAL_CONCURRENCY` in flight. The chat is its own batch: one lane message
-    /// (goalgraph's prompt) is the user message; the reply is ONE c1f program whose value the seat speaks into that chat (the node's `reply_chat`).
+    /// Start a goal lane: the PLANNER is ONE c1f program (LANE_SYS, no tools); the WORKER is a tool-loop turn
+    /// (WORKER_SYS, the same door tools as the main turn) whose final text is the verdict written onto the lane message.
     fn start_goals(&mut self, peer: &mut Peer) -> Result<(), String> {
         let chats: Vec<String> = self.goal_pending.keys().cloned().collect();
         for chat in chats {
             if self.goal_inflight.len() >= GOAL_CONCURRENCY { break; }
-            if self.goal_inflight.iter().any(|(c, _, _)| c == &chat) { continue; }
+            if self.goal_inflight.iter().any(|g| g.chat == chat) { continue; }
             let lane = match self.goal_pending.get_mut(&chat).and_then(|v| if v.is_empty() { None } else { Some(v.remove(0)) }) { Some(l) => l, None => continue };
             let id = lane["id"].as_str().unwrap_or("").to_string();
             let text = lane["text"].as_str().unwrap_or("").to_string();
             if id.is_empty() || text.trim().is_empty() { continue; }
+            let role = lane["role"].as_str().unwrap_or("").to_string();
+            let role = if role.is_empty() { "planner".to_string() } else { role };
             let pick = lane["pick"].as_str().unwrap_or("").trim().to_string();
-            let (model, url, key_env) = if pick.is_empty() { self.main_backend(peer) } else { let (u, e) = self.backend_for(peer, &pick); (pick, u, e) };
-            let body = build_body(&model, &[Msg { role: "system".into(), content: LANE_SYS.to_string(), tool_calls: None }, Msg { role: "user".into(), content: text.clone(), tool_calls: None }], &[], None)?;
+            let (model, url, key_env, reasoning) = if pick.is_empty() { self.main_backend(peer) } else { let (u, e, r) = self.backend_for(peer, &pick); (pick, u, e, r.or_else(|| self.cfg.reasoning.clone())) };
+            let (sys, specs): (&str, Vec<J>) = if role == "worker" { (WORKER_SYS, worker_tools()) } else { (LANE_SYS, Vec::new()) };
+            let msgs = vec![
+                Msg { role: "system".into(), content: sys.to_string(), tool_calls: None },
+                Msg { role: "user".into(), content: text.clone(), tool_calls: None },
+            ];
+            let body = build_body(&model, &msgs, &specs, None, reasoning.as_ref())?;
             let key = self.key_for(key_env.as_deref())?;
             let run = Run::spawn(&self.cfg.curl_bin, &url, key.as_deref(), &body.to_string())?;
-            eprintln!("graphlink-react: goal lane {chat} [{id}] calling {model} on: {}", clip(&text, 200));
-            self.goal_inflight.push((chat.clone(), id, Call { run, stream: Stream::default(), status: None, body: String::new(), tail: String::new(), closed: 0 }));
+            eprintln!("graphlink-react: goal {role} {chat} [{id}] calling {model} on: {}", clip(&text, 200));
+            self.goal_inflight.push(GoalCall { chat: chat.clone(), id, role, call: Call { run, stream: Stream::default(), status: None, body: String::new(), tail: String::new(), closed: 0 }, msgs, rounds: 0, started: now_epoch() });
         }
         Ok(())
     }
 
-    /// Drain the goal-lane calls on their own (each chat isolated). A finished call forwards its reply as ONE c1f program to a Cliff node whose `reply_chat` is that chat, so the
-    /// seat speaks it into the goal chat; the lane id is marked done and the call dropped. Nothing here touches the main chat's state.
+    /// Drain the goal lanes. A PLANNER reply is ONE c1f program sent to a Cliff node (the seat applies the plan); a WORKER
+    /// is a tool-loop turn on the door tools: it keeps calling tools, then its final text is the verdict written onto the lane
+    /// message (goalgraph collects it). Nothing here touches the main chat's state.
     fn drain_goals(&mut self, peer: &mut Peer) -> Result<(), String> {
         let mut i = 0;
         while i < self.goal_inflight.len() {
             let mut done = false;
             {
-                let (_, _, c) = &mut self.goal_inflight[i];
+                let c = &mut self.goal_inflight[i].call;
                 loop {
                     let Ok(ev) = c.run.rx.try_recv() else { break };
                     match ev {
@@ -675,55 +813,74 @@ impl Handler {
                 }
                 if !done { done = c.closed >= 2 || c.stream.done; }
             }
-            if done {
-                let (chat, id, c) = self.goal_inflight.remove(i);
-                if let Some(s) = c.status { if !(200..300).contains(&s) { eprintln!("graphlink-react: goal lane {chat}: {}", self.mask(&http_error(s, &c.body))); } }
-                let program = c.stream.text.trim().to_string();
-                self.goal_done.insert(id.clone());
+            if !done { i += 1; continue; }
+            let mut g = self.goal_inflight.remove(i);
+            if let Some(s) = g.call.status { if !(200..300).contains(&s) { eprintln!("graphlink-react: goal {} {}: {}", g.role, g.chat, self.mask(&http_error(s, &g.call.body))); } }
+            if g.role == "worker" {
+                let (text, dsml_calls) = crate::dsml::take(&g.call.stream.text);
+                let mut calls = g.call.stream.calls().unwrap_or_default();
+                calls.extend(dsml_calls);
+                let elapsed = now_epoch() - g.started;
+                if !calls.is_empty() && self.cfg.door_url.is_some() {
+                    if g.rounds < WORKER_ROUNDS && elapsed <= WORKER_TIME_S {
+                        let mut tcs: Vec<J> = Vec::new();
+                        let mut results: Vec<Msg> = Vec::new();
+                        for call in &calls {
+                            let name = call["name"].as_str().unwrap_or("");
+                            let args = &call["arguments"];
+                            eprintln!("graphlink-react: goal worker tool {name} {}", clip(&args.to_string(), 300));
+                            let res = self.door_tool(name, args).unwrap_or_else(|e| format!("error: {e}"));
+                            results.push(Msg { role: "tool".into(), content: res, tool_calls: None });
+                            tcs.push(json!({"type": "function", "function": {"name": name, "arguments": args.to_string()}}));
+                        }
+                        g.msgs.push(Msg { role: "assistant".into(), content: text.clone(), tool_calls: Some(J::Array(tcs)) });
+                        g.msgs.extend(results);
+                        g.rounds += 1;
+                        let (model, url, key_env, reasoning) = self.main_backend(peer);
+                        let specs = worker_tools();
+                        let body = build_body(&model, &g.msgs, &specs, None, reasoning.as_ref())?;
+                        let key = self.key_for(key_env.as_deref())?;
+                        let run = Run::spawn(&self.cfg.curl_bin, &url, key.as_deref(), &body.to_string())?;
+                        g.call = Call { run, stream: Stream::default(), status: None, body: String::new(), tail: String::new(), closed: 0 };
+                        eprintln!("graphlink-react: goal worker {} [{}] round {}", g.chat, g.id, g.rounds);
+                        self.goal_inflight.push(g);
+                        continue;
+                    }
+                    g.msgs.push(Msg { role: "user".into(), content: "Stop calling tools. Finish with ONE line: DONE <the receipt that proves it> / FAILED <what went wrong> / STUCK <what you need> / SPLIT <the parts it needs>.".into(), tool_calls: None });
+                    let (model, url, key_env, reasoning) = self.main_backend(peer);
+                    let body = build_body(&model, &g.msgs, &[], None, reasoning.as_ref())?;
+                    let key = self.key_for(key_env.as_deref())?;
+                    let run = Run::spawn(&self.cfg.curl_bin, &url, key.as_deref(), &body.to_string())?;
+                    g.call = Call { run, stream: Stream::default(), status: None, body: String::new(), tail: String::new(), closed: 0 };
+                    g.rounds = WORKER_ROUNDS;
+                    self.goal_inflight.push(g);
+                    continue;
+                }
+                let reply = text.trim().to_string();
+                let reply = if reply.is_empty() { "STUCK: the worker ended with no verdict".to_string() } else { reply };
+                self.goal_done.insert(g.id.clone());
+                self.n += 1;
+                let lane_msg = format!("membrane::Chat:{}:message:{}", g.chat, g.id);
+                peer.send(vec![Op::Wr { wid: format!("w{}", self.n), id: lane_msg, prop: "reply".into(), value: json!(reply) }])?;
+                eprintln!("graphlink-react: goal worker {} [{}] replied:\n{}\n──", g.chat, g.id, clip(&reply, 600));
+            } else {
+                let program = g.call.stream.text.trim().to_string();
+                self.goal_done.insert(g.id.clone());
                 if !program.is_empty() {
                     self.n += 1;
                     let run = format!("{}{}", now_millis(), self.n);
                     let cid = format!("membrane::Cliff:{}:g{run}", self.cfg.ns);
-                    let lane_msg = format!("membrane::Chat:{}:message:{}", chat, id);   // the lane message the reply is written onto (goalgraph collects it by id)
+                    let lane_msg = format!("membrane::Chat:{}:message:{}", g.chat, g.id);
                     peer.send(vec![
                         Op::Wr { wid: format!("g{run}m"), id: cid.clone(), prop: "reply_msg".into(), value: json!(lane_msg) },
                         Op::Wr { wid: format!("g{run}k"), id: cid, prop: "code".into(), value: json!(program) },
                     ])?;
-                    eprintln!("graphlink-react: goal lane {chat} [{id}] replied:\n{}\n──", clip(&program, 600));
+                    eprintln!("graphlink-react: goal planner {} [{}] replied:\n{}\n──", g.chat, g.id, clip(&program, 600));
                 } else {
-                    eprintln!("graphlink-react: goal lane {chat} [{id}] ended with no reply (dropped; goalgraph retries)");
+                    eprintln!("graphlink-react: goal planner {} [{}] ended with no reply", g.chat, g.id);
                 }
-            } else {
-                i += 1;
             }
         }
-        Ok(())
-    }
-
-    /// THE SHELL (docs/messenger.md): the mind runs a command from ITS PROGRAM by writing the OS peer's `<os>::Shell:main.cmd = {'id', 'text'}`. The reactor POLLS the peer's `done` cell through a
-    /// seat-run read clifflet (it is a peer of the SEAT, not the OS peer) and, when a NEW `done` appears, keeps it for the next window. Nothing of the shell stays on the seat's graph: the read
-    /// clifflet is retired once it answers.
-    fn poll_shell(&mut self, peer: &mut Peer) -> Result<(), String> {
-        if self.shell_read.is_none() && Instant::now() < self.next_shell { return Ok(()); }
-        if let Some(id) = self.shell_read.clone() {
-            let Some(v) = peer.read(&id, "result").ok().flatten().filter(|v| !v.is_null()) else { return Ok(()) };
-            let tail: String = id.rsplit(':').next().unwrap_or("").to_string();
-            peer.send(vec![Op::Wr { wid: format!("x-sh{tail}"), id, prop: "retire".into(), value: json!(true) }])?;
-            self.shell_read = None;
-            let done = v.get(0).cloned().unwrap_or(J::Null);
-            let link = v.get(1).and_then(J::as_str).unwrap_or("").to_string();
-            if link == "up" && !done.is_null() && self.shell_last.as_ref() != Some(&done) {
-                self.shell_last = Some(done.clone());
-                self.shell_out = Some(render_shell(&done));
-            }
-            return Ok(());
-        }
-        self.n += 1;
-        let cliff = format!("membrane::Cliff:{}:sh{}", self.cfg.ns, self.n);
-        let code = format!("[${{'{}::Shell:main'}}['done'], ${{'Vm:{}'}}['link']]", self.cfg.os_ns, self.cfg.os_ns);
-        peer.send(vec![Op::Wr { wid: format!("wsh{}", self.n), id: cliff.clone(), prop: "code".into(), value: json!(code) }])?;
-        self.shell_read = Some(cliff);
-        self.next_shell = Instant::now() + Duration::from_secs(1);
         Ok(())
     }
 
@@ -844,17 +1001,6 @@ fn now_millis() -> u128 { std::time::SystemTime::now().duration_since(std::time:
 /// The reactor's answer, written DIRECTLY (id `<ms>-r<n>`): the ChatMessage, its SemText BODY (`mention = True`, so the mind's own words become entities
 /// and enter the field), its time row, the chat's two-way message list (`prev`/`next`, as the chat setter links a person's message: so the recall's window can walk
 /// back through ANSWERS too, not only the person's messages), the chat's `last` and the doorbell. `at` is the time stamped on it (`clock`, or its question's `at` when the answer is slow).
-/// The OS peer's shell answer as c1f comments for the window: its rc, stdout and stderr.
-pub fn render_shell(d: &J) -> String {
-    let g = |k: &str| d.get(k).and_then(J::as_str).unwrap_or("").to_string();
-    let rc = d.get("rc").and_then(J::as_i64).map(|r| r.to_string()).unwrap_or_else(|| "?".into());
-    let mut s = format!("-- shell done (rc={rc}):\n");
-    let (out, err) = (g("out"), g("err"));
-    if !out.trim().is_empty() { s.push_str(&format!("-- stdout:\n{}\n", out.trim_end())); }
-    if !err.trim().is_empty() { s.push_str(&format!("-- stderr:\n{}\n", err.trim_end())); }
-    s
-}
-
 pub fn message_run(mid: &str, expr: &str, at: &str) -> String {
     format!("id = '{mid}'\nmembrane::Chat:main:message[id] = ChatMessage(text: {expr}, sent_by: 'reactor', at: {at})\nmembrane::Chat:main:message[id]:body = SemText(text: {expr})\nmembrane::Chat:main:message[id]:body.mention = True\nmembrane::Chat:main:time[id]:main = ChatLine(chat: 'main')\nFOR p IN [x for x in [${{'membrane::Chat:main'}}['last']] if x != None]:\n  membrane::Chat:main:message[id].prev = p\n  (p).next = 'membrane::Chat:main:message:' + id\nmembrane::Chat:main.last = 'membrane::Chat:main:message:' + id\n('Doorbell:chat').at = clock")
 }
@@ -864,7 +1010,7 @@ pub fn nudge_threshold(level: usize) -> f64 {
     match level { 0 => 1.0, 1 => 5.0, n => 5.0 + 15.0 * (n as f64 - 1.0) }
 }
 
-/// Whether the window holds a FRESH change the mind did not make: not its own clifflets (the shell's writes and reads, the model's runs) and not its own direct writes (`own`, the `link:<ns>` writer).
+/// Whether the window holds a FRESH change the mind did not make: not its own clifflets (the model's runs) and not its own direct writes (`own`, the `link:<ns>` writer).
 pub fn fresh(rows: &[J], own: &str) -> bool {
     rows.iter().any(|r| {
         if is_clifflet(r) { return false; }
@@ -910,10 +1056,15 @@ pub fn visible(rows: &[J]) -> Vec<J> {
 }
 
 pub fn window(rows: &[J], shell: Option<&str>, owed: &[(String, String)], chat: &[(String, String)]) -> String {
+    window_capped(rows, shell, owed, chat, MAX_N, MAX_C)
+}
+
+/// `window` with explicit bounds: the newest `max_n` entities and at most `max_c` characters.
+pub fn window_capped(rows: &[J], shell: Option<&str>, owed: &[(String, String)], chat: &[(String, String)], max_n: usize, max_c: usize) -> String {
     let mut out = String::new();
     // THE CHAT IS THE PRIORITY, FIRST: the waiting person message(s) top the window. Everything below is the rest of the batch (the changes).
     if !owed.is_empty() {
-        out.push_str("-- PRIORITY -- THE CHAT: answer the person message(s) below in your FINAL assistant message (after any tool calls), ALL together; do not restate command output you have not seen:\n");
+        out.push_str("-- PRIORITY -- THE CHAT: answer the person message(s) below in your FINAL assistant message (after any tool calls), ALL together and BRIEFLY (at most two short paragraphs; one or two sentences for a greeting); do not restate command output you have not seen:\n");
         for (_, text) in owed { out.push_str(&format!("--   message waiting: {}\n", clip(&J::String(text.clone()).to_string(), 240))); }
     } else {
         // nothing waiting: the mind's OWN recent lines as context (continuity), then the changes it must react to.
@@ -933,7 +1084,7 @@ pub fn window(rows: &[J], shell: Option<&str>, owed: &[(String, String)], chat: 
         let e = ents.entry(eid.to_string()).or_insert_with(|| { eorder.push(eid.to_string()); vec![] });
         e.push((r["by"].as_str().unwrap_or("").to_string(), prop.to_string(), r["new"].clone()));
     }
-    let shown = &eorder[eorder.len().saturating_sub(MAX_N)..];
+    let shown = &eorder[eorder.len().saturating_sub(max_n)..];
     for eid in shown {
         out.push_str(&format!("-- {eid}\n"));
         let mut corder: Vec<String> = vec![];
@@ -947,7 +1098,7 @@ pub fn window(rows: &[J], shell: Option<&str>, owed: &[(String, String)], chat: 
         }
     }
     if eorder.len() > shown.len() { out.push_str(&format!("-- and {} earlier entities, not shown\n", eorder.len() - shown.len())); }
-    clip(&out, MAX_C)
+    clip(&out, max_c)
 }
 
 /// The highest seq in the feed (the next cursor); `None` when there are no rows.
@@ -973,4 +1124,30 @@ fn tail_of(s: &str, n: usize) -> String {
 fn http_error(status: u16, body: &str) -> String {
     let said = serde_json::from_str::<J>(body.trim()).ok().and_then(|v| v["error"]["message"].as_str().map(String::from)).unwrap_or_else(|| body.trim().to_string());
     format!("the server answered HTTP {status}{}", if said.is_empty() { String::new() } else { format!(": {}", tail_of(&said, TAIL)) })
+}
+
+/// A turn's tool budget: a person's message gets 8 rounds / 75 s; any other turn 3 / 30 s.
+pub fn turn_caps(woke: &str) -> (usize, f64) {
+    if woke == "a person's message" { (8, 75.0) } else { (3, 30.0) }
+}
+
+/// Whether a turn has spent its tool budget. The first round is free.
+pub fn turn_cap_hit(rounds: usize, age_s: f64, cap_rounds: usize, cap_s: f64) -> bool {
+    rounds > 0 && (age_s > cap_s || rounds >= cap_rounds)
+}
+
+/// The curl deadline for one door call: the seat may HOLD the reply for up to the call's own `wait` (a read of a
+/// running Process waits that long), so the curl must outlive it; a call without a wait gets the plain 60 s.
+fn door_max_time(wait: f64) -> u64 { (wait.max(0.0).ceil() as u64 + 20).max(60) }
+
+#[cfg(test)]
+mod door_time_tests {
+    use super::door_max_time;
+    #[test]
+    fn the_door_call_outlives_a_held_read() {
+        assert_eq!(door_max_time(0.0), 60);
+        assert_eq!(door_max_time(30.0), 60);
+        assert_eq!(door_max_time(60.0), 80);
+        assert_eq!(door_max_time(300.0), 320);
+    }
 }
