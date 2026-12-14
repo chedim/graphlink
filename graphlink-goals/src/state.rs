@@ -14,6 +14,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const NS: &str = "goals";
+pub const DEFAULT_GOAL: &str = "default";
+pub const DEFAULT_TEXT: &str = "Follow the doctrine goals";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct State {
@@ -247,6 +249,16 @@ impl State {
         };
         state.path = path;
         state.boot()?;
+        // A restart must not swallow the default solicitation: when it survives as the only open goal, ask again.
+        let other = state.goals.iter().any(|(k, g)| k != DEFAULT_GOAL && g.status == "open" && !g.parked);
+        if !other {
+            if let Some(g) = state.goals.get_mut(DEFAULT_GOAL) {
+                if g.status == "open" && !g.parked && g.tell.is_none() {
+                    g.tell = Some("No active goal. What should I work on? Tell me the next goal.".into());
+                    state.save()?;
+                }
+            }
+        }
         Ok(state)
     }
 
@@ -482,20 +494,48 @@ impl State {
         }
     }
 
+    /// The default goal: present only while no other goal is open. It is a solicitation, not work; it is never planned.
+    /// Returns whether the goal map changed.
+    pub fn sync_default(&mut self, now: f64) -> Result<bool, String> {
+        let other = self.goals.iter().any(|(k, g)| k != DEFAULT_GOAL && g.status == "open" && !g.parked);
+        if other {
+            if self.goals.contains_key(DEFAULT_GOAL) { self.delete_goal(DEFAULT_GOAL)?; return Ok(true); }
+            return Ok(false);
+        }
+        if let Some(g) = self.goals.get_mut(DEFAULT_GOAL) {
+            if g.status != "open" || g.parked {
+                g.status = "open".into();
+                g.parked = false;
+                g.at = now;
+                g.tell = Some("No active goal. What should I work on? Tell me the next goal.".into());
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        self.goals.insert(DEFAULT_GOAL.into(), Goal {
+            text: DEFAULT_TEXT.into(), status: "open".into(), parked: false, at: now,
+            tell: Some("No active goal. What should I work on? Tell me the next goal.".into()),
+            ..Default::default()
+        });
+        Ok(true)
+    }
+
     /// One beat of goalgraph's reflex and planner: an idle goal asks for a plan, and a pending reason calls the planner
     /// once (goalgraph's `reflex-plan` / `call-planner`). The model turn runs outside; `planner_reply` lands its answer.
     pub fn tick(&mut self, now: f64) -> Result<(), String> {
+        let default_changed = self.sync_default(now)?;
         let goals: Vec<String> = self.goals.keys().cloned().collect();
         let mut changed = false;
         for goal in goals {
             changed |= self.reflex(&goal, now);
             changed |= self.call_planner(&goal, now);
         }
-        if changed { self.save()?; }
+        if changed || default_changed { self.save()?; }
         Ok(())
     }
 
     fn reflex(&mut self, goal: &str, now: f64) -> bool {
+        if goal == DEFAULT_GOAL { return false }
         let Some(g) = self.goals.get(goal) else { return false };
         if g.status != "open" || g.parked || g.text.trim().is_empty() { return false }
         if self.plan_pending(goal) || self.moving(goal, now) || self.capped(goal) { return false }
@@ -506,6 +546,7 @@ impl State {
     }
 
     fn call_planner(&mut self, goal: &str, now: f64) -> bool {
+        if goal == DEFAULT_GOAL { return false }
         if let Some(g) = self.goals.get(goal) { if g.status != "open" || g.parked { return false } }
         if !self.plan_pending(goal) || self.capped(goal) { return false }
         let Some(g) = self.goals.get(goal) else { return false };
@@ -1363,4 +1404,18 @@ mod tests {
         s.apply("goals::Goal:g", "plan", &json!({"tasks":[{"key":"a","text":"a"}]})).unwrap();
         assert_eq!(s.tasks["goals::Task:g:a"].status, "owed");
     }
+    #[test]
+    fn the_default_goal_appears_when_no_other_goal_is_open_and_leaves_when_one_is() {
+        let (_p, mut s) = open();
+        assert!(s.sync_default(now()).unwrap());
+        assert!(s.goals.contains_key(DEFAULT_GOAL), "the solicitation is the only goal");
+        assert_eq!(s.goals[DEFAULT_GOAL].text, DEFAULT_TEXT);
+        s.apply("goals::Goal:real", "create", &json!({"text": "do real work"})).unwrap();
+        assert!(s.sync_default(now()).unwrap());
+        assert!(!s.goals.contains_key(DEFAULT_GOAL), "a real open goal supersedes the default");
+        s.apply("goals::Goal:real", "close", &json!(true)).unwrap();
+        assert!(s.sync_default(now()).unwrap());
+        assert!(s.goals.contains_key(DEFAULT_GOAL), "it returns when the real goal closes");
+    }
+
 }

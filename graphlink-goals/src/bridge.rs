@@ -6,7 +6,7 @@
 //! operations, never across a model or door call, so forwarded reads and writes are answered while a planner or worker runs.
 use crate::model::ToolBroker;
 use crate::peer::Peer;
-use crate::state::{State, NS};
+use crate::state::{State, NS, DEFAULT_GOAL};
 use graphlink_core::frame::{Op, Target, ValBody};
 use graphlink_core::link::Event;
 use serde_json::{Map, Value as J};
@@ -75,8 +75,20 @@ impl Bridge {
         if self.peer.is_open() {
             let notices = lock(&self.state).notices(now)?;
             if !notices.is_empty() {
-                let op = report_op(now, report_values(notices, now));
-                if let Err(e) = self.peer.send_ops(vec![op]) { self.warn("notice", &format!("cannot hand goal reports to the seat: {e}")); }
+                let (defaults, reports): (Vec<_>, Vec<_>) = notices.into_iter().partition(|(g, _)| g == DEFAULT_GOAL);
+                if !reports.is_empty() {
+                    let op = report_op(now, report_values(reports, now));
+                    if let Err(e) = self.peer.send_ops(vec![op]) { self.warn("notice", &format!("cannot hand goal reports to the seat: {e}")); }
+                }
+                for (_, text) in defaults {
+                    let op = Op::Wr { wid: format!("default-{}", now), id: "membrane::Chat:main".into(), prop: "post".into(), value: J::Object([
+                        ("id".into(), J::String(format!("goal-default-{}", now))),
+                        ("text".into(), J::String(text)),
+                        ("by".into(), J::String("goal".into())),
+                        ("queued".into(), J::Bool(true)),
+                    ].into_iter().collect()) };
+                    if let Err(e) = self.peer.send_ops(vec![op]) { self.warn("default", &format!("cannot solicit a goal in the chat: {e}")); }
+                }
             }
             // The seat's c1f cannot read a foreign `goals::` entity; publish the index and the whole durable
             // goal state into the seat's root over this same link, so a run_cliff block can read it.
