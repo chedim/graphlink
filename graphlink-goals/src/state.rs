@@ -249,16 +249,6 @@ impl State {
         };
         state.path = path;
         state.boot()?;
-        // A restart must not swallow the default solicitation: when it survives as the only open goal, ask again.
-        let other = state.goals.iter().any(|(k, g)| k != DEFAULT_GOAL && g.status == "open" && !g.parked);
-        if !other {
-            if let Some(g) = state.goals.get_mut(DEFAULT_GOAL) {
-                if g.status == "open" && !g.parked && g.tell.is_none() {
-                    g.tell = Some(format!("{} What should I work on?", DEFAULT_TEXT));
-                    state.save()?;
-                }
-            }
-        }
         Ok(state)
     }
 
