@@ -205,11 +205,12 @@ fn a_message_nobody_has_answered_stays_in_every_window_until_a_reply_follows() {
 }
 
 #[test]
-fn the_tool_set_is_reads_and_port_writes_plus_packs_no_scratch_entity_births() {
+fn the_tool_set_is_the_familiar_graph_tools() {
     let names: Vec<String> = tools().iter().filter_map(|t| t["function"]["name"].as_str().map(str::to_string)).collect();
-    for n in ["entity_query", "entity_read", "entity_write", "pack_write", "pack_read"] { assert!(names.iter().any(|x| x == n), "has {n}: {names:?}"); }
-    for n in ["entity_create", "entity_update", "entity_delete", "run_cliff"] { assert!(!names.iter().any(|x| x == n), "no {n} (no ad-hoc entity births): {names:?}"); }
-    assert_eq!(names.len(), 5, "{names:?}");
+    for n in ["entity_query", "entity_read", "entity_write", "pack_write", "pack_read", "entity_create", "entity_update", "entity_delete", "run_cliff"] {
+        assert!(names.iter().any(|x| x == n), "has {n}: {names:?}");
+    }
+    assert_eq!(names.len(), 9, "{names:?}");
 }
 
 #[test]

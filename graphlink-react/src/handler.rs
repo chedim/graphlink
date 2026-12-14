@@ -79,7 +79,7 @@ pub const SYS: &str = "-- You are Memo, a script that runs ONCE per turn; the GR
 /// This high ceiling only stops a model that never stops calling tools — each round is a paid call — by forcing a plain-text answer at it.
 const MAX_TOOL_ROUNDS: usize = 64;
 
-/// The FIXED tool set the mind is offered (executed through the seat door's `/mcp`): entity/props ops + pack ops. No `run_cliff` -- commands run by writing a `Command` entity's `run`.
+/// The tool set the mind is offered (executed through the seat door's `/mcp`): entity/props/pack ops plus entity lifecycle and run_cliff, so the main turn can create, steer and list the local goals peer's entities.
 pub fn tools() -> Vec<J> {
     let f = |name: &str, desc: &str, params: J| json!({"type": "function", "function": {"name": name, "description": desc, "parameters": params}});
     vec![
@@ -88,20 +88,15 @@ pub fn tools() -> Vec<J> {
         f("entity_write", "Set one property of an entity; what reacts runs (pack setters, or a port verb: Process spawn, File write, Fetch request, Sql run). wait (s) holds for the receipt; else read <prop>_result.", json!({"type": "object", "properties": {"spec": {"type": "string"}, "prop": {"type": "string"}, "value": {}, "wait": {"type": "number"}}, "required": ["spec", "prop"]})),
         f("pack_write", "Write a pack: name + its c1f text (getters/setters = your lasting memory). Read the result's state/error; fix it if it did not load.", json!({"type": "object", "properties": {"name": {"type": "string"}, "text": {"type": "string"}}, "required": ["name", "text"]})),
         f("pack_read", "Read a pack's load state and error.", json!({"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]})),
+        f("entity_create", "Create an entity: spec + its properties (refused when it exists). goals::Goal:<key> creates a goal in this seat's local goals peer.", json!({"type": "object", "properties": {"spec": {"type": "string"}, "props": {"type": "object"}}, "required": ["spec", "props"]})),
+        f("entity_update", "Set several properties of an existing entity; the others stay.", json!({"type": "object", "properties": {"spec": {"type": "string"}, "props": {"type": "object"}}, "required": ["spec", "props"]})),
+        f("entity_delete", "Remove an entity.", json!({"type": "object", "properties": {"spec": {"type": "string"}}, "required": ["spec"]})),
+        f("run_cliff", "Run a c1f block: its last line is the value (or its writes). Use it to list a local peer class.", json!({"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]})),
     ]
 }
-
 /// The GOAL WORKER's tools: the main set (reads, writes, packs) plus the entity lifecycle and a c1f block, because a worker
 /// may have to create/retire graph entities (memory hygiene) or look with a block. The main mind keeps the narrower set.
-pub fn worker_tools() -> Vec<J> {
-    let f = |name: &str, desc: &str, params: J| json!({"type": "function", "function": {"name": name, "description": desc, "parameters": params}});
-    let mut v = tools();
-    v.push(f("entity_create", "Create an entity: spec + its properties (refused when it exists).", json!({"type": "object", "properties": {"spec": {"type": "string"}, "props": {"type": "object"}}, "required": ["spec", "props"]})));
-    v.push(f("entity_update", "Set several properties of an existing entity; the others stay.", json!({"type": "object", "properties": {"spec": {"type": "string"}, "props": {"type": "object"}}, "required": ["spec", "props"]})));
-    v.push(f("entity_delete", "Remove an entity.", json!({"type": "object", "properties": {"spec": {"type": "string"}}, "required": ["spec"]})));
-    v.push(f("run_cliff", "Run a c1f block: its last line is the value (or its writes).", json!({"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]})));
-    v
-}
+pub fn worker_tools() -> Vec<J> { tools() }
 
 /// Wrap a plain text as ONE c1f string literal (escape `\`, `'`, newlines), so the seat builds the reply message from its value (cliff-peer-speak).
 pub fn wrap_literal(text: &str) -> String {
@@ -272,37 +267,52 @@ impl Handler {
         match std::env::var(name) { Ok(k) if !k.is_empty() => Ok(Some(k)), _ => Err(format!("the environment variable {name}, which holds the API key, is not set in the environment of this peer")) }
     }
     /// The model the seat's pick names (`Minds:seat.loops`), trimmed; None when unset (the launch `--model` is used then).
-    /// Execute ONE tool call against the seat door's `/mcp` (entity/pack ops). `pack_write`/`pack_read` map to `entity_write`/`entity_read` on `Pack:<name>`.
-    /// Returns the door's reply text (a tool result); an error is returned as a tool result too (the model reads it and corrects).
-    fn door_tool(&self, tool: &str, args: &J) -> Result<String, String> {
-        let Some(url) = &self.cfg.door_url else { return Err("no door (tools are unavailable: --door-url not set)".into()); };
-        let name = args["name"].as_str().unwrap_or("");
-        let (dname, dargs) = match tool {
-            "pack_write" => ("entity_write", json!({"spec": format!("Pack:{name}"), "prop": "text", "value": args["text"].clone()})),
-            "pack_read" => ("entity_read", json!({"spec": format!("Pack:{name}"), "props": ["state", "error"]})),
-            other => (other, args.clone()),
-        };
-        let payload = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": dname, "arguments": dargs}}).to_string();
-        let wait = dargs.get("wait").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let mut cmd = std::process::Command::new(&self.cfg.curl_bin);
-        cmd.args(["-s", "--max-time", &door_max_time(wait).to_string(), "-H", "content-type: application/json"]);
-        if let Some(tok) = &self.cfg.door_token { cmd.args(["-H", &format!("authorization: Bearer {tok}")]); }
-        cmd.arg("--data-binary").arg("@-").arg(format!("{}/mcp", url.trim_end_matches('/')));
-        cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-        let mut child = cmd.spawn().map_err(|e| format!("cannot start {}: {e}", self.cfg.curl_bin))?;
-        { use std::io::Write; child.stdin.as_mut().ok_or("no stdin")?.write_all(payload.as_bytes()).map_err(|e| e.to_string())?; }
-        let out = child.wait_with_output().map_err(|e| e.to_string())?;
-        if !out.status.success() {
-            return Err(format!("the door call failed (curl {}): {}", out.status, String::from_utf8_lossy(&out.stderr).chars().take(300).collect::<String>()));
+    /// entity_query: the SQL is run in the seat's Query.rows GETTER (a setter may not read `sql`).
+    fn query_tool(&self, peer: &mut Peer, args: &J) -> Result<String, String> {
+        let sql = crate::toolcode::query_sql(args)?;
+        let id = format!("membrane::Query:react:q{}{}", now_millis(), self.n);
+        eprintln!("graphlink-react: graph query sql {:?}", sql);
+        peer.subscribe(Target::Id(id.clone()), Some(vec!["rows".to_string()]))?;
+        peer.send(vec![Op::Wr { wid: format!("query-{}", self.n), id: id.clone(), prop: "sql".into(), value: json!(sql) }])?;
+        for _ in 0..2400 {
+            if let Some(rows) = peer.read(&id, "rows")? {
+                let out = rows.as_str().map(str::to_string).unwrap_or_else(|| rows.to_string());
+                eprintln!("graphlink-react: graph query result {:?}", out);
+                return Ok(out);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        let body = String::from_utf8_lossy(&out.stdout);
-        let jsonpart = body.split_once("\r\n\r\n").map(|x| x.1).unwrap_or(&body);
-        let v: J = serde_json::from_str(jsonpart.trim()).map_err(|_| format!("the door answered something that is not JSON: {}", jsonpart.chars().take(200).collect::<String>()))?;
-        if let Some(e) = v.get("error").filter(|e| !e.is_null()) { return Ok(format!("error: {}", e["message"].as_str().unwrap_or(&e.to_string()))); }
-        let text = v["result"]["content"].as_array().and_then(|a| a.first()).and_then(|c| c["text"].as_str()).unwrap_or("");
-        Ok(if text.is_empty() { "(no result)".into() } else { text.to_string() })
+        Err("entity_query did not return Query.rows over GraphLink".into())
     }
 
+    /// Execute ONE tool call over GraphLink: the seat's Clifflet runner writes `result`/`error`
+    /// on the same node; no HTTP door is involved.
+    fn cliff_tool(&self, peer: &mut Peer, tool: &str, args: &J) -> Result<String, String> {
+        if tool == "entity_query" { return self.query_tool(peer, args); }
+        let code = crate::toolcode::code(tool, args)?;
+        eprintln!("graphlink-react: graph tool {tool} code {:?}", code);
+        let id = format!("membrane::Cliff:react:t{}{}", now_millis(), self.n);
+        peer.subscribe(Target::Id(id.clone()), Some(vec!["finished".to_string(), "result".to_string(), "error".to_string()]))?;
+        peer.send(vec![
+            Op::Wr { wid: format!("tool-{}-q", self.n), id: id.clone(), prop: "quiet".into(), value: json!(true) },
+            Op::Wr { wid: format!("tool-{}", self.n), id: id.clone(), prop: "code".into(), value: json!(code) },
+        ])?;
+        for _ in 0..2400 {
+            if peer.read(&id, "finished")?.and_then(|v| v.as_bool()) == Some(true) {
+                let err = peer.read(&id, "error")?;
+                if let Some(e) = err { if !e.is_null() { let msg = e.to_string(); eprintln!("graphlink-react: graph tool {tool} error {:?}", msg); return Err(msg); } }
+                let res = peer.read(&id, "result")?;
+                let out = res.map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).unwrap_or_else(|| "null".into());
+                eprintln!("graphlink-react: graph tool {tool} result {:?}", out);
+                return Ok(out);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        Err("the Clifflet did not finish over GraphLink".into())
+    }
+
+    /// Execute ONE tool call against the seat door's `/mcp` (entity/pack ops). `pack_write`/`pack_read` map to `entity_write`/`entity_read` on `Pack:<name>`.
+    /// Returns the door's reply text (a tool result); an error is returned as a tool result too (the model reads it and corrects).
     /// Take a `Vm:<ns>.reports` value: goals whose completion report is not handled. A (goal, sig) already handled or in flight is dropped.
     fn accept_reports(&mut self, value: &J) {
         let reports: Vec<J> = value.as_array().cloned().unwrap_or_default();
@@ -637,7 +647,7 @@ impl Handler {
             Msg { role: "user".into(), content: user_message(self.banner.as_deref(), self.window_mem.as_deref(), &window), tool_calls: None },
         ];
         self.tool_rounds = 0;
-        let specs = if self.cfg.door_url.is_some() { tools() } else { Vec::new() };
+        let specs = tools();
         let body = build_body(&model, &self.turn_msgs, &specs, None, reasoning.as_ref())?;
         let key = self.key_for(key_env.as_deref())?;
         let run = Run::spawn(&self.cfg.curl_bin, &url, key.as_deref(), &body.to_string())?;
@@ -687,14 +697,14 @@ impl Handler {
         calls.extend(dsml_calls);
         let (cap_rounds, cap_s) = turn_caps(&self.turn_woke);
         let stop_tools = turn_cap_hit(self.tool_rounds, now_epoch() - self.last_call_at, cap_rounds, cap_s);
-        if !calls.is_empty() && self.cfg.door_url.is_some() && self.tool_rounds < MAX_TOOL_ROUNDS && !stop_tools {
+        if !calls.is_empty() && self.tool_rounds < MAX_TOOL_ROUNDS && !stop_tools {
             let mut tcs = Vec::new();
             let mut results: Vec<Msg> = Vec::new();
             for call in &calls {
                 let name = call["name"].as_str().unwrap_or("");
                 let args = &call["arguments"];
                 eprintln!("graphlink-react: tool {name} {}", clip(&args.to_string(), 300));
-                let res = self.door_tool(name, args).unwrap_or_else(|e| format!("error: {e}"));
+                let res = self.cliff_tool(peer, name, args).unwrap_or_else(|e| format!("error: {e}"));
                 results.push(Msg { role: "tool".into(), content: res, tool_calls: None });
                 tcs.push(json!({"type": "function", "function": {"name": name, "arguments": args.to_string()}}));
             }
@@ -702,7 +712,7 @@ impl Handler {
             self.turn_msgs.extend(results);
             self.tool_rounds += 1;
             let (model, url, key_env, reasoning) = self.main_backend(peer);
-            let specs = if self.cfg.door_url.is_some() { tools() } else { Vec::new() };
+            let specs = tools();
             let body = build_body(&model, &self.turn_msgs, &specs, None, reasoning.as_ref())?;
             let key = self.key_for(key_env.as_deref())?;
             let run = Run::spawn(&self.cfg.curl_bin, &url, key.as_deref(), &body.to_string())?;
@@ -712,7 +722,7 @@ impl Handler {
         // OUT OF TOOL ROUNDS / TURN BUDGET: the model kept calling tools (64 rounds, 75 s, or 8 rounds), so its last text may be
         // empty. Force ONE tool-free call that must answer in plain text, so a tool-hungry model still replies instead of looping.
         // A NON-PERSON TURN HAS FEWER TOOL ROUNDS: 3 rounds / 30 s, not the 8 / 75 s a person's message gets.
-        if !calls.is_empty() && self.cfg.door_url.is_some() && (self.tool_rounds == MAX_TOOL_ROUNDS || stop_tools) {
+        if !calls.is_empty() && (self.tool_rounds == MAX_TOOL_ROUNDS || stop_tools) {
             self.turn_msgs.push(Msg { role: "user".into(), content: "Stop calling tools. Answer the person NOW in ONE plain-text message.".into(), tool_calls: None });
             let (model, url, key_env, reasoning) = self.main_backend(peer);
             let body = build_body(&model, &self.turn_msgs, &[], None, reasoning.as_ref())?;   // no tools offered: the model can only answer
@@ -821,7 +831,7 @@ impl Handler {
                 let mut calls = g.call.stream.calls().unwrap_or_default();
                 calls.extend(dsml_calls);
                 let elapsed = now_epoch() - g.started;
-                if !calls.is_empty() && self.cfg.door_url.is_some() {
+                if !calls.is_empty() {
                     if g.rounds < WORKER_ROUNDS && elapsed <= WORKER_TIME_S {
                         let mut tcs: Vec<J> = Vec::new();
                         let mut results: Vec<Msg> = Vec::new();
@@ -829,7 +839,7 @@ impl Handler {
                             let name = call["name"].as_str().unwrap_or("");
                             let args = &call["arguments"];
                             eprintln!("graphlink-react: goal worker tool {name} {}", clip(&args.to_string(), 300));
-                            let res = self.door_tool(name, args).unwrap_or_else(|e| format!("error: {e}"));
+                            let res = self.cliff_tool(peer, name, args).unwrap_or_else(|e| format!("error: {e}"));
                             results.push(Msg { role: "tool".into(), content: res, tool_calls: None });
                             tcs.push(json!({"type": "function", "function": {"name": name, "arguments": args.to_string()}}));
                         }
@@ -846,7 +856,7 @@ impl Handler {
                         self.goal_inflight.push(g);
                         continue;
                     }
-                    g.msgs.push(Msg { role: "user".into(), content: "Stop calling tools. Finish with ONE line: DONE <the receipt that proves it> / FAILED <what went wrong> / STUCK <what you need> / SPLIT <the parts it needs>.".into(), tool_calls: None });
+                    g.msgs.push(Msg { role: "user".into(), content: "Stop calling tools. The ONLY tool is run_cliff {code} (c1f, executed by the seat over GraphLink; no HTTP, no other tools). Finish with ONE line: DONE <the receipt that proves it> / FAILED <what went wrong> / STUCK <what you need> / SPLIT <the parts it needs>.".into(), tool_calls: None });
                     let (model, url, key_env, reasoning) = self.main_backend(peer);
                     let body = build_body(&model, &g.msgs, &[], None, reasoning.as_ref())?;
                     let key = self.key_for(key_env.as_deref())?;

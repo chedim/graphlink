@@ -4,5 +4,6 @@ pub mod dsml;
 pub mod handler;
 pub mod http;
 pub mod peer;
+pub mod toolcode;
 pub mod wire;
 pub mod runs;
