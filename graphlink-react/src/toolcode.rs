@@ -19,7 +19,18 @@ fn lit(v: &J) -> String {
     }
 }
 
-fn spec(args: &J) -> Result<String, String> { args["spec"].as_str().filter(|s| !s.is_empty()).map(str::to_string).ok_or("tool needs spec (the entity id)".into()) }
+fn spec(args: &J) -> Result<String, String> {
+    let s = args["spec"].as_str().filter(|s| !s.is_empty()).map(str::to_string).ok_or("tool needs spec (the entity id)")?;
+    // The os peer owns only what it observes and Process (graphlink-os README). A read of an `os::` id it does not own is never answered: it stays `pending` for ever and the model keeps waiting.
+    // Say what is wrong instead (the model reached for `os::File:`; files are the seat's own `File:<name>`).
+    if let Some(rest) = s.strip_prefix("os::") {
+        let class = rest.split(':').next().unwrap_or("");
+        if !["Process", "Processes", "Host", "Cpu", "Memory", "Mount", "Net"].contains(&class) {
+            return Err(format!("the os peer has no `{class}`: `os::` holds Process (spawn programs), Host, Cpu, Memory, Mount, Net and Processes. A file is the seat's own `File:<name>` (create it with {{path}}, read its `text`), not `os::File:`."));
+        }
+    }
+    Ok(s)
+}
 fn prop(args: &J) -> Option<String> { args["prop"].as_str().filter(|s| !s.is_empty()).map(str::to_string) }
 fn text(v: &J) -> String { v.as_str().map(str::to_string).unwrap_or_else(|| lit(v)) }
 
@@ -139,5 +150,16 @@ mod tests {
         let c = code("entity_create", &json!({"spec":"goals::Goal:g","props":{"text":"the user's","max_plans":6}})).unwrap();
         assert_eq!(c, "(${'goals::Goal:g'}) = Goal(text: 'the user\\'s', max_plans: 6)");
         assert!(code("entity_create", &json!({"spec":"Note:n","props":{"a b":"x"}})).is_err());
+    }
+
+    #[test]
+    fn an_os_id_the_peer_does_not_own_is_refused_with_what_to_use() {
+        for tool in ["entity_read", "entity_write", "entity_create"] {
+            let e = code(tool, &json!({"spec":"os::File:jirash","prop":"text","props":{"path":"/x"}})).unwrap_err();
+            assert!(e.contains("`File:<name>`") && e.contains("Process"), "{tool}: {e}");
+        }
+        assert!(code("entity_read", &json!({"spec":"os::Process:p","props":["status"]})).is_ok());
+        assert!(code("entity_read", &json!({"spec":"os::Host:main","props":["hostname"]})).is_ok());
+        assert!(code("entity_read", &json!({"spec":"File:jirash","props":["text"]})).is_ok());
     }
 }
