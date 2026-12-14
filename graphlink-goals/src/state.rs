@@ -507,7 +507,7 @@ impl State {
                 // Unpause a fresh idle period: clear the old work and let the planner plan again.
                 g.parked = false;
                 g.status = "open".into();
-                g.max_plans = Some(2);
+                g.max_plans = None;
                 g.plan_calls = 0;
                 g.plan = None; g.plan_result = None; g.plan_prompt = None; g.plan_msg = None;
                 g.plan_asked_ts = None; g.plan_called = None; g.idled = None; g.replan = None; g.planned_replan = None;
@@ -520,12 +520,12 @@ impl State {
                 return Ok(true);
             }
             if g.status != "open" { g.status = "open".into(); g.at = now; return Ok(true); }
-            if g.max_plans != Some(2) { g.max_plans = Some(2); return Ok(true); }
+            if g.max_plans.is_some() { g.max_plans = None; return Ok(true); }
             return Ok(false);
         }
         let parked = other;
         self.goals.insert(DEFAULT_GOAL.into(), Goal {
-            text: DEFAULT_TEXT.into(), status: "open".into(), parked, max_plans: Some(2), at: now,
+            text: DEFAULT_TEXT.into(), status: "open".into(), parked, max_plans: None, at: now,
             tell: if parked { None } else { Some(format!("{} What should I work on?", DEFAULT_TEXT)) }, ..Default::default()
         });
         Ok(true)
