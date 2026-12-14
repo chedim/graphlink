@@ -504,11 +504,10 @@ impl State {
                 return Ok(false);
             }
             if g.parked {
-                // Unpause a fresh idle period: clear the old work and let the planner plan again.
                 g.parked = false;
                 g.status = "open".into();
                 g.max_plans = None;
-                g.plan_calls = 0;
+                g.plan_calls = 1;
                 g.plan = None; g.plan_result = None; g.plan_prompt = None; g.plan_msg = None;
                 g.plan_asked_ts = None; g.plan_called = None; g.idled = None; g.replan = None; g.planned_replan = None;
                 g.claim = None; g.report = None; g.reported_ts = None; g.reported_graph = None; g.report_handled_ts = None;
@@ -517,17 +516,51 @@ impl State {
                 self.waits.retain(|_, w| w.goal != DEFAULT_GOAL);
                 self.decisions.retain(|_, d| d.goal != DEFAULT_GOAL);
                 self.results.retain(|_, r| r.goal != goal_eid(DEFAULT_GOAL));
+                let plan = default_self_plan();
+                g.plan = Some(serde_json::to_value(&plan).unwrap_or(J::Null));
+                g.plan_result = Some(json!({"ok": true}));
+                self.apply_plan(DEFAULT_GOAL, &plan)?;
                 return Ok(true);
             }
-            if g.status != "open" { g.status = "open".into(); g.at = now; return Ok(true); }
-            if g.max_plans.is_some() { g.max_plans = None; return Ok(true); }
+            if g.status != "open" { 
+                g.status = "open".into(); g.at = now;
+                self.tasks.retain(|_, t| t.goal != DEFAULT_GOAL);
+                self.waits.retain(|_, w| w.goal != DEFAULT_GOAL);
+                self.decisions.retain(|_, d| d.goal != DEFAULT_GOAL);
+                self.results.retain(|_, r| r.goal != goal_eid(DEFAULT_GOAL));
+                let plan = default_self_plan();
+                g.plan = Some(serde_json::to_value(&plan).unwrap_or(J::Null));
+                g.plan_result = Some(json!({"ok": true}));
+                g.plan_calls = 1;
+                g.max_plans = None;
+                g.tell = Some(format!("{} What should I work on?", DEFAULT_TEXT));
+                self.apply_plan(DEFAULT_GOAL, &plan)?;
+                return Ok(true);
+            }
+            if g.max_plans.is_some() { g.max_plans = None; }
+            if !self.tasks.values().any(|t| t.goal == DEFAULT_GOAL) || g.plan.is_none() {
+                self.tasks.retain(|_, t| t.goal != DEFAULT_GOAL);
+                self.waits.retain(|_, w| w.goal != DEFAULT_GOAL);
+                self.decisions.retain(|_, d| d.goal != DEFAULT_GOAL);
+                self.results.retain(|_, r| r.goal != goal_eid(DEFAULT_GOAL));
+                let plan = default_self_plan();
+                g.plan = Some(serde_json::to_value(&plan).unwrap_or(J::Null));
+                g.plan_result = Some(json!({"ok": true}));
+                g.plan_calls = 1;
+                self.apply_plan(DEFAULT_GOAL, &plan)?;
+                return Ok(true);
+            }
             return Ok(false);
         }
         let parked = other;
-        self.goals.insert(DEFAULT_GOAL.into(), Goal {
-            text: DEFAULT_TEXT.into(), status: "open".into(), parked, max_plans: None, at: now,
+        let plan = default_self_plan();
+        let mut g = Goal {
+            text: DEFAULT_TEXT.into(), status: "open".into(), parked, max_plans: None, plan_calls: 1, at: now,
+            plan: Some(serde_json::to_value(&plan).unwrap_or(J::Null)), plan_result: Some(json!({"ok": true})),
             tell: if parked { None } else { Some(format!("{} What should I work on?", DEFAULT_TEXT)) }, ..Default::default()
-        });
+        };
+        self.goals.insert(DEFAULT_GOAL.into(), g);
+        self.apply_plan(DEFAULT_GOAL, &plan)?;
         Ok(true)
     }
     /// One beat of goalgraph's reflex and planner: an idle goal asks for a plan, and a pending reason calls the planner
@@ -545,6 +578,7 @@ impl State {
     }
 
     fn reflex(&mut self, goal: &str, now: f64) -> bool {
+        if goal == DEFAULT_GOAL { return false }
         let Some(g) = self.goals.get(goal) else { return false };
         if g.status != "open" || g.parked || g.text.trim().is_empty() { return false }
         if self.plan_pending(goal) || self.moving(goal, now) || self.capped(goal) { return false }
@@ -555,6 +589,7 @@ impl State {
     }
 
     fn call_planner(&mut self, goal: &str, now: f64) -> bool {
+        if goal == DEFAULT_GOAL { return false }
         if let Some(g) = self.goals.get(goal) { if g.status != "open" || g.parked { return false } }
         if !self.plan_pending(goal) || self.capped(goal) { return false }
         let Some(g) = self.goals.get(goal) else { return false };
@@ -1003,6 +1038,13 @@ impl State {
 fn task_eid_key(goal: &str, key: &str) -> String { format!("{NS}::Task:{goal}:{key}") }
 
 
+fn default_self_plan() -> Plan {
+    Plan { tasks: vec![
+        TaskSpec { key: "memory".into(), title: Some("Improve the memory".into()), detail: Some("Read `Pack:Memo.core` props [text] with entity_read and `membrane::GoalState:main` props [state]; write ONE concrete, true improvement to `Pack:Memo.core` text with entity_write {spec: Pack:Memo.core, prop: text, value: <the full pack text>} without deleting the record. End DONE with the receipt.".into()), text: None, after: vec![], blocks: vec![], parent: None, redo: false },
+        TaskSpec { key: "system".into(), title: Some("Improve the system".into()), detail: Some("Read `Peers:seat` props [up, mind] with entity_read (NO text prop), `membrane::Banner:admin:main` props [text], and `Pack:Memo.core` props [text]. Fix ONE concrete issue if safe; otherwise finish DONE with findings and 'no safe change'. Do not invent a missing text prop. End DONE with the receipt.".into()), text: None, after: vec![], blocks: vec![], parent: None, redo: false },
+    ], waits: vec![], cards: vec![], drop: vec![] }
+}
+
 fn default_plan() -> Plan {
     Plan { tasks: vec![
         TaskSpec { key: "plan".into(), title: Some("Plan this goal".into()), detail: Some("Read the goal and write a concrete plan back onto the goal (the plan property), then end with DONE.".into()), text: None, after: vec![], blocks: vec![], parent: None, redo: false },
@@ -1421,7 +1463,7 @@ mod tests {
         assert!(s.sync_default(now()).unwrap());
         assert!(s.goals.contains_key(DEFAULT_GOAL), "the solicitation is the only goal");
         assert_eq!(s.goals[DEFAULT_GOAL].text, DEFAULT_TEXT);
-        assert!(!s.tasks.values().any(|t| t.goal == DEFAULT_GOAL), "the default goal is a restatement, not work");
+        assert!(s.tasks.values().any(|t| t.goal == DEFAULT_GOAL), "the default goal carries a fixed self-improvement plan");
         s.apply("goals::Goal:real", "create", &json!({"text": "do real work"})).unwrap();
         assert!(s.sync_default(now()).unwrap());
         assert!(s.goals.contains_key(DEFAULT_GOAL) && s.goals[DEFAULT_GOAL].parked, "a real open goal pauses the default");
