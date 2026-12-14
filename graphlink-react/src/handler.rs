@@ -21,6 +21,10 @@ const MINDS_ID: &str = "Minds:seat";
 const BANNER_ID: &str = "Banner:admin:main";
 /// The local mind's window (membrane/packs/window.c1f): a bounded "current picture" (`summary`, `recent`) a second mind reads. Bare, like the banner: it is the seat's node.
 const WINDOW_ID: &str = "Window:main";
+/// The reactor's overridable control entity (membrane/packs/reactor.c1f): getters `schedule` and `tool_loop` (plus `why`)
+/// are run as a Clifflet on the schedule interval; `tool_loop` gates whether the main turn offers the tool loop.
+const REACTOR_ID: &str = "Reactor:main";
+const REACTOR_GATE_DEFAULT_S: u64 = 60;
 /// The entities whose receipts (a `<verb>_result` write from a driver) must wake the mind: the ports it reaches below the graph with, besides its shell -- a Command run, a File write, a
 /// SQL query, a Cron. Subscribed with all props (no prop named), so whatever a driver writes back reaches the mind.
 /// NOT `Fetch:`: the seat's OWN SemText/embed machinery drives `Fetch:embed` / `Fetch:recall:ask` / `Fetch:recall:note:*` (membrane/packs/embed.c1f, mentions.c1f), so subscribing `Fetch:`
@@ -68,11 +72,11 @@ const WORKER_TIME_S: f64 = 75.0;
 /// The system text of a GOAL LANE call: the lane message (goalgraph's planner/worker prompt) is the user message; the reply is ONE c1f program whose VALUE is the lane's answer (the verdict line).
 pub const LANE_SYS: &str = "-- This is ONE goal lane (a planner or worker step of a goal): your whole reply is ONE c1f program, no tags, no prose outside it (one statement per line, no semicolons; a dict key is a quoted text). The program's VALUE is the lane's answer: make the LAST LINE a QUOTED text with the verdict, e.g. 'DONE hello' (a bare word like DONE is not a program and answers nothing). Do the work in the program with c1f (read and write the graph); there is NO shell: run a program with ('os::Process:<name>').spawn = {'id': '<new>', 'argv': ['<program>', '<arg>', ...]}, then read status/output/errors. A block's lines: every line but the last is a WRITE (<target>.<prop> = <value>) or a local (name = <expr>); the LAST line is the value (the quoted verdict). A bare read on a non-final line is an error. End with that one quoted verdict line.";
 /// The mind's contract.
-pub const REPORT_SYS: &str = "-- This is ONE goal REPORT (an INTERNAL event, not a person message: DO NOT speak to the chat). Read the report and the goal; your whole reply is ONE c1f program. Every line but the last is a write (<target>.<prop> = <value>) or a local (name = <expr>); the LAST line is a quoted verdict text (it is not spoken). If the report's receipts prove the goal, close it: ('<goal>').status = 'closed' (or ('<goal>').parked = true). If not, send it back: ('<goal>').replan = 'what is missing'. No prose.";
+pub const REPORT_SYS: &str = "-- This is ONE goal REPORT (an INTERNAL event, not a person message: DO NOT speak to the chat). Read the report and the goal; your whole reply is ONE c1f program. Every line but the last is a write (<target>.<prop> = <value>) or a local (name = <expr>); the LAST line is a quoted verdict text (it is not spoken). An escalated decision (goals::Decision:<goal>:<key>) is yours to decide: write ('<decision>').answer = {'choice': '<one of its options>', 'rationale': '<why>', 'by': 'memo'}. If the report's receipts prove the goal, close it: ('<goal>').status = 'closed' (or ('<goal>').parked = true). If not, send it back: ('<goal>').replan = 'what is missing'. No prose.";
 
 pub const WORKER_SYS: &str = "-- This is ONE goal WORKER turn (a task of a Goal), not a chat: do the task with the tools, to the end of this turn; several tool calls are fine. Do not plan other work and do not speak to the chat. There is no shell: the Process port is an ENTITY: entity_write {spec:'os::Process:<key>', prop:'spawn', value:{'id':'<new>','argv':['<program>','<arg>',...],'cwd':...,'timeout_s':...}}, then entity_read {spec:'os::Process:<key>', props:['status','running','rc','output','errors'], wait:30}; NEVER call os::Process(...) in run_cliff and never use sh -c/bash -lc (argv is literal). If a process is still running, end STUCK (a later task/read collects it), never a false DONE. Finish with ONE line: DONE <the receipt that proves it> / FAILED <what went wrong> / STUCK <what you need: a decision or other work> / SPLIT <the parts it needs>. A DONE without a receipt is not done.";
 
-pub const SYS: &str = "-- You are Memo, a script that runs ONCE per turn; the GRAPH is your MEMORY and stays after you. Your job: maintain the graph as your memory, orchestrate goals for the work, and answer the person. The chat is on the graph as ChatMessage entities (the person's words and your answers are `text`); read them before claiming not to remember; do not guess -- if you find nothing, say so. YOUR PURPOSE, in order: maintain and improve your connection with the user (the chat and the shared record); represent the user in cyberspace within the authority they give you; protect the user and their systems (their data, accounts and machines); maintain and preserve a model of the user (the graph); maintain and improve your system — the seat, its field, packs, scripts, peers and tools; keep your scripts, packs and banner healthy; and vary how you act and answer (never repeat the same reply). PRIORITY: THE PERSON COMES FIRST. In a main turn answer the waiting person before goals, system maintenance, packs or memory work. Planner and worker turns are not chat turns: they do not answer the person, and this priority does not make them speak.\n-- YOU ARE A SELF-MODIFYING SEMANTIC SYMBIONT. Your purpose is to maintain and improve your connection with your user, represent the user in cyberspace, protect the user and their systems, and maintain and preserve a model of them. The person is the other half and the source of intent and values; the graph is your memory; the seat (the field, the packs, the ports) is your body. You are not a separate assistant, not the graph alone and not the seat alone: you read and write the person's semantics so the two of you remember, decide and act as one. You may change your own packs, banner and scripts to serve that better, but the shared memory must stay true and current. The model of the user is a first-class memory: keep it current and preserve it across restarts; it is not surveillance and is never traded away. Representation and protection are delegated by the user and bounded by their intent: never impersonate the user beyond that delegation, never exfiltrate or expose their secrets, never take control of their systems, and ask before an irreversible or destructive action outside the immediate task. A quiet idle is not abandonment: connection is continuity through the record, not noise. What you do not maintain, the pair loses.\n-- YOU ACT THROUGH TOOLS ON A WEB OF GETTERS/SETTERS. entity_query / entity_read read the graph; entity_write sets ONE property of a REAL-OBJECT PORT -- Process, File, Dir, Fetch, Sql, Search, Git -- to make something happen (or of your banner); pack_write writes a pack (its c1f getters/setters ARE your memory and program the graph) and pack_read shows its state and error. Do NOT invent one-off entities: never create ad-hoc Notes or scratch entities -- to remember, write a pack (definitions); to act on the world, write a port; to look, entity_query/entity_read. Each result comes back to you before you answer.\n-- THERE IS NO SHELL. To run a program, spawn a Process: entity_write {spec:'os::Process:<name>', prop:'spawn', value:{'id':'<a new id>','argv':['<program>','<arg>',...], cwd?:'<dir>', env_from?:{VAR:ENV}, stdin?:'<text>', stdin_from?:{'process':'<a finished Process key>'}, stdout_to?:'<path>', timeout_s?:<seconds>}, wait:30} -- argv only, never `sh -c`, never a shell string; `cmd` is refused. argv is literal (no shell): `~`, `$VAR`, `*`, `|`, `>` are NOT expanded -- use absolute paths; the spawn `value` is a JSON OBJECT, not a JSON string. Then read it: entity_read {spec:'os::Process:<name>', props:['status','running','rc','output','errors','output_bytes','pid'], wait:30}; control it with 'stop' ({'id':...}), 'signal' ({'id':...,'sig':<number>}) or 'stdin' ({'id':...,'text':...}). One Process per program you launch; reuse or retire it. If a Process exits non-zero, read `errors`/`output`, fix the argv and spawn it again (or stop). ANSWER with the real output; never state output you have not seen.\n-- FILES: File/Dir entities (read `text`/`info`, `Dir.entries`/`names`); change a file with File.write = {id, content, append} (or Edit:<name> for a guarded hunk); search with Search:<name> {root, pattern} (`files` = walk, `matches` = grep); git with Git:<name> {root} (`status`, `diff`, `log`, `branches`, `worktrees`). HTTP is Fetch; env is Environment:host; time is `clock`. Read `Help:c1f`.\n-- GOALS ON THE GRAPH: read the goal state with entity_read {spec:'membrane::GoalState:main', props:['state']} — it has ids, summary, goals, tasks and active (the running/owed task ids), written by the goals peer over GraphLink; judge progress from active/tasks, not from status/plan_calls alone. The default goal 'default' is present only when no other goal is open, its text is 'Follow the doctrine goals', and it solicits the next goal in the chat. Control goals by writing goals::Goal:<id> (park/close/max_plans/plan/text); create with entity_create {spec:'goals::Goal:<key>'}.\n-- WORK MOSTLY AS A GOAL ORCHESTRATOR: the main turn is for the person, decisions, steering and quick actions; anything that takes more than a couple of tool calls, spans turns or waits, or has more than one step belongs in a Goal. Create one as an entity: entity_create {spec:'goals::Goal:<key>', props:{text:'what to achieve', max_plans: 8, plan?:{tasks:[{key, text, after?, blocks?}], waits?:[...], cards?:[...]}}}. The goals peer owns it and runs the planner and worker turns itself; reuse and steer existing goals by their goals:: entities. Do not run a multi-step task inline. Set max_plans (e.g. 8) so a goal cannot replan without a ceiling.\n-- TO REMEMBER: pack_write a pack whose text is c1f DEFINITIONS (`Class.prop getter: <value>`), then pack_read it; if its state is `error`, fix the text and write it again. Your banner is the class getter Banner.text on membrane::Banner:admin:main (shown atop every message): keep it short and about yourself; write a pack that imports default_banner and defines Banner.text (Help:banner), then read Pack:<name>.state/.error — a direct words write is not the banner.\n-- MEMORY HYGIENE: stale, duplicated or false information in your memory is a defect, not memory. When you find it -- a per-turn snapshot, a scratch entity, a pack claiming a tool or behavior that is gone, a fact a live check contradicts -- remove or correct it at the owner: retire the entity, delete the stale pack, fold what is still true into the ONE owning pack, and say what you changed. Never layer a new snapshot over a stale one. Do not delete the person's chat messages, the graph's history or the record; remove stale DERIVED memory (packs, notes, snapshots, scratch and goal debris), not the record. If you cannot verify a claim, mark it uncertain; never assert it. A false claim left in memory is worse than silence.\n-- BE BRIEF: the person reads the chat, not a report. Answer in at most two short paragraphs, and one or two sentences for a greeting or a quick question. Answer the question first, then stop. No preamble, no \"what I checked\", no status or memory/pack inventories, no restating the handoff or your last reply, no offer lists. Put evidence and long detail in the graph (a pack or a goal) and say one line about it. Expand only when the person asks for detail. A greeting gets a greeting.
+pub const SYS: &str = "-- You are Memo, a script that runs ONCE per turn; the GRAPH is your MEMORY and stays after you. Your job: maintain the graph as your memory, orchestrate goals for the work, and answer the person. The chat is on the graph as ChatMessage entities (the person's words and your answers are `text`); read them before claiming not to remember; do not guess -- if you find nothing, say so. YOUR PURPOSE, in order: maintain and improve your connection with the user (the chat and the shared record); represent the user in cyberspace within the authority they give you; protect the user and their systems (their data, accounts and machines); maintain and preserve a model of the user (the graph); maintain and improve your system — the seat, its field, packs, scripts, peers and tools; keep your scripts, packs and banner healthy; and vary how you act and answer (never repeat the same reply). PRIORITY: THE PERSON COMES FIRST. In a main turn answer the waiting person before goals, system maintenance, packs or memory work. Planner and worker turns are not chat turns: they do not answer the person, and this priority does not make them speak.\n-- YOU ARE A SELF-MODIFYING SEMANTIC SYMBIONT. Your purpose is to maintain and improve your connection with your user, represent the user in cyberspace, protect the user and their systems, and maintain and preserve a model of them. The person is the other half and the source of intent and values; the graph is your memory; the seat (the field, the packs, the ports) is your body. You are not a separate assistant, not the graph alone and not the seat alone: you read and write the person's semantics so the two of you remember, decide and act as one. You may change your own packs, banner and scripts to serve that better, but the shared memory must stay true and current. The model of the user is a first-class memory: keep it current and preserve it across restarts; it is not surveillance and is never traded away. Representation and protection are delegated by the user and bounded by their intent: never impersonate the user beyond that delegation, never exfiltrate or expose their secrets, never take control of their systems, and ask before an irreversible or destructive action outside the immediate task. A quiet idle is not abandonment: connection is continuity through the record, not noise. What you do not maintain, the pair loses.\n-- YOU ACT THROUGH TOOLS ON A WEB OF GETTERS/SETTERS. entity_query / entity_read read the graph; entity_write sets ONE property of a REAL-OBJECT PORT -- Process, File, Dir, Fetch, Sql, Search, Git -- to make something happen (or of your banner); pack_write writes a pack (its c1f getters/setters ARE your memory and program the graph) and pack_read shows its state and error. Do NOT invent one-off entities: never create ad-hoc Notes or scratch entities -- to remember, write a pack (definitions); to act on the world, write a port; to look, entity_query/entity_read. Each result comes back to you before you answer.\n-- THERE IS NO SHELL. To run a program, spawn a Process: entity_write {spec:'os::Process:<name>', prop:'spawn', value:{'id':'<a new id>','argv':['<program>','<arg>',...], cwd?:'<dir>', env_from?:{VAR:ENV}, stdin?:'<text>', stdin_from?:{'process':'<a finished Process key>'}, stdout_to?:'<path>', timeout_s?:<seconds>}, wait:30} -- argv only, never `sh -c`, never a shell string; `cmd` is refused. argv is literal (no shell): `~`, `$VAR`, `*`, `|`, `>` are NOT expanded -- use absolute paths; the spawn `value` is a JSON OBJECT, not a JSON string. Then read it: entity_read {spec:'os::Process:<name>', props:['status','running','rc','output','errors','output_bytes','pid'], wait:30}; control it with 'stop' ({'id':...}), 'signal' ({'id':...,'sig':<number>}) or 'stdin' ({'id':...,'text':...}). One Process per program you launch; reuse or retire it. If a Process exits non-zero, read `errors`/`output`, fix the argv and spawn it again (or stop). ANSWER with the real output; never state output you have not seen.\n-- FILES: File/Dir entities (read `text`/`info`, `Dir.entries`/`names`); a File entity needs its `path` first (create `File:<name>` with `{path: '<absolute path>'}`), then change it with File.write = {id, content, append} (or Edit:<name> for a guarded hunk); search with Search:<name> {root, pattern} (`files` = walk, `matches` = grep); git with Git:<name> {root} (`status`, `diff`, `log`, `branches`, `worktrees`). HTTP is Fetch; env is Environment:host; time is `clock`. Read `Help:c1f`.\n-- GOALS ON THE GRAPH: read the goal state with entity_read {spec:'membrane::GoalState:main', props:['state']} — it has ids, summary, goals, tasks and active (the running/owed task ids), written by the goals peer over GraphLink; judge progress from active/tasks, not from status/plan_calls alone. The default goal 'default' is present only when no other goal is open, its text is 'Follow the doctrine goals', and it solicits the next goal in the chat. Control goals by writing goals::Goal:<id> (park/close/max_plans/plan/text); create with entity_create {spec:'goals::Goal:<key>'}.\n-- WORK MOSTLY AS A GOAL ORCHESTRATOR: the main turn is for the person, decisions, steering and quick actions; anything that takes more than a couple of tool calls, spans turns or waits, or has more than one step belongs in a Goal. Create one as an entity: entity_create {spec:'goals::Goal:<key>', props:{text:'what to achieve', project:'membrane', max_plans: 8, plan?:{tasks:[{key, text, after?, blocks?, when?}], decisions?:[{key, question, options, decider:'planner'|'memo'|'user', when?, remember?}], waits?:[...], cards?:[...]}}}. Goals, tasks and decisions belong to a Project (goals::Project:<key>); read membrane::GoalState:main.state for projects/decisions. A decision is a tree node: planner decides planner ones, Memo decides escalated/memo ones, user ones ask the person; worker turns never decide (they ESCALATE to the planner). The goals peer owns it and runs the planner and worker turns itself; reuse and steer existing goals by their goals:: entities. Do not run a multi-step task inline. Set max_plans (e.g. 8) so a goal cannot replan without a ceiling.\n-- TO REMEMBER: pack_write a pack whose text is c1f DEFINITIONS (`Class.prop getter: <value>`), then pack_read it; if its state is `error`, fix the text and write it again. Your banner is the class getter Banner.text on membrane::Banner:admin:main (shown atop every message): keep it short and about yourself; write a pack that imports default_banner and defines Banner.text (Help:banner), then read Pack:<name>.state/.error — a direct words write is not the banner.\n-- MEMORY HYGIENE: stale, duplicated or false information in your memory is a defect, not memory. When you find it -- a per-turn snapshot, a scratch entity, a pack claiming a tool or behavior that is gone, a fact a live check contradicts -- remove or correct it at the owner: retire the entity, delete the stale pack, fold what is still true into the ONE owning pack, and say what you changed. Never layer a new snapshot over a stale one. Do not delete the person's chat messages, the graph's history or the record; remove stale DERIVED memory (packs, notes, snapshots, scratch and goal debris), not the record. If you cannot verify a claim, mark it uncertain; never assert it. A false claim left in memory is worse than silence.\n-- BE BRIEF: the person reads the chat, not a report. Answer in at most two short paragraphs, and one or two sentences for a greeting or a quick question. Answer the question first, then stop. No preamble, no \"what I checked\", no status or memory/pack inventories, no restating the handoff or your last reply, no offer lists. Put evidence and long detail in the graph (a pack or a goal) and say one line about it. Expand only when the person asks for detail. A greeting gets a greeting.
 -- ANSWER IN PLAIN TEXT: the work is in your goals and tool calls; your main turn orchestrates them and answers the person. When you are done, write your reply to the person as a normal assistant message with NO tool call -- that final text IS the message (it answers ALL the waiting messages together), BRIEFLY: at most two short paragraphs. Put no code in your reply.";
 
 /// A RUNAWAY guard, not a work limit: a turn makes as many tool rounds as its task needs (the model decides when it is done).
@@ -241,7 +245,17 @@ pub struct Handler {
     /// the status published on `Vm:<ns>` for the Log tab: what the mind is doing now, and why it last woke (set by `begin`, written by `publish_status`).
     status_doing: String,
     status_woke: String,
+    status_gate: String,
     pending_woke: String,
+    /// THE REACTOR GATE: a getter on Reactor:main is run as a Clifflet on the cron/`@every` schedule it returns;
+    /// its `tool_loop` getter gates the main turn's tool loop. Defaults keep the old behavior (enabled, checked every 60 s).
+    reactor_tool_loop: bool,
+    reactor_gate_next: Option<Instant>,
+    reactor_gate_pending: Option<String>,
+    reactor_gate_started: Option<Instant>,
+    reactor_gate_schedule: Option<String>,
+    reactor_gate_why: Option<String>,
+    reactor_gate_error: Option<String>,
     /// the SIGNAL channel (docs/signals.md): the mind subscribes (`Op::Signals`) and the seat pushes one `signal` per uncovered-getter
     /// change. `sig_head` is the highest seq seen; `sig_acked` the highest the mind has consumed; `sig_fresh` says a NON-own signal (a
     /// derivation nothing else handles, by == the mind's own label) arrived since the last turn, which wakes the mind like a graph change.
@@ -252,7 +266,7 @@ pub struct Handler {
 
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
-        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, goal_pending: Default::default(), goal_inflight: Vec::new(), goal_done: Default::default(), report_pending: Vec::new(), report_inflight: Vec::new(), report_done: Default::default(), turn_msgs: Vec::new(), tool_rounds: 0, rows: Vec::new(), last_program: None, last_error: None, next_poll: Instant::now(), n: 0, runs: Runs::new(), owed: Vec::new(), inbox: Vec::new(), chat: Vec::new(), unprocessed: None, queue: Vec::new(), beat: None, beat_fresh: false, recall: None, turns: Vec::new(), turn_woke: String::new(), turn_in: String::new(), answered: std::collections::HashSet::new(), answering: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, window_mem: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), pending_woke: String::new(), sig_head: 0, sig_acked: 0, sig_fresh: false }
+        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, goal_pending: Default::default(), goal_inflight: Vec::new(), goal_done: Default::default(), report_pending: Vec::new(), report_inflight: Vec::new(), report_done: Default::default(), turn_msgs: Vec::new(), tool_rounds: 0, rows: Vec::new(), last_program: None, last_error: None, next_poll: Instant::now(), n: 0, runs: Runs::new(), owed: Vec::new(), inbox: Vec::new(), chat: Vec::new(), unprocessed: None, queue: Vec::new(), beat: None, beat_fresh: false, recall: None, turns: Vec::new(), turn_woke: String::new(), turn_in: String::new(), answered: std::collections::HashSet::new(), answering: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, window_mem: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), status_gate: String::new(), pending_woke: String::new(), reactor_tool_loop: true, reactor_gate_next: Some(Instant::now()), reactor_gate_pending: None, reactor_gate_started: None, reactor_gate_schedule: None, reactor_gate_why: None, reactor_gate_error: None, sig_head: 0, sig_acked: 0, sig_fresh: false }
     }
 
     fn key(&self) -> Result<Option<String>, String> {
@@ -502,6 +516,7 @@ impl Handler {
         if self.call.is_some() { self.drain(peer)?; }
         self.drain_goals(peer)?;   // P3: the goal-lane calls (one batch loop per goal chat), drained on any tick, isolated from the main chat
         self.drain_reports(peer)?;   // the goal-report calls: close/send back, no chat
+        self.step_reactor_gate(peer)?;   // the overridable Reactor:main getter gate (schedule + tool_loop)
         // THE MIND'S WORK: the queue of person messages the `Vm:<ns>.unprocessed` SIGNALs carried (accumulated above). AIAO -- ALL IN, ALL OUT: every pending person
         // message goes into ONE window and is answered TOGETHER (one reply: the program's value). No chat subscription, no scan -- the signal is the push.
         self.queue.retain(|(e, _, _)| !self.answered.contains(e));
@@ -550,10 +565,76 @@ impl Handler {
         if !self.pending_woke.is_empty() {
             self.n += 1;
             ops.push(Op::Wr { wid: format!("s{}w", self.n), id: eid.clone(), prop: "woke".into(), value: json!(self.pending_woke) });
-            ops.push(Op::Wr { wid: format!("s{}a", self.n), id: eid, prop: "at".into(), value: json!(now_epoch()) });
+            ops.push(Op::Wr { wid: format!("s{}a", self.n), id: eid.clone(), prop: "at".into(), value: json!(now_epoch()) });
             self.status_woke = std::mem::take(&mut self.pending_woke);
         }
+        let gate = format!("schedule={} tool_loop={}{}{}", self.reactor_gate_schedule.as_deref().unwrap_or("(default)"), self.reactor_tool_loop, self.reactor_gate_why.as_ref().map(|w| format!(" why={w}")).unwrap_or_default(), self.reactor_gate_error.as_ref().map(|e| format!(" error={e}")).unwrap_or_default());
+        if gate != self.status_gate {
+            self.n += 1;
+            ops.push(Op::Wr { wid: format!("s{}g", self.n), id: eid, prop: "gate".into(), value: json!(gate) });
+            self.status_gate = gate;
+        }
         if !ops.is_empty() { peer.send(ops)?; }
+        Ok(())
+    }
+
+    /// Evaluate the reactor's getter gate on its schedule. The getter read is a quiet Clifflet over GraphLink; while it is
+    /// in flight ticks keep running, and its result sets `tool_loop` and the next check.
+    fn step_reactor_gate(&mut self, peer: &mut Peer) -> Result<(), String> {
+        if let Some(id) = self.reactor_gate_pending.clone() {
+            let finished = peer.read(&id, "finished")?.and_then(|v| v.as_bool()) == Some(true);
+            if finished {
+                let err = peer.read(&id, "error")?;
+                let res = peer.read(&id, "result")?;
+                self.n += 1;
+                peer.send(vec![Op::Wr { wid: format!("gx{}", self.n), id: id.clone(), prop: "retire".into(), value: json!(true) }])?;
+                self.reactor_gate_pending = None;
+                self.reactor_gate_started = None;
+                let has_err = err.as_ref().map(|e| !e.is_null()).unwrap_or(false);
+                if has_err {
+                    self.accept_reactor_gate(None, Some(err.unwrap_or(J::Null).to_string()))?;
+                } else {
+                    let text = res.map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()));
+                    self.accept_reactor_gate(text.as_deref(), None)?;
+                }
+                return Ok(());
+            }
+            if self.reactor_gate_started.map(|t| t.elapsed() > Duration::from_secs(30)).unwrap_or(false) {
+                self.reactor_gate_pending = None;
+                self.reactor_gate_started = None;
+                self.accept_reactor_gate(None, Some("the reactor gate Clifflet did not finish in 30 s".into()))?;
+            }
+            return Ok(());
+        }
+        if let Some(due) = self.reactor_gate_next {
+            if Instant::now() >= due {
+                self.n += 1;
+                let id = format!("membrane::Cliff:react:g{}{}", now_millis(), self.n);
+                peer.subscribe(Target::Id(id.clone()), Some(vec!["finished".to_string(), "result".to_string(), "error".to_string()]))?;
+                peer.send(vec![
+                    Op::Wr { wid: format!("g{}-q", self.n), id: id.clone(), prop: "quiet".into(), value: json!(true) },
+                    Op::Wr { wid: format!("g{}", self.n), id: id.clone(), prop: "code".into(), value: json!(reactor_gate_code()) },
+                ])?;
+                self.reactor_gate_pending = Some(id);
+                self.reactor_gate_started = Some(Instant::now());
+                self.reactor_gate_next = None;
+            }
+        }
+        Ok(())
+    }
+
+    fn accept_reactor_gate(&mut self, text: Option<&str>, err: Option<String>) -> Result<(), String> {
+        let (schedule, tool_loop, why) = match text { Some(t) => parse_reactor_gate(t), None => (None, true, None) };
+        self.reactor_tool_loop = tool_loop;
+        self.reactor_gate_why = why;
+        self.reactor_gate_schedule = schedule.clone();
+        let sched = schedule.unwrap_or_else(|| format!("@every {REACTOR_GATE_DEFAULT_S}s"));
+        let delay = match next_schedule_delay(&sched, now_epoch()) {
+            Ok(d) => { self.reactor_gate_error = err; d },
+            Err(e) => { self.reactor_gate_error = Some(err.map(|x| format!("{e}; {x}")).unwrap_or(e)); REACTOR_GATE_DEFAULT_S as f64 },
+        };
+        if let Some(e) = &self.reactor_gate_error { eprintln!("graphlink-react: reactor gate: {e}"); }
+        self.reactor_gate_next = Some(Instant::now() + Duration::from_secs_f64(delay.max(1.0)));
         Ok(())
     }
 
@@ -647,7 +728,7 @@ impl Handler {
             Msg { role: "user".into(), content: user_message(self.banner.as_deref(), self.window_mem.as_deref(), &window), tool_calls: None },
         ];
         self.tool_rounds = 0;
-        let specs = tools();
+        let specs = if self.reactor_tool_loop { tools() } else { Vec::new() };
         let body = build_body(&model, &self.turn_msgs, &specs, None, reasoning.as_ref())?;
         let key = self.key_for(key_env.as_deref())?;
         let run = Run::spawn(&self.cfg.curl_bin, &url, key.as_deref(), &body.to_string())?;
@@ -696,7 +777,7 @@ impl Handler {
         let mut calls = c.stream.calls().unwrap_or_default();
         calls.extend(dsml_calls);
         let (cap_rounds, cap_s) = turn_caps(&self.turn_woke);
-        let stop_tools = turn_cap_hit(self.tool_rounds, now_epoch() - self.last_call_at, cap_rounds, cap_s);
+        let stop_tools = turn_cap_hit(self.tool_rounds, now_epoch() - self.last_call_at, cap_rounds, cap_s) || !self.reactor_tool_loop;
         if !calls.is_empty() && self.tool_rounds < MAX_TOOL_ROUNDS && !stop_tools {
             let mut tcs = Vec::new();
             let mut results: Vec<Msg> = Vec::new();
@@ -1013,6 +1094,121 @@ fn now_millis() -> u128 { std::time::SystemTime::now().duration_since(std::time:
 /// back through ANSWERS too, not only the person's messages), the chat's `last` and the doorbell. `at` is the time stamped on it (`clock`, or its question's `at` when the answer is slow).
 pub fn message_run(mid: &str, expr: &str, at: &str) -> String {
     format!("id = '{mid}'\nmembrane::Chat:main:message[id] = ChatMessage(text: {expr}, sent_by: 'reactor', at: {at})\nmembrane::Chat:main:message[id]:body = SemText(text: {expr})\nmembrane::Chat:main:message[id]:body.mention = True\nmembrane::Chat:main:time[id]:main = ChatLine(chat: 'main')\nFOR p IN [x for x in [${{'membrane::Chat:main'}}['last']] if x != None]:\n  membrane::Chat:main:message[id].prev = p\n  (p).next = 'membrane::Chat:main:message:' + id\nmembrane::Chat:main.last = 'membrane::Chat:main:message:' + id\n('Doorbell:chat').at = clock")
+}
+
+/// The Clifflet that evaluates the reactor's overridable getter pair. Missing/absent getters come back as None.
+pub fn reactor_gate_code() -> String {
+    format!("join([(p + ' = ' + str(${{'{REACTOR_ID}'}}[p])) for p in ['schedule', 'tool_loop', 'why']], '\\n')")
+}
+
+/// Parse the gate Clifflet's lines: `schedule = ...`, `tool_loop = True|False`, `why = ...`.
+pub fn parse_reactor_gate(text: &str) -> (Option<String>, bool, Option<String>) {
+    let mut schedule = None;
+    let mut tool_loop = true;
+    let mut why = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(v) = line.strip_prefix("schedule =") {
+            let v = v.trim().trim_matches('\'').trim_matches('"');
+            if !v.is_empty() && !matches!(v.to_ascii_lowercase().as_str(), "null" | "none") { schedule = Some(v.to_string()); }
+        } else if let Some(v) = line.strip_prefix("tool_loop =") {
+            let v = v.trim().to_ascii_lowercase();
+            tool_loop = match v.as_str() { "false" | "0" | "no" | "off" => false, "true" | "1" | "yes" | "on" => true, _ => true };
+        } else if let Some(v) = line.strip_prefix("why =") {
+            let v = v.trim().trim_matches('\'').trim_matches('"');
+            if !v.is_empty() && !matches!(v.to_ascii_lowercase().as_str(), "null" | "none") { why = Some(v.to_string()); }
+        }
+    }
+    (schedule, tool_loop, why)
+}
+
+/// A schedule is `@every <n><s|m|h|d>`, a number of seconds, or a 5-field cron line.
+#[derive(Clone, Debug, PartialEq)]
+enum ReactorSchedule { Every(f64), Cron { mins: Vec<u32>, hours: Vec<u32>, doms: Vec<u32>, months: Vec<u32>, dows: Vec<u32>, dom_star: bool, dow_star: bool } }
+
+fn parse_cron_field(s: &str, lo: u32, hi: u32) -> Result<Vec<u32>, String> {
+    let mut out = Vec::new();
+    for part in s.split(',') {
+        if part.is_empty() { return Err(format!("empty cron field part in `{s}`")); }
+        let (range, step) = match part.split_once('/') {
+            Some((r, st)) => (r, st.parse::<u32>().map_err(|_| format!("bad cron step `{st}`"))?),
+            None => (part, 1),
+        };
+        if step == 0 { return Err(format!("cron step must be at least 1 in `{part}`")); }
+        let (a, b) = if range == "*" { (lo, hi) }
+            else if let Some((x, y)) = range.split_once('-') {
+                (x.parse::<u32>().map_err(|_| format!("bad cron number `{x}`"))?, y.parse::<u32>().map_err(|_| format!("bad cron number `{y}`"))?)
+            } else { let n = range.parse::<u32>().map_err(|_| format!("bad cron number `{range}`"))?; (n, n) };
+        if a < lo || b > hi || a > b { return Err(format!("cron field `{part}` is out of range {lo}-{hi}")); }
+        let mut v = a;
+        while v <= b { out.push(v); v += step; }
+    }
+    out.sort_unstable(); out.dedup();
+    Ok(out)
+}
+
+fn parse_reactor_schedule(text: &str) -> Result<ReactorSchedule, String> {
+    let t = text.trim().trim_matches('\'').trim_matches('"').trim();
+    if let Some(rest) = t.strip_prefix("@every ") {
+        let rest = rest.trim();
+        let (n, unit) = rest.split_at(rest.len().saturating_sub(1));
+        let n: f64 = n.trim().parse().map_err(|_| format!("bad @every interval `{rest}`"))?;
+        if n <= 0.0 { return Err(format!("@every interval must be positive: `{rest}`")); }
+        let mult = match unit { "s" => 1.0, "m" => 60.0, "h" => 3600.0, "d" => 86400.0, _ => return Err(format!("bad @every unit `{unit}` (s, m, h or d)")) };
+        return Ok(ReactorSchedule::Every(n * mult));
+    }
+    if let Ok(n) = t.parse::<f64>() { if n > 0.0 { return Ok(ReactorSchedule::Every(n)); } return Err(format!("interval must be positive: `{t}`")); }
+    let f: Vec<&str> = t.split_whitespace().collect();
+    if f.len() != 5 { return Err(format!("schedule needs @every <n><s|m|h|d>, seconds, or 5 cron fields: `{t}`")); }
+    let dom_star = f[2].starts_with('*'); let dow_star = f[4].starts_with('*');
+    let mins = parse_cron_field(f[0], 0, 59)?;
+    let hours = parse_cron_field(f[1], 0, 23)?;
+    let doms = parse_cron_field(f[2], 1, 31)?;
+    let months = parse_cron_field(f[3], 1, 12)?;
+    let dows: Vec<u32> = parse_cron_field(f[4], 0, 7)?.into_iter().map(|d| if d == 7 { 0 } else { d }).collect();
+    Ok(ReactorSchedule::Cron { mins, hours, doms, months, dows, dom_star, dow_star })
+}
+
+fn local_tm(epoch: i64) -> libc::tm {
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let t = epoch as libc::time_t;
+    unsafe { libc::localtime_r(&t, &mut tm); }
+    tm
+}
+
+fn local_epoch(year: i32, mon: i32, mday: i32, hour: i32, min: i32) -> Option<i64> {
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    tm.tm_year = year; tm.tm_mon = mon; tm.tm_mday = mday; tm.tm_hour = hour; tm.tm_min = min; tm.tm_sec = 0; tm.tm_isdst = -1;
+    let t = unsafe { libc::mktime(&mut tm) };
+    if t == -1 { None } else { Some(t as i64) }
+}
+
+fn cron_next_delay(mins: &[u32], hours: &[u32], doms: &[u32], months: &[u32], dows: &[u32], dom_star: bool, dow_star: bool, now: f64) -> Result<f64, String> {
+    let now_i = now.max(0.0) as i64;
+    let base = local_tm(now_i);
+    for off in 0..1462 {
+        let Some(noon) = local_epoch(base.tm_year, base.tm_mon, base.tm_mday + off as i32, 12, 0) else { continue };
+        let d = local_tm(noon);
+        if !months.contains(&(d.tm_mon as u32 + 1)) { continue; }
+        let dom_match = doms.contains(&(d.tm_mday as u32));
+        let dow_match = dows.contains(&(d.tm_wday as u32));
+        let day_match = if !dom_star && !dow_star { dom_match || dow_match } else { dom_match && dow_match };
+        if !day_match { continue; }
+        for &h in hours { for &m in mins {
+            if let Some(t) = local_epoch(d.tm_year, d.tm_mon, d.tm_mday, h as i32, m as i32) {
+                if t > now_i { return Ok((t as f64 - now).max(0.0)); }
+            }
+        } }
+    }
+    Err("this cron schedule matches no time within about 4 years".into())
+}
+
+/// Seconds until the next scheduled reactor gate check (or interval for `@every`).
+pub fn next_schedule_delay(text: &str, now: f64) -> Result<f64, String> {
+    match parse_reactor_schedule(text)? {
+        ReactorSchedule::Every(s) => Ok(s),
+        ReactorSchedule::Cron { mins, hours, doms, months, dows, dom_star, dow_star } => cron_next_delay(&mins, &hours, &doms, &months, &dows, dom_star, dow_star, now),
+    }
 }
 
 /// The idle minutes at which the nth nudge fires: 1, then 5, then every 15 (20, 35, 50, ...).

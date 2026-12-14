@@ -47,6 +47,15 @@ pub fn query_sql(args: &J) -> Result<String, String> {
     else { Ok(format!("SELECT k, json_extract(body,'$.cls') AS cls FROM c_field WHERE {} AND {} AND {} AND {} ORDER BY k LIMIT {} OFFSET {}", where_kind, where_not, where_name, where_text, k, off)) }
 }
 
+/// The class a constructor names: the segment after the namespace and before the key (`goals::Goal:k` -> Goal,
+/// `Note:k` -> Note). `split_once(':')` gave `goals` for a namespaced id and produced `goals(...)` (not c1f).
+fn ctor_class(s: &str) -> Result<&str, String> {
+    let (left, _) = s.rsplit_once(':').ok_or("entity_create needs <Class>:<key>")?;
+    let after_ns = left.rsplit("::").next().unwrap_or(left);
+    let cls = after_ns.split(':').next().unwrap_or("");
+    if cls.is_empty() { Err(format!("entity_create needs <Class>:<key>, got `{s}`")) } else { Ok(cls) }
+}
+
 /// The one c1f block a familiar tool becomes.
 pub fn code(tool: &str, args: &J) -> Result<String, String> {
     match tool {
@@ -78,7 +87,7 @@ pub fn code(tool: &str, args: &J) -> Result<String, String> {
         }
         "entity_create" => {
             let s = spec(args)?;
-            let cls = s.split_once(':').map(|x| x.0).ok_or("entity_create needs <Class>:<key>")?;
+            let cls = ctor_class(&s)?;
             let props = args["props"].as_object().ok_or("entity_create needs props {name: value}")?;
             let body = props.iter().map(|(k, v)| format!("{}: {}", qs(k), lit(v))).collect::<Vec<_>>().join(", ");
             Ok(format!("(${{{}}}) = {}({})", qs(&s), cls, body))
@@ -105,3 +114,19 @@ pub fn code(tool: &str, args: &J) -> Result<String, String> {
 }
 
 pub fn _text(v: &J) -> String { text(v) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn entity_create_uses_the_class_after_the_namespace() {
+        let c = code("entity_create", &json!({"spec":"goals::Goal:g","props":{"text":"x"}})).unwrap();
+        assert_eq!(c, "(${'goals::Goal:g'}) = Goal('text': 'x')");
+        let c = code("entity_create", &json!({"spec":"Note:n1","props":{"text":"x"}})).unwrap();
+        assert_eq!(c, "(${'Note:n1'}) = Note('text': 'x')");
+        let c = code("entity_create", &json!({"spec":"membrane::Chat:main:message:m","props":{"text":"x"}})).unwrap();
+        assert_eq!(c, "(${'membrane::Chat:main:message:m'}) = Chat('text': 'x')");
+    }
+}
