@@ -35,9 +35,12 @@ pub struct Serve {
     pub v2: Option<graphlink_shm::v2::V2Params>,
     /// The `reasoning` object sent with every call, as JSON (e.g. `{"enabled": false}` to turn the model's hidden reasoning off). None = not sent.
     pub reasoning: Option<J>,
+    /// The namespace of a connector peer (graphlink-claude, -anthropic, -openai) that answers every model call (`--connector-ns`): the calls go to it as `membrane::LlmRequest` nodes, not to a
+    /// server by curl. Absent: the calls go to `--base-url` by curl.
+    pub connector_ns: Option<String>,
 }
 
-const VALUED: [&str; 23] = ["--peer", "--ns", "--os-ns", "--curl-bin", "--base-url", "--model", "--key-env", "--slots", "--key-cap", "--val-cap", "--epoch", "--spins", "--depth", "--nap-ms", "--term-wait-ms", "--token-file", "--door-url", "--door-token-file", "--queue-bytes", "--window", "--stall-s", "--reassembly-bytes", "--reasoning"];
+const VALUED: [&str; 24] = ["--connector-ns", "--peer", "--ns", "--os-ns", "--curl-bin", "--base-url", "--model", "--key-env", "--slots", "--key-cap", "--val-cap", "--epoch", "--spins", "--depth", "--nap-ms", "--term-wait-ms", "--token-file", "--door-url", "--door-token-file", "--queue-bytes", "--window", "--stall-s", "--reassembly-bytes", "--reasoning"];
 
 pub fn parse(args: &[String]) -> Result<Serve, String> {
     let mut got: HashMap<&str, &str> = HashMap::new();
@@ -63,6 +66,7 @@ pub fn parse(args: &[String]) -> Result<Serve, String> {
     };
     Ok(Serve {
         v2, reasoning,
+        connector_ns: got.get("--connector-ns").filter(|v| !v.is_empty()).map(|v| v.to_string()),
         peer: text("--peer")?, ns: text("--ns")?, os_ns: text("--os-ns")?, curl_bin: text("--curl-bin")?, base_url: text("--base-url")?, model: text("--model")?,
         key_env: got.get("--key-env").filter(|v| !v.is_empty()).map(|v| v.to_string()),
         numbers: Numbers { slots: num(&got, "--slots")?, key_cap: num(&got, "--key-cap")?, val_cap: num(&got, "--val-cap")?, epoch: num(&got, "--epoch")?, spins: num(&got, "--spins")?, depth: num(&got, "--depth")? },
@@ -70,4 +74,19 @@ pub fn parse(args: &[String]) -> Result<Serve, String> {
         door_url: got.get("--door-url").filter(|v| !v.is_empty()).map(|v| v.to_string()),
         door_token_file: got.get("--door-token-file").filter(|v| !v.is_empty()).map(|v| v.to_string()),
     })
+}
+
+#[cfg(test)]
+mod connector_tests {
+    use super::*;
+    fn args(extra: &[&str]) -> Vec<String> {
+        let mut a: Vec<String> = "--peer p --ns mind --os-ns os --curl-bin curl --base-url http://x --model m --slots 8 --key-cap 128 --val-cap 4096 --epoch 1 --spins 10 --depth 4 --nap-ms 10 --term-wait-ms 10".split(' ').map(String::from).collect();
+        a.extend(extra.iter().map(|s| s.to_string()));
+        a
+    }
+    #[test]
+    fn a_connector_namespace_is_optional_and_named_by_the_owner() {
+        assert_eq!(parse(&args(&[])).unwrap().connector_ns, None, "no connector: the calls go to --base-url by curl");
+        assert_eq!(parse(&args(&["--connector-ns", "claude"])).unwrap().connector_ns.as_deref(), Some("claude"));
+    }
 }

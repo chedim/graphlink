@@ -129,6 +129,9 @@ pub struct Config {
     /// The `reasoning` object sent with every call (any JSON, e.g. `{"enabled": false}`): the launch `--reasoning`, or a
     /// picked `cloud_models` rung's own. None = the request carries no such field (the provider's default).
     pub reasoning: Option<J>,
+    /// The namespace of a connector peer (graphlink-claude, -anthropic, -openai): when set EVERY model call goes to it as nodes (`membrane::LlmRequest:<turn>-<round>` and its messages
+    /// and tools, the answer on `<ns>::Reply:` / `<ns>::Chunk:`), not to a server by `curl`. `None`: the calls go by `curl` to `base_url`.
+    pub connector_ns: Option<String>,
 }
 
 /// The in-flight model call (one at a time).
@@ -140,6 +143,17 @@ struct Call {
     tail: String,
     closed: u8,
 }
+
+/// The turn a model call belongs to. A connector keeps one child per turn and hands a round's tool results to it, so its requests are `<turn>-<round>`:
+/// `New` starts a turn (a fresh id, round 1), `Next` is the following round of the same turn. A call by `curl` ignores it.
+#[derive(Clone, Copy)]
+enum Turn<'a> { New(&'a str), Next(&'a str) }
+
+/// A request sent to a connector peer, waiting for its answer: the call's `tx` is fed the lines of the stream when `<ns>::Reply:<rid>` says it is over.
+struct PeerCall { rid: String, ns: String, tx: std::sync::mpsc::Sender<Ev>, nodes: Vec<String>, since: Instant }
+
+/// How long a connector may take to answer before the call fails (the same bound `curl` has: `max-time`).
+const CONNECTOR_WAIT: Duration = Duration::from_secs(300);
 
 /// A goal lane in flight. The planner lane is one c1f program (the seat runs it); the worker lane is a real tool-loop turn
 /// (the same door tools as the main turn), and its final text is the verdict written onto the lane message.
@@ -168,6 +182,9 @@ pub struct Handler {
     goal_pending: std::collections::BTreeMap<String, Vec<J>>,
     goal_inflight: Vec<GoalCall>,
     goal_done: std::collections::HashSet<String>,
+    /// the calls waiting for a connector peer's answer, and the turn each key (`main`, `goal:<chat>:<id>`, `report:<goal>`) is on: `(turn id, round)`
+    peer_calls: Vec<PeerCall>,
+    connector_turns: std::collections::HashMap<String, (String, u32)>,
     /// GOAL REPORTS (internal): the pending `Vm:<ns>.reports` items, one report call in flight, and the (goal|sig) already handled.
     /// A report closes/sends back the goal with NO chat row; the reactor acknowledges it (report_handled_ts).
     report_pending: Vec<J>,
@@ -266,7 +283,64 @@ pub struct Handler {
 
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
-        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, goal_pending: Default::default(), goal_inflight: Vec::new(), goal_done: Default::default(), report_pending: Vec::new(), report_inflight: Vec::new(), report_done: Default::default(), turn_msgs: Vec::new(), tool_rounds: 0, rows: Vec::new(), last_program: None, last_error: None, next_poll: Instant::now(), n: 0, runs: Runs::new(), owed: Vec::new(), inbox: Vec::new(), chat: Vec::new(), unprocessed: None, queue: Vec::new(), beat: None, beat_fresh: false, recall: None, turns: Vec::new(), turn_woke: String::new(), turn_in: String::new(), answered: std::collections::HashSet::new(), answering: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, window_mem: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), status_gate: String::new(), pending_woke: String::new(), reactor_tool_loop: true, reactor_gate_next: Some(Instant::now()), reactor_gate_pending: None, reactor_gate_started: None, reactor_gate_schedule: None, reactor_gate_why: None, reactor_gate_error: None, sig_head: 0, sig_acked: 0, sig_fresh: false }
+        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, goal_pending: Default::default(), goal_inflight: Vec::new(), goal_done: Default::default(), peer_calls: Vec::new(), connector_turns: Default::default(), report_pending: Vec::new(), report_inflight: Vec::new(), report_done: Default::default(), turn_msgs: Vec::new(), tool_rounds: 0, rows: Vec::new(), last_program: None, last_error: None, next_poll: Instant::now(), n: 0, runs: Runs::new(), owed: Vec::new(), inbox: Vec::new(), chat: Vec::new(), unprocessed: None, queue: Vec::new(), beat: None, beat_fresh: false, recall: None, turns: Vec::new(), turn_woke: String::new(), turn_in: String::new(), answered: std::collections::HashSet::new(), answering: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, window_mem: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), status_gate: String::new(), pending_woke: String::new(), reactor_tool_loop: true, reactor_gate_next: Some(Instant::now()), reactor_gate_pending: None, reactor_gate_started: None, reactor_gate_schedule: None, reactor_gate_why: None, reactor_gate_error: None, sig_head: 0, sig_acked: 0, sig_fresh: false }
+    }
+
+
+    /// Start one model call. By default it is a `curl` to the server (the key from `key_env` in curl's configuration, never in argv). With a connector peer (`--connector-ns`) the call is a
+    /// REQUEST to the peer instead: its body becomes the `LlmMsg` / `LlmTool` / `LlmRequest` nodes (src/node.rs), the answer is read back from `<ns>::Reply:<rid>` by `poll_peer_calls`, and the
+    /// lines of the stream are fed to the call as if a server had sent them -- so what follows a call (the tool loop, the goal lanes, the reports) is the same for both.
+    fn open(&mut self, peer: &mut Peer, url: &str, key_env: Option<&str>, body: &J, turn: Turn) -> Result<Run, String> {
+        let Some(ns) = self.cfg.connector_ns.clone() else {
+            let key = self.key_for(key_env)?;
+            return Run::spawn(&self.cfg.curl_bin, url, key.as_deref(), &body.to_string());
+        };
+        let (mid, round) = match turn {
+            Turn::New(k) => { self.n += 1; let id = format!("{}-{}", now_millis(), self.n); self.connector_turns.insert(k.to_string(), (id.clone(), 1)); (id, 1) }
+            Turn::Next(k) => {
+                let e = self.connector_turns.entry(k.to_string()).or_insert_with(|| (format!("{}-{}", now_millis(), 0), 0));
+                e.1 += 1;
+                (e.0.clone(), e.1)
+            }
+        };
+        let rid = format!("{mid}-{round}");
+        let (pre, trigger) = crate::node::request_writes(&rid, body);
+        let nodes = crate::node::request_nodes(&pre, &trigger);
+        let to_ops = |ws: Vec<crate::node::Write>, n: &mut u64| -> Vec<Op> { ws.into_iter().map(|(id, prop, value)| { *n += 1; Op::Wr { wid: format!("q{}", *n), id, prop, value } }).collect() };
+        let ops = to_ops(pre, &mut self.n);
+        peer.send(ops)?;   // the message and tool nodes first
+        let ops = to_ops(trigger, &mut self.n);
+        peer.send(ops)?;   // then the request (messages + tools together): the connector acts on it
+        eprintln!("graphlink-react: connector {ns} request {rid}");
+        let (run, tx) = Run::detached();
+        self.peer_calls.push(PeerCall { rid, ns, tx, nodes, since: Instant::now() });
+        Ok(run)
+    }
+
+    /// The connector's answers: for each request waiting, read `<ns>::Reply:<rid>`; when it says it is over, feed the call the lines of its stream and retire the request's nodes.
+    fn poll_peer_calls(&mut self, peer: &mut Peer) -> Result<(), String> {
+        let mut i = 0;
+        while i < self.peer_calls.len() {
+            let pc = &self.peer_calls[i];
+            let reply = format!("{}::Reply:{}", pc.ns, pc.rid);
+            let ans = crate::node::answer(&|p| peer.read(&reply, p).ok().flatten(), &|k| peer.read(&format!("{}::Chunk:{}:{k}", pc.ns, pc.rid), "text").ok().flatten().and_then(|v| v.as_str().map(str::to_string)));
+            let ans = match ans {
+                crate::node::Answer::Running if pc.since.elapsed() > CONNECTOR_WAIT => crate::node::Answer::Failed(format!("the connector peer {} did not answer in {} s", pc.ns, CONNECTOR_WAIT.as_secs())),
+                other => other,
+            };
+            let lines: Vec<Ev> = match ans {
+                crate::node::Answer::Running => { i += 1; continue; }
+                crate::node::Answer::Done(ls) => ls.into_iter().map(Ev::Out).collect(),
+                crate::node::Answer::Failed(why) => vec![Ev::Out(format!("{}502", STATUS_MARK)), Ev::Out(why)],
+            };
+            let pc = self.peer_calls.remove(i);
+            for l in lines { let _ = pc.tx.send(l); }
+            let _ = pc.tx.send(Ev::Closed);
+            let _ = pc.tx.send(Ev::Closed);
+            let ops: Vec<Op> = pc.nodes.iter().map(|id| { self.n += 1; Op::Wr { wid: format!("x{}", self.n), id: id.clone(), prop: "retire".into(), value: json!(true) } }).collect();
+            peer.send(ops)?;
+        }
+        Ok(())
     }
 
     fn key(&self) -> Result<Option<String>, String> {
@@ -357,8 +431,7 @@ impl Handler {
         let (model, url, key_env, reasoning) = self.main_backend(peer);
         let user = format!("{}\n\nGoal: {}\nReport at: {}\nClose it (status = 'closed') or send it back (replan = 'what is missing'). The reactor acknowledges it after this call.", text, goal, at);
         let body = build_body(&model, &[Msg { role: "system".into(), content: REPORT_SYS.to_string(), tool_calls: None }, Msg { role: "user".into(), content: user, tool_calls: None }], &[], None, reasoning.as_ref())?;
-        let key = self.key_for(key_env.as_deref())?;
-        let run = Run::spawn(&self.cfg.curl_bin, &url, key.as_deref(), &body.to_string())?;
+        let run = self.open(peer, &url, key_env.as_deref(), &body, Turn::New(&format!("report:{goal}")))?;
         eprintln!("graphlink-react: goal report {goal} [{sig}] calling {model}");
         self.report_inflight.push((goal, sig, at, Call { run, stream: Stream::default(), status: None, body: String::new(), tail: String::new(), closed: 0 }));
         Ok(())
@@ -451,6 +524,8 @@ impl Handler {
         for e in &events { if let Event::Opened { .. } = e { self.subscribed = false; self.sig_acked = 0; self.sig_head = 0; self.sig_fresh = false; } }
         if !self.subscribed {
             for (p, props) in subscriptions(&self.cfg.ns) { peer.subscribe(Target::Prefix(p), props)?; }
+            // a connector peer owns its answer nodes: the seat delivers them to whoever subscribes
+            if let Some(cns) = &self.cfg.connector_ns { for p in [format!("{cns}::Reply:"), format!("{cns}::Chunk:")] { peer.subscribe(Target::Prefix(p), None)?; } }
             peer.send(vec![Op::Signals { since: 0.0 }])?;   // subscribe from 0: the seat replays its retained unacked signals (at-least-once)
             self.subscribed = true;
         }
@@ -513,6 +588,7 @@ impl Handler {
                 if prop == "add" && id == &format!("{}::Unprocessed", self.cfg.ns) { self.inbox.push(value.clone()); }
             }
         }
+        self.poll_peer_calls(peer)?;   // a connector peer's answers become the lines of the calls waiting for them
         if self.call.is_some() { self.drain(peer)?; }
         self.drain_goals(peer)?;   // P3: the goal-lane calls (one batch loop per goal chat), drained on any tick, isolated from the main chat
         self.drain_reports(peer)?;   // the goal-report calls: close/send back, no chat
@@ -730,8 +806,7 @@ impl Handler {
         self.tool_rounds = 0;
         let specs = if self.reactor_tool_loop { tools() } else { Vec::new() };
         let body = build_body(&model, &self.turn_msgs, &specs, None, reasoning.as_ref())?;
-        let key = self.key_for(key_env.as_deref())?;
-        let run = Run::spawn(&self.cfg.curl_bin, &url, key.as_deref(), &body.to_string())?;
+        let run = self.open(peer, &url, key_env.as_deref(), &body, Turn::New("main"))?;
         self.call = Some(Call { run, stream: Stream::default(), status: None, body: String::new(), tail: String::new(), closed: 0 });
         Ok(())
     }
@@ -795,8 +870,7 @@ impl Handler {
             let (model, url, key_env, reasoning) = self.main_backend(peer);
             let specs = tools();
             let body = build_body(&model, &self.turn_msgs, &specs, None, reasoning.as_ref())?;
-            let key = self.key_for(key_env.as_deref())?;
-            let run = Run::spawn(&self.cfg.curl_bin, &url, key.as_deref(), &body.to_string())?;
+            let run = self.open(peer, &url, key_env.as_deref(), &body, Turn::Next("main"))?;
             self.call = Some(Call { run, stream: Stream::default(), status: None, body: String::new(), tail: String::new(), closed: 0 });
             return Ok(());
         }
@@ -807,8 +881,7 @@ impl Handler {
             self.turn_msgs.push(Msg { role: "user".into(), content: "Stop calling tools. Answer the person NOW in ONE plain-text message.".into(), tool_calls: None });
             let (model, url, key_env, reasoning) = self.main_backend(peer);
             let body = build_body(&model, &self.turn_msgs, &[], None, reasoning.as_ref())?;   // no tools offered: the model can only answer
-            let key = self.key_for(key_env.as_deref())?;
-            let run = Run::spawn(&self.cfg.curl_bin, &url, key.as_deref(), &body.to_string())?;
+            let run = self.open(peer, &url, key_env.as_deref(), &body, Turn::Next("main"))?;
             self.call = Some(Call { run, stream: Stream::default(), status: None, body: String::new(), tail: String::new(), closed: 0 });
             self.tool_rounds += 1;   // past the cap, so this branch is not taken again; the next complete has no tools -> FINAL
             return Ok(());
@@ -873,8 +946,7 @@ impl Handler {
                 Msg { role: "user".into(), content: text.clone(), tool_calls: None },
             ];
             let body = build_body(&model, &msgs, &specs, None, reasoning.as_ref())?;
-            let key = self.key_for(key_env.as_deref())?;
-            let run = Run::spawn(&self.cfg.curl_bin, &url, key.as_deref(), &body.to_string())?;
+            let run = self.open(peer, &url, key_env.as_deref(), &body, Turn::New(&format!("goal:{chat}:{id}")))?;
             eprintln!("graphlink-react: goal {role} {chat} [{id}] calling {model} on: {}", clip(&text, 200));
             self.goal_inflight.push(GoalCall { chat: chat.clone(), id, role, call: Call { run, stream: Stream::default(), status: None, body: String::new(), tail: String::new(), closed: 0 }, msgs, rounds: 0, started: now_epoch() });
         }
@@ -930,8 +1002,7 @@ impl Handler {
                         let (model, url, key_env, reasoning) = self.main_backend(peer);
                         let specs = worker_tools();
                         let body = build_body(&model, &g.msgs, &specs, None, reasoning.as_ref())?;
-                        let key = self.key_for(key_env.as_deref())?;
-                        let run = Run::spawn(&self.cfg.curl_bin, &url, key.as_deref(), &body.to_string())?;
+                        let run = self.open(peer, &url, key_env.as_deref(), &body, Turn::Next(&format!("goal:{}:{}", g.chat, g.id)))?;
                         g.call = Call { run, stream: Stream::default(), status: None, body: String::new(), tail: String::new(), closed: 0 };
                         eprintln!("graphlink-react: goal worker {} [{}] round {}", g.chat, g.id, g.rounds);
                         self.goal_inflight.push(g);
@@ -940,8 +1011,7 @@ impl Handler {
                     g.msgs.push(Msg { role: "user".into(), content: "Stop calling tools. The ONLY tool is run_cliff {code} (c1f, executed by the seat over GraphLink; no HTTP, no other tools). Finish with ONE line: DONE <the receipt that proves it> / FAILED <what went wrong> / STUCK <what you need> / SPLIT <the parts it needs>.".into(), tool_calls: None });
                     let (model, url, key_env, reasoning) = self.main_backend(peer);
                     let body = build_body(&model, &g.msgs, &[], None, reasoning.as_ref())?;
-                    let key = self.key_for(key_env.as_deref())?;
-                    let run = Run::spawn(&self.cfg.curl_bin, &url, key.as_deref(), &body.to_string())?;
+                    let run = self.open(peer, &url, key_env.as_deref(), &body, Turn::Next(&format!("goal:{}:{}", g.chat, g.id)))?;
                     g.call = Call { run, stream: Stream::default(), status: None, body: String::new(), tail: String::new(), closed: 0 };
                     g.rounds = WORKER_ROUNDS;
                     self.goal_inflight.push(g);
@@ -988,7 +1058,7 @@ impl Handler {
             let end = Instant::now() + self.cfg.term_wait;
             let mut run = c.run;
             while Instant::now() < end {
-                if let Ok(Some(_)) = run.child.try_wait() { break; }
+                match run.child.as_mut() { Some(ch) => { if let Ok(Some(_)) = ch.try_wait() { break; } } None => break }
                 std::thread::sleep(Duration::from_millis(5));
             }
         }

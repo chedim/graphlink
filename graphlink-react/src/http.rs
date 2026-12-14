@@ -55,7 +55,8 @@ fn pump<R: std::io::Read + Send + 'static>(r: R, tx: Sender<Ev>, wrap: fn(String
 
 static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-pub struct Run { pub child: Child, pub rx: Receiver<Ev>, dir: PathBuf }
+/// A call in flight: a curl (`child`), or a connector peer's answer (`child` is `None`: the handler feeds `rx` from the peer's nodes, nothing is spawned).
+pub struct Run { pub child: Option<Child>, pub rx: Receiver<Ev>, dir: Option<PathBuf> }
 
 impl Run {
     pub fn spawn(curl_bin: &str, url: &str, key: Option<&str>, body: &str) -> Result<Run, String> {
@@ -74,14 +75,20 @@ impl Run {
         let (tx, rx) = channel();
         pump(child.stdout.take().expect("piped"), tx.clone(), Ev::Out);
         pump(child.stderr.take().expect("piped"), tx, Ev::Err);
-        Ok(Run { child, rx, dir })
+        Ok(Run { child: Some(child), rx, dir: Some(dir) })
+    }
+
+    /// A call that is answered by a connector peer: no process, no folder; whoever holds the sender says what the call said (`Out` lines, then `Closed` twice).
+    pub fn detached() -> (Run, Sender<Ev>) {
+        let (tx, rx) = channel();
+        (Run { child: None, rx, dir: None }, tx)
     }
 
     /// SIGTERM, never SIGKILL.
-    pub fn term(&self) { unsafe { libc::kill(self.child.id() as i32, libc::SIGTERM); } }
+    pub fn term(&self) { if let Some(c) = &self.child { unsafe { libc::kill(c.id() as i32, libc::SIGTERM); } } }
 }
 
-impl Drop for Run { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.dir); } }
+impl Drop for Run { fn drop(&mut self) { if let Some(d) = &self.dir { let _ = std::fs::remove_dir_all(d); } } }
 
 #[cfg(test)]
 mod tests {
