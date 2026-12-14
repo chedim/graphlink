@@ -502,21 +502,33 @@ impl State {
             if self.goals.contains_key(DEFAULT_GOAL) { self.delete_goal(DEFAULT_GOAL)?; return Ok(true); }
             return Ok(false);
         }
+        let has_tasks = self.tasks.values().any(|t| t.goal == DEFAULT_GOAL);
         if let Some(g) = self.goals.get_mut(DEFAULT_GOAL) {
-            if g.status != "open" || g.parked {
-                g.status = "open".into();
-                g.parked = false;
-                g.at = now;
-                g.tell = Some("No active goal. What should I work on? Tell me the next goal.".into());
+            if g.status != "open" || g.parked || !has_tasks {
+                // A fresh idle period: reopen the sentinel and give it a real self-improvement plan.
+                self.goals.remove(DEFAULT_GOAL);
+                self.tasks.retain(|_, t| t.goal != DEFAULT_GOAL);
+                self.waits.retain(|_, w| w.goal != DEFAULT_GOAL);
+                self.decisions.retain(|_, d| d.goal != DEFAULT_GOAL);
+                self.results.retain(|_, r| r.goal != goal_eid(DEFAULT_GOAL));
+                let plan = default_self_plan();
+                let mut g = Goal { text: DEFAULT_TEXT.into(), status: "open".into(), parked: false, at: now,
+                    plan: Some(serde_json::to_value(&plan).unwrap_or(J::Null)), plan_calls: 1,
+                    plan_result: Some(json!({"ok": true})),
+                    tell: Some("No active goal. What should I work on? Tell me the next goal.".into()), ..Default::default() };
+                self.goals.insert(DEFAULT_GOAL.into(), g);
+                self.apply_plan(DEFAULT_GOAL, &plan)?;
                 return Ok(true);
             }
             return Ok(false);
         }
-        self.goals.insert(DEFAULT_GOAL.into(), Goal {
-            text: DEFAULT_TEXT.into(), status: "open".into(), parked: false, at: now,
-            tell: Some("No active goal. What should I work on? Tell me the next goal.".into()),
-            ..Default::default()
-        });
+        let plan = default_self_plan();
+        let g = Goal { text: DEFAULT_TEXT.into(), status: "open".into(), parked: false, at: now,
+            plan: Some(serde_json::to_value(&plan).unwrap_or(J::Null)), plan_calls: 1,
+            plan_result: Some(json!({"ok": true})),
+            tell: Some("No active goal. What should I work on? Tell me the next goal.".into()), ..Default::default() };
+        self.goals.insert(DEFAULT_GOAL.into(), g);
+        self.apply_plan(DEFAULT_GOAL, &plan)?;
         Ok(true)
     }
 
@@ -680,6 +692,7 @@ impl State {
     /// The report the chat turn should get, if the graph is quiet and this state was not reported yet (goalgraph's
     /// `report_due`). Recording it is `report`.
     pub fn report_due(&self, goal: &str, now: f64) -> Option<String> {
+        if goal == DEFAULT_GOAL { return None; }
         let g = self.goals.get(goal)?;
         if g.status != "open" || g.parked { return None }
         if g.replan.is_some() && g.replan != g.planned_replan { return None }
@@ -690,6 +703,7 @@ impl State {
 
     /// Record that the chat turn was told: fill `report` once per graph state (goalgraph's `tell-graph`).
     pub fn report(&mut self, goal: &str, now: f64) -> Result<Option<String>, String> {
+        if goal == DEFAULT_GOAL { return Ok(None); }
         let Some(text) = self.report_due(goal, now) else { return Ok(None) };
         let sig = self.report_sig(goal);
         if let Some(g) = self.goals.get_mut(goal) {
@@ -991,6 +1005,13 @@ impl State {
 }
 
 fn task_eid_key(goal: &str, key: &str) -> String { format!("{NS}::Task:{goal}:{key}") }
+
+fn default_self_plan() -> Plan {
+    Plan { tasks: vec![
+        TaskSpec { key: "memory".into(), title: Some("Improve the memory".into()), detail: Some("Read `Pack:Memo.core` props [text] with entity_read, and `membrane::GoalState:main` props [state] with entity_read (do NOT use entity_query kind:GoalState: it is a root row, not a c_field class). Then write ONE concrete, true improvement to `Pack:Memo.core` text with entity_write {spec: Pack:Memo.core, prop: text, value: <the full pack text with your added getter>} without deleting the record. End DONE with the receipt.".into()), text: None, after: vec![], blocks: vec![], parent: None, redo: false },
+        TaskSpec { key: "system".into(), title: Some("Improve the system".into()), detail: Some("Read `Peers:seat` and `membrane::Banner:admin:main` props [text] with entity_read; check the default goal and the doctrine; fix ONE concrete issue (a stale port, a broken doctrine line, a missing pack note) and record what changed in `Pack:Memo.core` text. End DONE with the receipt, or STUCK with the exact missing piece.".into()), text: None, after: vec![], blocks: vec![], parent: None, redo: false },
+    ], waits: vec![], cards: vec![], drop: vec![] }
+}
 
 fn default_plan() -> Plan {
     Plan { tasks: vec![
@@ -1410,6 +1431,7 @@ mod tests {
         assert!(s.sync_default(now()).unwrap());
         assert!(s.goals.contains_key(DEFAULT_GOAL), "the solicitation is the only goal");
         assert_eq!(s.goals[DEFAULT_GOAL].text, DEFAULT_TEXT);
+        assert!(s.tasks.values().any(|t| t.goal == DEFAULT_GOAL), "the default goal carries a self-improvement plan");
         s.apply("goals::Goal:real", "create", &json!({"text": "do real work"})).unwrap();
         assert!(s.sync_default(now()).unwrap());
         assert!(!s.goals.contains_key(DEFAULT_GOAL), "a real open goal supersedes the default");
