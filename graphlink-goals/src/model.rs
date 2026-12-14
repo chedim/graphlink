@@ -2,7 +2,6 @@
 //! tool loop against the seat door's `/mcp` (entity/pack ops and `run_cliff`), up to `max_rounds`, whose last text is the
 //! task's verdict. Both run inside the peer, on the OpenAI-compatible endpoint the owner names.
 use crate::dsml;
-use crate::toolcode;
 use crate::http::{Ev, Run, STATUS_MARK};
 use crate::peer::Peer;
 use crate::wire::{build_body, Msg, Stream};
@@ -21,21 +20,48 @@ pub struct Provider {
     pub model: String,
     pub key: Option<String>,
     pub reasoning: Option<J>,
+    /// A connector peer (graphlink-claude, -anthropic, -openai): its namespace and the broker that carries the requests over the link. With it every call goes to the connector as nodes, not to
+    /// `base_url` by curl (`--connector-ns`).
+    pub connector: Option<(String, std::sync::Arc<ToolBroker>)>,
 }
+
+/// One turn of a model: its id and the round the next call is. A connector keeps one child per turn and hands a round's tool results to it, so a request is `<turn>-<round>`.
+pub struct Turn { id: String, round: std::cell::Cell<u32> }
+
+static TURNS: AtomicU64 = AtomicU64::new(0);
 
 /// The GraphLink tool broker: a worker asks for a Clifflet, the bridge sends it over the link, and the seat
 /// writes `result`/`error` on the same node. No HTTP door is involved.
 pub struct ToolBroker {
     jobs: Mutex<Vec<Job>>,
     done: Mutex<HashMap<u64, Result<String, String>>>,
+    /// the model calls waiting for a connector peer, and their results (the same condvar wakes the callers)
+    models: Mutex<Vec<ModelJob>>,
+    model_done: Mutex<HashMap<u64, Result<Reply, String>>>,
+    model_cv: Condvar,
     cv: Condvar,
     next: AtomicU64,
 }
 
+struct ModelJob { id: u64, rid: String, ns: String, body: J, sent: bool, nodes: Vec<String>, at: Instant }
+
+/// What a model call needs of the link: send ops, read a value the seat published. `Peer` is one; a test is another.
+pub trait ModelLink {
+    fn send(&mut self, ops: Vec<Op>) -> Result<(), String>;
+    fn read(&self, eid: &str, prop: &str) -> Result<Option<J>, String>;
+}
+impl ModelLink for Peer {
+    fn send(&mut self, ops: Vec<Op>) -> Result<(), String> { self.send_ops(ops) }
+    fn read(&self, eid: &str, prop: &str) -> Result<Option<J>, String> { Peer::read(self, eid, prop) }
+}
+
+/// How long a connector may take to answer a round (curl's own bound is 300 s).
+const CONNECTOR_WAIT: Duration = Duration::from_secs(330);
+
 struct Job { id: u64, code: String, query: Option<String>, sent: bool, at: Instant }
 
 impl ToolBroker {
-    pub fn new() -> ToolBroker { let seed = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(1); ToolBroker { jobs: Mutex::new(Vec::new()), done: Mutex::new(HashMap::new()), cv: Condvar::new(), next: AtomicU64::new(seed) } }
+    pub fn new() -> ToolBroker { let seed = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(1); ToolBroker { jobs: Mutex::new(Vec::new()), done: Mutex::new(HashMap::new()), models: Mutex::new(Vec::new()), model_done: Mutex::new(HashMap::new()), model_cv: Condvar::new(), cv: Condvar::new(), next: AtomicU64::new(seed) } }
 
     /// Run one Clifflet over GraphLink and wait for its `result` (the seat's Clifflet runner).
     pub fn call(&self, code: &str) -> Result<String, String> {
@@ -71,8 +97,61 @@ impl ToolBroker {
         Err("entity_query timed out (the seat did not return Query.rows over GraphLink)".to_string())
     }
 
+
+    /// One model call, to a connector peer: the request nodes are written over the link by the bridge (`service`), and this waits for the connector's answer (`<turn>-<round>` is `rid`).
+    pub fn call_model(&self, ns: &str, rid: &str, body: &J) -> Result<Reply, String> {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        self.models.lock().unwrap_or_else(|e| e.into_inner()).push(ModelJob { id, rid: rid.to_string(), ns: ns.to_string(), body: body.clone(), sent: false, nodes: Vec::new(), at: Instant::now() });
+        let deadline = Instant::now() + CONNECTOR_WAIT;
+        let mut done = self.model_done.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(r) = done.remove(&id) { return r; }
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else { break };
+            let (g, _) = self.model_cv.wait_timeout(done, left).unwrap_or_else(|e| e.into_inner());
+            done = g;
+        }
+        self.models.lock().unwrap_or_else(|e| e.into_inner()).retain(|j| j.id != id);
+        Err(format!("the connector peer did not answer in {} s", CONNECTOR_WAIT.as_secs()))
+    }
+
+    /// One bridge turn for the model calls: write the request of a call not sent yet (the subscription to its `answer` first, then the message and tool nodes, then the request: one frame
+    /// each, in that order), and take the answers that are whole (the request's nodes are retired with the answer, so their slots come back).
+    pub fn service_models(&self, link: &mut dyn ModelLink) -> Result<(), String> {
+        let mut jobs = self.models.lock().unwrap_or_else(|e| e.into_inner());
+        let mut finished: Vec<u64> = Vec::new();
+        for j in jobs.iter_mut() {
+            if !j.sent {
+                let (pre, trigger) = graphlink_core::connector::request_writes(&j.rid, &j.ns, &j.body);
+                j.nodes = graphlink_core::connector::request_nodes(&pre, &trigger);
+                let wr = |ws: Vec<graphlink_core::connector::Write>, tag: &str| -> Vec<Op> { ws.into_iter().enumerate().map(|(i, (id, prop, value))| Op::Wr { wid: format!("m{}-{tag}{i}", j.id), id, prop, value }).collect() };
+                link.send(vec![Op::Sub { target: Target::Id(graphlink_core::connector::request_node(&j.rid)), props: Some(vec!["answer".to_string()]), limit: None }])?;
+                link.send(wr(pre, "p"))?;
+                link.send(wr(trigger, "t"))?;
+                j.sent = true;
+                j.at = Instant::now();
+                continue;
+            }
+            let said = link.read(&graphlink_core::connector::request_node(&j.rid), "answer")?;
+            let outcome: Option<Result<Reply, String>> = match graphlink_core::connector::answer(said.as_ref()) {
+                graphlink_core::connector::Answer::Running => None,
+                graphlink_core::connector::Answer::Done { text, calls, .. } => Some(Ok(Reply { text: text.trim().to_string(), calls })),
+                graphlink_core::connector::Answer::Failed(why) => Some(Err(format!("the connector peer {} failed: {why}", j.ns))),
+            };
+            if let Some(r) = outcome {
+                self.model_done.lock().unwrap_or_else(|e| e.into_inner()).insert(j.id, r);
+                self.model_cv.notify_all();
+                let ops: Vec<Op> = j.nodes.iter().map(|n| Op::Wr { wid: format!("m{}-x-{n}", j.id), id: n.clone(), prop: "retire".into(), value: J::Bool(true) }).collect();
+                link.send(ops)?;
+                finished.push(j.id);
+            }
+        }
+        jobs.retain(|j| !finished.contains(&j.id));
+        Ok(())
+    }
+
     /// One bridge turn: send waiting Clifflets and take the results the seat wrote.
     pub fn service(&self, peer: &mut Peer) -> Result<(), String> {
+        self.service_models(peer)?;
         let mut jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
         let mut finished: Vec<u64> = vec![];
         for j in jobs.iter_mut() {
@@ -124,8 +203,22 @@ pub struct Reply { pub text: String, pub calls: Vec<J> }
 impl Provider {
     fn url(&self) -> String { format!("{}/chat/completions", self.base_url.trim_end_matches('/')) }
 
-    pub fn complete(&self, msgs: &[Msg], specs: &[J]) -> Result<Reply, String> {
+    /// A new turn (a worker turn's whole tool loop, or one planner call).
+    pub fn turn(&self) -> Turn {
+        let at = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        Turn { id: format!("g{at}-{}", TURNS.fetch_add(1, Ordering::Relaxed)), round: std::cell::Cell::new(0) }
+    }
+
+    /// One call as a turn of its own.
+    pub fn complete(&self, msgs: &[Msg], specs: &[J]) -> Result<Reply, String> { self.complete_in(&self.turn(), msgs, specs) }
+
+    /// One round of `turn`: to the connector peer when there is one, else by curl to the server.
+    pub fn complete_in(&self, turn: &Turn, msgs: &[Msg], specs: &[J]) -> Result<Reply, String> {
         let body = build_body(&self.model, msgs, specs, None, self.reasoning.as_ref())?;
+        if let Some((ns, broker)) = &self.connector {
+            turn.round.set(turn.round.get() + 1);
+            return broker.call_model(ns, &format!("{}-{}", turn.id, turn.round.get()), &body);
+        }
         let mut run = Run::spawn(&self.curl_bin, &self.url(), self.key.as_deref(), &body.to_string())?;
         let mut stream = Stream::default();
         let mut status: Option<u64> = None;
@@ -180,8 +273,9 @@ pub fn worker_turn(provider: &Provider, broker: &ToolBroker, prompt: &str, max_r
         Msg { role: "user".into(), content: prompt.to_string(), tool_calls: None },
     ];
     let specs = worker_tools();
+    let turn = provider.turn();
     for _ in 0..max_rounds.max(1) {
-        let reply = provider.complete(&msgs, &specs)?;
+        let reply = provider.complete_in(&turn, &msgs, &specs)?;
         if reply.calls.is_empty() { return Ok(reply.text); }
         let mut results = Vec::new();
         for c in &reply.calls {
@@ -207,7 +301,7 @@ pub fn worker_turn(provider: &Provider, broker: &ToolBroker, prompt: &str, max_r
         for result in results { msgs.push(Msg { role: "tool".into(), content: result, tool_calls: None }); }
     }
     msgs.push(Msg { role: "user".into(), content: "Stop calling tools. Finish with ONE line: DONE <the receipt that proves it> / FAILED <what went wrong> / STUCK <what you need: a decision or other work> / SPLIT <the parts it needs>.".into(), tool_calls: None });
-    match provider.complete(&msgs, &[]) {
+    match provider.complete_in(&turn, &msgs, &[]) {
         Ok(reply) if !reply.text.trim().is_empty() => Ok(reply.text),
         Ok(_) => Ok("STUCK the worker ended without a verdict".into()),
         Err(e) => Ok(format!("STUCK the worker could not finish: {e}")),
@@ -249,6 +343,66 @@ pub fn json_in(text: &str) -> Option<J> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A seat that is not there: it takes what the bridge sends and answers a request's `answer` when told to.
+    #[derive(Default)]
+    struct Link { sent: Vec<Op>, answer: Option<J> }
+    impl ModelLink for Link {
+        fn send(&mut self, ops: Vec<Op>) -> Result<(), String> { self.sent.extend(ops); Ok(()) }
+        fn read(&self, _eid: &str, prop: &str) -> Result<Option<J>, String> { assert_eq!(prop, "answer"); Ok(self.answer.clone()) }
+    }
+
+    #[test]
+    fn a_model_call_is_sent_to_the_connector_as_nodes_and_answered_from_the_requests_answer() {
+        let broker = std::sync::Arc::new(ToolBroker::new());
+        let provider = Provider { curl_bin: "curl".into(), base_url: String::new(), model: "connector".into(), key: None, reasoning: None, connector: Some(("claude".into(), broker.clone())) };
+        let b = broker.clone();
+        let t = std::thread::spawn(move || {
+            let msgs = vec![Msg { role: "user".into(), content: "hi".into(), tool_calls: None }];
+            provider.complete(&msgs, &[]).map(|r| (r.text, r.calls.len()))
+        });
+        let mut link = Link::default();
+        let mut waited = 0;
+        while link.sent.is_empty() && waited < 200 { b.service_models(&mut link).unwrap(); std::thread::sleep(Duration::from_millis(10)); waited += 1; }
+        let wrote = |id: &str, prop: &str| link.sent.iter().any(|o| matches!(o, Op::Wr { id: i, prop: p, .. } if i.contains(id) && p == prop));
+        assert!(wrote("membrane::LlmMsg:", "content") && wrote("membrane::LlmRequest:", "server") && wrote("membrane::LlmRequest:", "messages"), "the nodes of the request are written");
+        assert!(matches!(link.sent.first(), Some(Op::Sub { .. })), "the answer is subscribed before the request is written");
+        let last = link.sent.iter().rposition(|o| matches!(o, Op::Wr { prop, .. } if prop == "messages")).unwrap();
+        assert!(link.sent[..last].iter().any(|o| matches!(o, Op::Wr { id, .. } if id.contains("LlmMsg"))), "the messages are before the request that names them");
+        link.answer = Some(json!({"state": "running"}));
+        b.service_models(&mut link).unwrap();
+        link.answer = Some(json!({"state": "done", "text": " pong ", "finish": "stop"}));
+        b.service_models(&mut link).unwrap();
+        assert_eq!(t.join().unwrap().unwrap(), ("pong".to_string(), 0));
+        assert!(link.sent.iter().any(|o| matches!(o, Op::Wr { prop, value, .. } if prop == "retire" && *value == J::Bool(true))), "the request's nodes are retired with the answer");
+    }
+
+    #[test]
+    fn a_failed_connector_is_a_failed_call_with_its_words() {
+        let broker = std::sync::Arc::new(ToolBroker::new());
+        let provider = Provider { curl_bin: "curl".into(), base_url: String::new(), model: "connector".into(), key: None, reasoning: None, connector: Some(("claude".into(), broker.clone())) };
+        let b = broker.clone();
+        let t = std::thread::spawn(move || provider.complete(&[Msg { role: "user".into(), content: "hi".into(), tool_calls: None }], &[]).map(|r| r.text));
+        let mut link = Link::default();
+        let mut waited = 0;
+        while link.sent.is_empty() && waited < 200 { b.service_models(&mut link).unwrap(); std::thread::sleep(Duration::from_millis(10)); waited += 1; }
+        link.answer = Some(json!({"state": "error", "error": "claude is not logged in"}));
+        b.service_models(&mut link).unwrap();
+        let e = t.join().unwrap().unwrap_err();
+        assert!(e.contains("claude is not logged in"), "{e}");
+    }
+
+    #[test]
+    fn the_rounds_of_one_turn_share_its_id_and_count_up() {
+        let broker = std::sync::Arc::new(ToolBroker::new());
+        let provider = Provider { curl_bin: "curl".into(), base_url: String::new(), model: "connector".into(), key: None, reasoning: None, connector: Some(("claude".into(), broker)) };
+        let a = provider.turn();
+        let b = provider.turn();
+        assert_ne!(a.id, b.id);
+        a.round.set(a.round.get() + 1);
+        assert_eq!(a.round.get(), 1);
+        assert_eq!(b.round.get(), 0);
+    }
 
     #[test]
     fn a_plan_is_read_out_of_a_fenced_reply() {

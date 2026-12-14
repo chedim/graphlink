@@ -304,7 +304,7 @@ impl Handler {
             }
         };
         let rid = format!("{mid}-{round}");
-        let (pre, trigger) = crate::node::request_writes(&rid, body);
+        let (pre, trigger) = crate::node::request_writes(&rid, &ns, body);
         let nodes = crate::node::request_nodes(&pre, &trigger);
         let to_ops = |ws: Vec<crate::node::Write>, n: &mut u64| -> Vec<Op> { ws.into_iter().map(|(id, prop, value)| { *n += 1; Op::Wr { wid: format!("q{}", *n), id, prop, value } }).collect() };
         let ops = to_ops(pre, &mut self.n);
@@ -322,8 +322,7 @@ impl Handler {
         let mut i = 0;
         while i < self.peer_calls.len() {
             let pc = &self.peer_calls[i];
-            let reply = format!("{}::Reply:{}", pc.ns, pc.rid);
-            let ans = crate::node::answer(&|p| peer.read(&reply, p).ok().flatten(), &|k| peer.read(&format!("{}::Chunk:{}:{k}", pc.ns, pc.rid), "text").ok().flatten().and_then(|v| v.as_str().map(str::to_string)));
+            let ans = crate::node::answer(peer.read(&format!("membrane::LlmRequest:{}", pc.rid), "answer").ok().flatten().as_ref());
             let ans = match ans {
                 crate::node::Answer::Running if pc.since.elapsed() > CONNECTOR_WAIT => crate::node::Answer::Failed(format!("the connector peer {} did not answer in {} s", pc.ns, CONNECTOR_WAIT.as_secs())),
                 other => other,
@@ -524,8 +523,8 @@ impl Handler {
         for e in &events { if let Event::Opened { .. } = e { self.subscribed = false; self.sig_acked = 0; self.sig_head = 0; self.sig_fresh = false; } }
         if !self.subscribed {
             for (p, props) in subscriptions(&self.cfg.ns) { peer.subscribe(Target::Prefix(p), props)?; }
-            // a connector peer owns its answer nodes: the seat delivers them to whoever subscribes
-            if let Some(cns) = &self.cfg.connector_ns { for p in [format!("{cns}::Reply:"), format!("{cns}::Chunk:")] { peer.subscribe(Target::Prefix(p), None)?; } }
+            // a connector peer's answer reaches us as the `answer` of the request node the seat's pack `llm_peer` keeps (the seat does not relay one peer's nodes to another)
+            if self.cfg.connector_ns.is_some() { peer.subscribe(Target::Prefix("membrane::LlmRequest:".into()), Some(vec!["answer".into()]))?; }
             peer.send(vec![Op::Signals { since: 0.0 }])?;   // subscribe from 0: the seat replays its retained unacked signals (at-least-once)
             self.subscribed = true;
         }

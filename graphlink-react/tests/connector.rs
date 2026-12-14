@@ -1,6 +1,6 @@
 //! A model call goes to a CONNECTOR PEER (`--connector-ns`, graphlink-claude / -anthropic / -openai) as nodes, not to a server by curl: a person's message is answered by the connector's
-//! `Reply`/`Chunk` nodes. The fake seat here plays both the seat and the connector: it sees the request nodes the reactor writes, answers on `claude::Reply:<rid>` like the peer does, and the test
-//! checks that the reactor (1) subscribed to the connector's answer nodes, (2) wrote the whole request (messages, tool, the request with both lists LAST), (3) turned the answer into the
+//! answer. The fake seat here plays both the seat and its pack `llm_peer`: it sees the request nodes the reactor writes and publishes the request's `answer` the way the pack does once the connector's
+//! reply is whole, and the test checks that the reactor (1) subscribed to the request's `answer`, (2) wrote the whole request (messages, tool, the request with both lists LAST), (3) turned the answer into the
 //! reply it forwards to the seat, (4) retired the request's nodes, and (5) when the answer is a tool call, ran the tool and sent the next ROUND of the same turn (`<turn>-2`).
 use graphlink_core::frame::{Op, Target, ValBody};
 use graphlink_core::link::{Event, Link, Me};
@@ -50,16 +50,13 @@ impl Rig {
     }
     /// the connector answers: its own `Reply` node and the `Chunk`s, `state` LAST
     fn connector_says(&mut self, rid: &str, text: Option<&str>, tool_call: Option<J>) {
-        let val = |id: String, props: J| Op::Val { id, r: 1.0, rid: None, body: ValBody::Props(props) };
-        let mut ops = Vec::new();
-        let mut reply = Map::new();
-        let mut chunks = 0;
-        if let Some(t) = text { ops.push(val(format!("claude::Chunk:{rid}:0"), json!({"text": t}))); chunks = 1; }
-        reply.insert("chunks".into(), json!(chunks));
-        if let Some(c) = tool_call { reply.insert("tool_calls".into(), json!([c])); reply.insert("finish".into(), json!("tool_calls")); } else { reply.insert("finish".into(), json!("stop")); }
-        reply.insert("state".into(), json!("done"));
-        ops.push(val(format!("claude::Reply:{rid}"), J::Object(reply)));
-        let f = self.seat.send(ops).unwrap(); self.ctl.send(&f).unwrap();
+        // the seat's pack `llm_peer` publishes the connector's reply as the request's `answer` once it is whole
+        let mut a = Map::new();
+        a.insert("state".into(), json!("done"));
+        a.insert("text".into(), json!(text.unwrap_or("")));
+        if let Some(c) = tool_call { a.insert("tool_calls".into(), json!([c])); a.insert("finish".into(), json!("tool_calls")); } else { a.insert("finish".into(), json!("stop")); }
+        let mut props = Map::new(); props.insert("answer".into(), J::Object(a));
+        let f = self.seat.send(vec![Op::Val { id: format!("membrane::LlmRequest:{rid}"), r: 1.0, rid: None, body: ValBody::Props(J::Object(props)) }]).unwrap(); self.ctl.send(&f).unwrap();
     }
     fn wait_for(&mut self, what: &str, f: &dyn Fn(&Rig) -> bool) {
         let end = Instant::now() + Duration::from_secs(10);
@@ -81,7 +78,8 @@ fn person(rig: &mut Rig, seq: f64, eid: &str, text: &str) {
 fn a_message_is_answered_by_the_connector_through_nodes_and_not_curl() {
     let mut rig = Rig::new("cn1");
     rig.step(20);
-    assert!(rig.subs.iter().any(|p| p == "claude::Reply:") && rig.subs.iter().any(|p| p == "claude::Chunk:"), "the connector's answer nodes are subscribed: {:?}", rig.subs);
+    assert!(rig.subs.iter().any(|p| p == "membrane::LlmRequest:"), "the request nodes' `answer` is subscribed: {:?}", rig.subs);
+    let _ = Target::Id(String::new());
     person(&mut rig, 1.0, "membrane::Chat:main:message:m1", "hello there");
     rig.wait_for("the request", &|r| r.request(1).is_some());
     let rid = rig.request(1).unwrap();

@@ -136,7 +136,7 @@ mod tests {
         let state = Arc::new(Mutex::new(State::open(&p).unwrap()));
         lock(&state).apply("goals::Goal:g", "create", &json!({"text": "x"})).unwrap();
         let runner = Runner {
-            provider: Provider { curl_bin: "curl".into(), base_url: "http://127.0.0.1:1".into(), model: "m".into(), key: None, reasoning: None },
+            provider: Provider { curl_bin: "curl".into(), base_url: "http://127.0.0.1:1".into(), model: "m".into(), key: None, reasoning: None, connector: None },
             broker: Some(Arc::new(ToolBroker::new())),
             pool: 1,
             max_rounds: 1,

@@ -33,6 +33,11 @@ pub fn run(cfg: &Serve) -> Result<(), String> {
 }
 
 fn runner(cfg: &Serve, broker: Arc<ToolBroker>) -> Result<Option<Runner>, String> {
+    // a connector peer answers every call: no server, no key, no model of ours
+    if let Some(ns) = &cfg.connector_ns {
+        eprintln!("graphlink-goals: model calls go to the connector peer {ns} over the link (pool {}, {} rounds; tools over GraphLink)", cfg.pool, cfg.max_rounds);
+        return Ok(Some(Runner { provider: Provider { curl_bin: cfg.curl_bin.clone(), base_url: String::new(), model: "connector".into(), key: None, reasoning: None, connector: Some((ns.clone(), broker.clone())) }, broker: Some(broker), pool: cfg.pool, max_rounds: cfg.max_rounds }));
+    }
     let (Some(base_url), Some(model)) = (&cfg.base_url, &cfg.model) else {
         if cfg.base_url.is_some() || cfg.model.is_some() { eprintln!("graphlink-goals: --base-url and --model must be given together; turns are off"); }
         return Ok(None);
@@ -42,5 +47,5 @@ fn runner(cfg: &Serve, broker: Arc<ToolBroker>) -> Result<Option<Runner>, String
         None => None,
     };
     eprintln!("graphlink-goals: model {model} at {base_url} (pool {}, {} rounds; tools over GraphLink)", cfg.pool, cfg.max_rounds);
-    Ok(Some(Runner { provider: Provider { curl_bin: cfg.curl_bin.clone(), base_url: base_url.clone(), model: model.clone(), key, reasoning: None }, broker: Some(broker), pool: cfg.pool, max_rounds: cfg.max_rounds }))
+    Ok(Some(Runner { provider: Provider { curl_bin: cfg.curl_bin.clone(), base_url: base_url.clone(), model: model.clone(), key, reasoning: None, connector: None }, broker: Some(broker), pool: cfg.pool, max_rounds: cfg.max_rounds }))
 }
