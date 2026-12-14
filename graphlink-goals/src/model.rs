@@ -214,17 +214,27 @@ pub fn worker_turn(provider: &Provider, broker: &ToolBroker, prompt: &str, max_r
     }
 }
 
-/// One planner turn: one completion; a JSON reply may carry the plan and the verdict. The module applies the plan.
-pub fn planner_turn(provider: &Provider, prompt: &str) -> Result<(Option<J>, String), String> {
+pub struct PlannerReply {
+    pub plan: Option<J>,
+    pub decisions: Option<J>,
+    pub escalate: Option<J>,
+    pub verdict: String,
+}
+
+/// One planner turn: one completion; a JSON reply may carry the plan, planner decision answers, escalations and the
+/// verdict. The module applies each part.
+pub fn planner_turn(provider: &Provider, prompt: &str) -> Result<PlannerReply, String> {
     let msgs = vec![
         Msg { role: "system".into(), content: "You are a goal planner. Reply with ONE JSON object and nothing else.".into(), tool_calls: None },
         Msg { role: "user".into(), content: prompt.to_string(), tool_calls: None },
     ];
     let reply = provider.complete(&msgs, &[])?;
-    let Some(v) = json_in(&reply.text) else { return Ok((None, reply.text)) };
+    let Some(v) = json_in(&reply.text) else { return Ok(PlannerReply { plan: None, decisions: None, escalate: None, verdict: reply.text }) };
     let plan = v.get("plan").filter(|p| !p.is_null()).cloned();
+    let decisions = v.get("decisions").filter(|p| !p.is_null()).cloned();
+    let escalate = v.get("escalate").filter(|p| !p.is_null()).cloned();
     let verdict = v.get("verdict").and_then(J::as_str).map(str::to_string).unwrap_or_else(|| "UNCHANGED no verdict".into());
-    Ok((plan, verdict))
+    Ok(PlannerReply { plan, decisions, escalate, verdict })
 }
 
 /// The first JSON object in a reply (a model may wrap it in a code fence or a sentence).

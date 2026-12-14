@@ -73,8 +73,8 @@ impl Runner {
         let outcome = planner_turn(&self.provider, &prompt);
         let mut st = lock(state);
         match outcome {
-            Ok((plan, verdict)) => {
-                if let Some(plan) = plan {
+            Ok(reply) => {
+                if let Some(plan) = reply.plan {
                     let id = format!("{NS}::Goal:{goal}");
                     if let Err(e) = st.apply(&id, "plan", &plan) {
                         let _ = st.remember_plan_error(&goal, &e);
@@ -82,7 +82,21 @@ impl Runner {
                         return;
                     }
                 }
-                if let Err(e) = st.planner_reply(&goal, &verdict) { eprintln!("graphlink-goals: planner {goal}: {e}"); }
+                if let Some(decisions) = reply.decisions {
+                    if let Err(e) = st.apply_planner_decisions(&goal, &decisions) {
+                        let _ = st.remember_plan_error(&goal, &e);
+                        let _ = st.planner_reply(&goal, &format!("UNCHANGED decisions refused: {e}"));
+                        return;
+                    }
+                }
+                if let Some(escalate) = reply.escalate {
+                    if let Err(e) = st.apply_planner_escalations(&goal, &escalate) {
+                        let _ = st.remember_plan_error(&goal, &e);
+                        let _ = st.planner_reply(&goal, &format!("UNCHANGED escalation refused: {e}"));
+                        return;
+                    }
+                }
+                if let Err(e) = st.planner_reply(&goal, &reply.verdict) { eprintln!("graphlink-goals: planner {goal}: {e}"); }
             }
             Err(e) => {
                 eprintln!("graphlink-goals: planner for {goal}: {e}");

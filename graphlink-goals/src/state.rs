@@ -26,10 +26,14 @@ pub struct State {
     pub waits: BTreeMap<String, Wait>,
     pub decisions: BTreeMap<String, Decision>,
     pub results: BTreeMap<String, TaskResult>,
+    #[serde(default)]
+    pub projects: BTreeMap<String, Project>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Goal {
+    #[serde(default = "default_project")]
+    pub project: String,
     pub text: String,
     pub status: String,
     pub parked: bool,
@@ -69,6 +73,8 @@ pub struct TaskResult {
 pub struct Task {
     pub goal: String,
     pub key: String,
+    #[serde(default)]
+    pub when: Option<When>,
     pub title: String,
     pub text: String,
     pub status: String,
@@ -113,17 +119,58 @@ pub struct Decision {
     pub goal: String,
     pub key: String,
     pub name: String,
+    #[serde(default)]
+    pub question: String,
     pub summary: String,
     pub status: String,
     pub deps: Vec<String>,
     pub blocks: Vec<String>,
+    #[serde(default)]
+    pub options: Vec<String>,
+    #[serde(default)]
+    pub choice: Option<String>,
+    #[serde(default)]
+    pub rationale: Option<String>,
+    #[serde(default = "default_decider")]
+    pub decider: String,
+    #[serde(default)]
+    pub decided_by: Option<String>,
+    #[serde(default)]
+    pub decided_ts: Option<f64>,
+    #[serde(default)]
+    pub remember: bool,
+    #[serde(default)]
+    pub asked_ts: Option<f64>,
+    #[serde(default)]
+    pub escalated_ts: Option<f64>,
+    #[serde(default)]
+    pub escalate: Option<String>,
+    #[serde(default)]
+    pub when: Option<When>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Project {
+    pub key: String,
+    pub name: String,
+    #[serde(default)]
+    pub text: String,
+    pub status: String,
+    pub at: f64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct When {
+    pub decision: String,
+    pub equals: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Plan {
     #[serde(default)] pub tasks: Vec<TaskSpec>,
     #[serde(default)] pub waits: Vec<WaitSpec>,
-    #[serde(default)] pub cards: Vec<CardSpec>,
+    #[serde(default)] pub cards: Vec<DecisionSpec>,
+    #[serde(default)] pub decisions: Vec<DecisionSpec>,
     #[serde(default)] pub drop: Vec<String>,
 }
 
@@ -136,6 +183,7 @@ pub struct TaskSpec {
     #[serde(default)] pub after: Vec<String>,
     #[serde(default)] pub blocks: Vec<String>,
     #[serde(default)] pub parent: Option<String>,
+    #[serde(default)] pub when: Option<WhenSpec>,
     #[serde(default)] pub redo: bool,
 }
 
@@ -151,22 +199,46 @@ pub struct WaitSpec {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct CardSpec {
+pub struct DecisionSpec {
     pub key: String,
     #[serde(default)] pub name: Option<String>,
     #[serde(default)] pub summary: Option<String>,
+    #[serde(default)] pub question: Option<String>,
+    #[serde(default)] pub options: Vec<String>,
+    #[serde(default)] pub decider: Option<String>,
     #[serde(default)] pub after: Vec<String>,
     #[serde(default)] pub blocks: Vec<String>,
+    #[serde(default)] pub when: Option<WhenSpec>,
+    #[serde(default)] pub remember: bool,
+    #[serde(default)] pub rationale: Option<String>,
+}
+
+pub type CardSpec = DecisionSpec;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WhenSpec {
+    pub decision: String,
+    pub equals: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Create {
     pub text: String,
+    #[serde(default)] pub project: Option<String>,
     #[serde(default)] pub plan: Option<Plan>,
     #[serde(default)] pub max_plans: Option<u32>,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+pub struct ProjectCreate {
+    #[serde(default)] pub name: Option<String>,
+    #[serde(default)] pub text: Option<String>,
+}
+
+fn default_project() -> String { "main".into() }
+fn default_decider() -> String { "user".into() }
 fn goal_eid(k: &str) -> String { format!("{NS}::Goal:{k}") }
+fn project_eid(k: &str) -> String { format!("{NS}::Project:{k}") }
 fn task_eid(g: &str, k: &str) -> String { format!("{NS}::Task:{g}:{k}") }
 fn wait_eid(g: &str, k: &str) -> String { format!("{NS}::Wait:{g}:{k}") }
 fn card_eid(g: &str, k: &str) -> String { format!("{NS}::Decision:{g}:{k}") }
@@ -187,6 +259,9 @@ fn normalize_plan_node(v: &mut J) {
     for k in ["after", "blocks"] {
         if let Some(J::Array(a)) = o.get_mut(k) { for x in a { if let J::String(s) = x { *s = plan_key(s); } } }
     }
+    if let Some(J::Object(w)) = o.get_mut("when") {
+        if let Some(J::String(d)) = w.get_mut("decision") { *d = plan_key(d); }
+    }
 }
 fn normalize_plan(v: &J, nested: bool) -> J {
     let mut out = v.clone();
@@ -194,7 +269,7 @@ fn normalize_plan(v: &J, nested: bool) -> J {
     let target = if nested { o.get_mut("plan") } else { Some(&mut out) };
     let Some(t) = target else { return out };
     let Some(p) = t.as_object_mut() else { return out };
-    for field in ["tasks", "waits", "cards"] {
+    for field in ["tasks", "waits", "cards", "decisions"] {
         if let Some(J::Array(a)) = p.get_mut(field) { for n in a { normalize_plan_node(n); } }
     }
     if let Some(J::Array(a)) = p.get_mut("drop") { for x in a { if let J::String(s) = x { *s = plan_key(s); } } }
@@ -202,6 +277,25 @@ fn normalize_plan(v: &J, nested: bool) -> J {
 }
 
 fn key_ok(k: &str) -> bool { !k.is_empty() && !k.contains(':') && k.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) }
+fn decision_eid(goal: &str, k: &str) -> String { if k.contains(':') { k.to_string() } else { card_eid(goal, k) } }
+fn parse_decision_answer(value: &J) -> Result<(String, Option<String>, Option<String>), String> {
+    if let Some(s) = value.as_str() { return Ok((s.to_string(), None, None)); }
+    let o = value.as_object().ok_or_else(|| "decision answer: text or {choice, rationale?, by?} is required".to_string())?;
+    let choice = o.get("choice").or_else(|| o.get("answer")).or_else(|| o.get("value")).and_then(J::as_str)
+        .ok_or_else(|| "decision answer needs a choice".to_string())?.to_string();
+    let rationale = o.get("rationale").or_else(|| o.get("why")).and_then(J::as_str).map(str::to_string);
+    let by = o.get("by").or_else(|| o.get("decided_by")).and_then(J::as_str).map(str::to_string);
+    Ok((choice, rationale, by))
+}
+fn parse_escalation(value: &J) -> (String, Option<String>) {
+    if let Some(s) = value.as_str() { return (s.to_string(), None); }
+    if let Some(o) = value.as_object() {
+        let why = o.get("why").or_else(|| o.get("reason")).and_then(J::as_str).unwrap_or("escalated to Memo").to_string();
+        let by = o.get("by").and_then(J::as_str).map(str::to_string);
+        return (why, by);
+    }
+    ("escalated to Memo".to_string(), None)
+}
 fn now() -> f64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0) }
 fn head(s: &str, n: usize) -> String { s.chars().take(n).collect() }
 fn text_of(v: &J) -> String { v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()) }
@@ -227,7 +321,7 @@ fn parse_verdict(text: &str) -> Option<(String, String)> {
     for line in text.lines() {
         let s = line.trim();
         let low = s.to_lowercase();
-        for v in ["done", "failed", "stuck", "split"] {
+        for v in ["done", "failed", "stuck", "split", "escalate", "decide"] {
             if low == v || low.starts_with(&format!("{v} ")) || low.starts_with(&format!("{v}:")) || low.starts_with(&format!("{v}-")) {
                 let rest = s[v.len()..].trim();
                 let clean = if rest.starts_with(':') || rest.starts_with('-') { rest[1..].trim() } else { rest };
@@ -252,10 +346,27 @@ impl State {
         Ok(state)
     }
 
+    fn ensure_project(&mut self, key: &str, name: Option<&str>) -> Result<(), String> {
+        if !key_ok(key) { return Err(format!("{NS}::Project:{key}: a project key is letters, digits, _ . - (no colon)")) }
+        if !self.projects.contains_key(key) {
+            self.projects.insert(key.to_string(), Project {
+                key: key.to_string(),
+                name: name.map(str::to_string).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| key.to_string()),
+                text: String::new(),
+                status: "open".into(),
+                at: now(),
+            });
+        }
+        Ok(())
+    }
+
     /// A task owed or running when the seat stopped goes back to the pool, and a planner pass cut off by the stop is
     /// asked again (goalgraph's `reowe` / `boot`).
     fn boot(&mut self) -> Result<(), String> {
         let mut changed = false;
+        let projects: Vec<String> = self.goals.values().map(|g| g.project.clone()).collect();
+        for p in projects { self.ensure_project(&p, None)?; }
+        if !self.projects.contains_key("main") { self.ensure_project("main", None)?; changed = true; }
         for t in self.tasks.values_mut() {
             if t.status == "running" { t.status = "owed".into(); changed = true; }
         }
@@ -290,14 +401,19 @@ impl State {
                     let props = value.get("props").cloned().unwrap_or_else(|| value.clone());
                     self.apply_goal(key, "create", &props, id).and_then(|_| self.save())
                 }
-                _ => Err(format!("{id}: {class} is the module's state; a birth/death is only a Goal")),
+                "Project" => {
+                    let props = value.get("props").cloned().unwrap_or_else(|| value.clone());
+                    self.apply_project(key, "create", &props, id).and_then(|_| self.save())
+                }
+                _ => Err(format!("{id}: {class} is the module's state; a birth/death is only a Goal or Project")),
             };
         }
         match class {
             "Goal" => self.apply_goal(key, prop, value, id),
             "Task" => self.apply_task(key, prop, value, id),
             "Decision" => self.apply_decision(key, prop, value, id),
-            _ => Err(format!("{id}: {class} is the module's state; only Goal/Task/Decision command properties are writable")),
+            "Project" => self.apply_project(key, prop, value, id),
+            _ => Err(format!("{id}: {class} is the module's state; only Goal/Task/Decision/Project command properties are writable")),
         }
         .and_then(|_| self.save())
     }
@@ -312,6 +428,33 @@ impl State {
         Ok(())
     }
 
+    fn apply_project(&mut self, key: &str, prop: &str, value: &J, id: &str) -> Result<(), String> {
+        if !key_ok(key) { return Err(format!("{id}: a project key is letters, digits, _ . - (no colon)")) }
+        if prop == "create" {
+            if self.projects.contains_key(key) { return Err(format!("{id}: the project exists; write name/text")) }
+            let c: ProjectCreate = serde_json::from_value(value.clone()).map_err(|e| format!("{id}.create: {e}"))?;
+            self.projects.insert(key.to_string(), Project {
+                key: key.to_string(),
+                name: c.name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| key.to_string()),
+                text: c.text.unwrap_or_default(),
+                status: "open".into(),
+                at: now(),
+            });
+            return Ok(());
+        }
+        if !self.projects.contains_key(key) { self.ensure_project(key, None)?; }
+        let p = self.projects.get(key).cloned().ok_or_else(|| format!("{id}: no such project"))?;
+        let mut p = p;
+        match prop {
+            "name" => { let n = value.as_str().ok_or_else(|| format!("{id}.name: text is required"))?.trim().to_string(); if n.is_empty() { return Err(format!("{id}.name: text is required")) } p.name = n; }
+            "text" => { let t = value.as_str().ok_or_else(|| format!("{id}.text: text is required"))?.trim().to_string(); p.text = t; }
+            "status" => { let st = value.as_str().ok_or_else(|| format!("{id}.status: text is required"))?.trim().to_string(); if st.is_empty() { return Err(format!("{id}.status: text is required")) } p.status = st; }
+            _ => return Err(format!("{id}.{prop} is the module's state; writable: create, name, text, status")),
+        }
+        self.projects.insert(key.into(), p);
+        Ok(())
+    }
+
     fn apply_goal(&mut self, key: &str, prop: &str, value: &J, id: &str) -> Result<(), String> {
         if !key_ok(key) { return Err(format!("{id}: a goal key is letters, digits, _ . - (no colon)")) }
         let normalized;
@@ -319,23 +462,33 @@ impl State {
         if prop != "create" && !self.goals.contains_key(key) {
             // the door's entity_create arrives as the property writes of the new entity: the first Goal write makes it.
             let text = if prop == "text" { value.as_str().unwrap_or("").trim().to_string() } else { String::new() };
-            self.goals.insert(key.into(), Goal { text, status: "open".into(), at: now(), ..Default::default() });
+            let _ = self.ensure_project("main", None);
+            self.goals.insert(key.into(), Goal { project: default_project(), text, status: "open".into(), at: now(), ..Default::default() });
         }
         if prop == "create" {
             if self.goals.contains_key(key) { return Err(format!("{id}: the goal exists; write plan/text/park/close or use another key")) }
             let c: Create = serde_json::from_value(value.clone()).map_err(|e| format!("{id}.create: {e}"))?;
             let text = c.text.trim().to_string();
             if text.is_empty() { return Err(format!("{id}.create: text is required")) }
+            let project = c.project.as_deref().map(str::trim).filter(|p| !p.is_empty()).unwrap_or("main").to_string();
+            self.ensure_project(&project, None)?;
             let plan = match c.plan { Some(p) => { validate_plan(&p, &self, key)?; Some(p) } None => Some(default_plan()) };
-            let mut g = Goal { text, status: "open".into(), parked: false, max_plans: c.max_plans, plan_calls: 0, at: now(), ..Default::default() };
-            self.goals.insert(key.to_string(), g.clone());
-            if let Some(p) = &plan { self.apply_plan(key, p)?; g.plan = Some(serde_json::to_value(p).unwrap_or(J::Null)); g.plan_calls = 1; g.plan_result = Some(json!({"ok": true})); }
+            let g = Goal { project, text, status: "open".into(), parked: false, max_plans: c.max_plans, plan_calls: 0, at: now(), ..Default::default() };
             self.goals.insert(key.to_string(), g);
+            if let Some(p) = &plan {
+                self.apply_plan(key, p)?;
+                if let Some(cur) = self.goals.get_mut(key) {
+                    cur.plan = Some(serde_json::to_value(p).unwrap_or(J::Null));
+                    cur.plan_calls = 1;
+                    cur.plan_result = Some(json!({"ok": true}));
+                }
+            }
             return Ok(());
         }
         let g = self.goals.get(key).cloned().ok_or_else(|| format!("{id}: no such goal (write create first)"))?;
         match prop {
             "text" => { let t = value.as_str().ok_or_else(|| format!("{id}.text: text is required"))?.trim().to_string(); if t.is_empty() { return Err(format!("{id}.text: text is required")) } let mut g = g; g.text = t; self.goals.insert(key.into(), g); }
+            "project" => { let p = value.as_str().ok_or_else(|| format!("{id}.project: text is required"))?.trim().to_string(); if p.is_empty() { return Err(format!("{id}.project: text is required")) } self.ensure_project(&p, None)?; let mut g = g; g.project = p; self.goals.insert(key.into(), g); }
             "max_plans" => { let n = value.as_u64().ok_or_else(|| format!("{id}.max_plans: a whole number is required"))?; let mut g = g; g.max_plans = Some(n as u32); self.goals.insert(key.into(), g); }
             "park" | "parked" => { let b = value.as_bool().ok_or_else(|| format!("{id}.{prop}: true or false"))?; let mut g = g; g.parked = b; self.goals.insert(key.into(), g); }
             "close" => { let b = value.as_bool().ok_or_else(|| format!("{id}.{prop}: true or false"))?; let mut g = g; g.status = if b { "closed".into() } else { "open".into() }; self.goals.insert(key.into(), g); }
@@ -343,10 +496,11 @@ impl State {
                 let p: Plan = serde_json::from_value(value.clone()).map_err(|e| format!("{id}.plan: {e}"))?;
                 validate_plan(&p, &self, key)?;
                 self.apply_plan(key, &p)?;
-                let mut g = g; g.plan = Some(serde_json::to_value(&p).unwrap_or(J::Null)); g.plan_result = Some(json!({"ok": true})); g.planned_replan = g.replan.clone(); self.goals.insert(key.into(), g);
+                let mut g = self.goals.get(key).cloned().unwrap_or(g);
+                g.plan = Some(serde_json::to_value(&p).unwrap_or(J::Null)); g.plan_result = Some(json!({"ok": true})); g.planned_replan = g.replan.clone(); self.goals.insert(key.into(), g);
             }
             "report_handled_ts" => { let t = value.as_f64().ok_or_else(|| format!("{id}.report_handled_ts: a number is required"))?; let mut g = g; g.report_handled_ts = Some(t); self.goals.insert(key.into(), g); }
-            _ => return Err(format!("{id}.{prop} is the module's state; writable: create, text, plan, max_plans, park, close, report_handled_ts")),
+            _ => return Err(format!("{id}.{prop} is the module's state; writable: create, text, project, plan, max_plans, park, close, report_handled_ts")),
         }
         Ok(())
     }
@@ -368,11 +522,139 @@ impl State {
         let (g, k) = key.split_once(':').ok_or_else(|| format!("{id}: a decision id is <goal>:<key>"))?;
         let eid = card_eid(g, k);
         let d = self.decisions.get(&eid).cloned().ok_or_else(|| format!("{id}: no such decision"))?;
-        if prop != "answer" { return Err(format!("{id}.{prop} is the module's state; writable: answer")) }
-        let goal = d.goal.clone();
-        let mut d = d; d.status = "decided".into(); d.summary = value.as_str().unwrap_or("").to_string(); self.decisions.insert(eid.clone(), d);
-        if let Some(g) = self.goals.get_mut(&goal) { g.replan = Some(format!("card {eid} decided")); }
+        if d.goal != g { return Err(format!("{id}: no such decision")) }
+        match prop {
+            "answer" | "decide" | "record" => {
+                let (choice, rationale, by) = parse_decision_answer(value)?;
+                self.answer_decision(&eid, &choice, rationale.as_deref(), by.as_deref(), if prop == "record" { Some(true) } else { None })?;
+            }
+            "escalate" => {
+                let (why, by) = parse_escalation(value);
+                let mut d = d;
+                d.decider = "memo".into();
+                d.status = "escalated".into();
+                d.escalated_ts = Some(now());
+                d.escalate = Some(why);
+                if let Some(b) = by { d.rationale = Some(format!("escalated by {b}")); }
+                let goal = d.goal.clone();
+                self.decisions.insert(eid.clone(), d);
+                self.recompute(&goal);
+            }
+            "drop" if value.as_bool() == Some(true) => {
+                let mut d = d; d.status = "dropped".into(); let goal = d.goal.clone(); self.decisions.insert(eid.clone(), d);
+                self.recompute(&goal);
+                if let Some(g) = self.goals.get_mut(&goal) { g.replan = Some(format!("decision {eid} dropped")); }
+            }
+            "remember" => {
+                let b = value.as_bool().ok_or_else(|| format!("{id}.remember: true or false"))?;
+                let mut d = d; d.remember = b; self.decisions.insert(eid, d);
+            }
+            _ => return Err(format!("{id}.{prop} is the module's state; writable: answer, decide, record, escalate, drop, remember")),
+        }
         Ok(())
+    }
+
+    fn answer_decision(&mut self, eid: &str, choice: &str, rationale: Option<&str>, by: Option<&str>, remember: Option<bool>) -> Result<(), String> {
+        let d = self.decisions.get(eid).cloned().ok_or_else(|| format!("{eid}: no such decision"))?;
+        if matches!(d.status.as_str(), "decided" | "skipped" | "dropped") {
+            return Err(format!("{eid}: this decision is already {}", d.status));
+        }
+        let choice = choice.trim();
+        if choice.is_empty() { return Err(format!("{eid}: a decision choice is required")) }
+        if !d.options.is_empty() && !d.options.iter().any(|o| o == choice) {
+            return Err(format!("{eid}: `{choice}` is not one of the options: {}", d.options.join(", ")));
+        }
+        let mut d = d;
+        d.status = "decided".into();
+        d.choice = Some(choice.to_string());
+        d.summary = choice.to_string();
+        if let Some(r) = rationale { if !r.trim().is_empty() { d.rationale = Some(head(r.trim(), 600)); } }
+        d.decided_by = Some(by.unwrap_or(&d.decider).to_string());
+        d.decided_ts = Some(now());
+        if remember == Some(true) { d.remember = true; }
+        let goal = d.goal.clone();
+        self.decisions.insert(eid.into(), d);
+        self.recompute(&goal);
+        if let Some(g) = self.goals.get_mut(&goal) { g.replan = Some(format!("decision {eid} decided {choice}")); }
+        Ok(())
+    }
+
+    /// The planner's answers to planner-decided decisions: an array of `{key, choice, rationale}` or an object
+    /// `{key: choice}`. Only planner decisions are accepted here; memo/user decisions go through escalation/ask.
+    pub fn apply_planner_decisions(&mut self, goal: &str, value: &J) -> Result<(), String> {
+        let items: Vec<(String, String, Option<String>)> = match value {
+            J::Array(a) => {
+                let mut out = Vec::new();
+                for item in a {
+                    let key = item.get("key").and_then(J::as_str).ok_or_else(|| "planner decision answer needs a key".to_string())?;
+                    let choice = item.get("choice").or_else(|| item.get("answer")).or_else(|| item.get("value")).and_then(J::as_str)
+                        .ok_or_else(|| format!("planner decision {key} needs a choice"))?;
+                    let rationale = item.get("rationale").or_else(|| item.get("why")).and_then(J::as_str).map(str::to_string);
+                    out.push((key.to_string(), choice.to_string(), rationale));
+                }
+                out
+            }
+            J::Object(o) => o.iter().map(|(k, v)| {
+                let (choice, rationale) = if let Some(s) = v.as_str() { (s.to_string(), None) }
+                    else { (v.get("choice").or_else(|| v.get("answer")).and_then(J::as_str).unwrap_or("").to_string(), v.get("rationale").and_then(J::as_str).map(str::to_string)) };
+                (k.clone(), choice, rationale)
+            }).collect(),
+            _ => return Err("planner decisions: an array or object is required".into()),
+        };
+        let mut planned: Vec<(String, String, Option<String>)> = Vec::new();
+        for (key, choice, rationale) in items {
+            let eid = decision_eid(goal, &key);
+            let d = self.decisions.get(&eid).ok_or_else(|| format!("decision {eid}: no such decision"))?;
+            if d.decider != "planner" { return Err(format!("decision {eid}: only the planner decides this one (decider {})", d.decider)) }
+            if matches!(d.status.as_str(), "decided" | "skipped" | "dropped") { return Err(format!("decision {eid}: already {}", d.status)) }
+            if !d.options.is_empty() && !d.options.iter().any(|o| o == &choice) { return Err(format!("decision {eid}: `{choice}` is not one of the options: {}", d.options.join(", "))) }
+            planned.push((eid, choice, rationale));
+        }
+        for (eid, choice, rationale) in planned {
+            self.answer_decision(&eid, &choice, rationale.as_deref(), Some("planner"), None)?;
+        }
+        self.save()
+    }
+
+    /// The planner escalates existing decisions to Memo: `[{key, why}]` or `{key: why}`.
+    pub fn apply_planner_escalations(&mut self, goal: &str, value: &J) -> Result<(), String> {
+        let items: Vec<(String, String)> = match value {
+            J::Array(a) => a.iter().map(|item| {
+                let key = item.get("key").and_then(J::as_str).unwrap_or("").to_string();
+                let why = item.get("why").or_else(|| item.get("reason")).and_then(J::as_str).unwrap_or("the planner escalated it to Memo").to_string();
+                (key, why)
+            }).collect(),
+            J::Object(o) => o.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or("the planner escalated it to Memo").to_string())).collect(),
+            _ => return Err("planner escalations: an array or object is required".into()),
+        };
+        for (key, why) in items {
+            if key.is_empty() { continue }
+            let eid = decision_eid(goal, &key);
+            let d = self.decisions.get(&eid).cloned().ok_or_else(|| format!("decision {eid}: no such decision"))?;
+            if matches!(d.status.as_str(), "decided" | "skipped" | "dropped") { return Err(format!("decision {eid}: already {}", d.status)) }
+            let mut d = d;
+            d.decider = "memo".into();
+            d.status = "escalated".into();
+            d.escalated_ts = Some(now());
+            d.escalate = Some(head(why.trim(), 600));
+            self.decisions.insert(eid, d);
+        }
+        self.recompute(goal);
+        self.save()
+    }
+
+    fn decision_choice(&self, goal: &str, when: &When) -> Option<bool> {
+        let eid = if when.decision.contains(':') { when.decision.clone() } else { card_eid(goal, &when.decision) };
+        let d = self.decisions.get(&eid)?;
+        match d.status.as_str() {
+            "decided" => Some(d.choice.as_deref() == Some(when.equals.as_str())),
+            "skipped" | "dropped" => Some(false),
+            _ => None,
+        }
+    }
+
+    fn decision_ready(&self, d: &Decision, finished: &HashSet<String>) -> bool {
+        !d.deps.iter().any(|x| !finished.contains(x))
     }
 
     /// Apply a validated plan. New keys create nodes; a listed task keeps its state unless it is stuck/failed (or
@@ -387,6 +669,7 @@ impl State {
         for t in &p.tasks { kinds.insert(t.key.clone(), task_eid(goal, &t.key)); }
         for w in &p.waits { kinds.insert(w.key.clone(), wait_eid(goal, &w.key)); }
         for c in &p.cards { kinds.insert(c.key.clone(), card_eid(goal, &c.key)); }
+        for c in &p.decisions { kinds.insert(c.key.clone(), card_eid(goal, &c.key)); }
         for (e, t) in self.tasks.iter().filter(|(_, t)| t.goal == goal) { kinds.entry(t.key.clone()).or_insert_with(|| e.clone()); }
         for (e, w) in self.waits.iter().filter(|(_, w)| w.goal == goal) { kinds.entry(w.key.clone()).or_insert_with(|| e.clone()); }
         for (e, d) in self.decisions.iter().filter(|(_, d)| d.goal == goal) { kinds.entry(d.key.clone()).or_insert_with(|| e.clone()); }
@@ -398,38 +681,62 @@ impl State {
             let e = task_eid(goal, &t.key);
             for a in &t.after { edges.push((node(a), e.clone())); }
             for b in &t.blocks { edges.push((e.clone(), node(b))); }
+            if let Some(w) = &t.when { edges.push((node(&w.decision), e.clone())); }
         }
         for w in &p.waits {
             let e = wait_eid(goal, &w.key);
             for a in &w.after { edges.push((node(a), e.clone())); }
             for b in &w.blocks { edges.push((e.clone(), node(b))); }
         }
-        for c in &p.cards {
+        let specs: Vec<(&DecisionSpec, &str)> = p.cards.iter().map(|c| (c, "user")).chain(p.decisions.iter().map(|d| (d, "planner"))).collect();
+        for (c, _) in &specs {
             let e = card_eid(goal, &c.key);
             for a in &c.after { edges.push((node(a), e.clone())); }
             for b in &c.blocks { edges.push((e.clone(), node(b))); }
+            if let Some(w) = &c.when { edges.push((node(&w.decision), e.clone())); }
         }
         for t in &p.tasks {
             let e = task_eid(goal, &t.key);
+            let when = t.when.as_ref().map(|w| When { decision: node(&w.decision), equals: w.equals.clone() });
             if let Some(t0) = self.tasks.get(&e) {
                 if t0.status == "stuck" || t0.status == "failed" || (t0.status == "done" && t.redo) {
-                    if let Some(t1) = self.tasks.get_mut(&e) { t1.status = "open".into(); t1.redo = t.redo; }
-                }
+                    if let Some(t1) = self.tasks.get_mut(&e) { t1.status = "open".into(); t1.redo = t.redo; if when.is_some() { t1.when = when.clone(); } }
+                } else if let Some(t1) = self.tasks.get_mut(&e) { if when.is_some() { t1.when = when.clone(); } }
                 continue;
             }
             let title = t.title.clone().or_else(|| t.text.clone()).unwrap_or_else(|| t.key.clone());
             let text = t.detail.clone().or_else(|| t.text.clone()).unwrap_or_default();
-            self.tasks.insert(e.clone(), Task { goal: goal.into(), key: t.key.clone(), title, text, status: "open".into(), parent: t.parent.as_deref().map(|p| node(p)), redo: t.redo, ..Default::default() });
+            self.tasks.insert(e.clone(), Task { goal: goal.into(), key: t.key.clone(), when, title, text, status: "open".into(), parent: t.parent.as_deref().map(|p| node(p)), redo: t.redo, ..Default::default() });
         }
         for w in &p.waits {
             let e = wait_eid(goal, &w.key);
             if self.waits.contains_key(&e) { continue; }
             self.waits.insert(e, Wait { goal: goal.into(), key: w.key.clone(), title: w.title.clone().unwrap_or_else(|| w.key.clone()), status: "open".into(), condition: w.condition.clone(), every_s: w.every_s, deadline_min: w.deadline_min, ..Default::default() });
         }
-        for c in &p.cards {
+        for (c, def_decider) in &specs {
             let e = card_eid(goal, &c.key);
-            if self.decisions.contains_key(&e) { continue; }
-            self.decisions.insert(e, Decision { goal: goal.into(), key: c.key.clone(), name: c.name.clone().unwrap_or_else(|| c.key.clone()), summary: c.summary.clone().unwrap_or_default(), status: "open".into(), ..Default::default() });
+            let decider = c.decider.clone().unwrap_or_else(|| (*def_decider).to_string());
+            let name = c.name.clone().unwrap_or_else(|| c.key.clone());
+            let question = c.question.clone().or_else(|| c.summary.clone()).unwrap_or_else(|| name.clone());
+            let when = c.when.as_ref().map(|w| When { decision: node(&w.decision), equals: w.equals.clone() });
+            if let Some(d0) = self.decisions.get(&e).cloned() {
+                if matches!(d0.status.as_str(), "open" | "escalated" | "waiting_user") {
+                    let mut d = d0.clone();
+                    if c.name.is_some() { d.name = name; }
+                    if c.question.is_some() || c.summary.is_some() { d.question = question; }
+                    if !c.options.is_empty() { d.options = c.options.clone(); }
+                    if c.decider.is_some() { d.decider = decider; }
+                    d.remember = d.remember || c.remember;
+                    if when.is_some() { d.when = when; }
+                    if let Some(r) = &c.rationale { d.rationale = Some(r.clone()); }
+                    self.decisions.insert(e, d);
+                }
+                continue;
+            }
+            self.decisions.insert(e, Decision {
+                goal: goal.into(), key: c.key.clone(), name, question, summary: c.summary.clone().unwrap_or_default(),
+                status: "open".into(), options: c.options.clone(), decider, remember: c.remember, rationale: c.rationale.clone(), when, ..Default::default()
+            });
         }
         for (src, tgt) in edges {
             if let Some(t) = self.tasks.get_mut(&src) { if !t.blocks.contains(&tgt) { t.blocks.push(tgt.clone()); } t.blocks.sort(); t.blocks.dedup(); }
@@ -444,7 +751,22 @@ impl State {
         }
         self.rebuild_deps(goal);
         self.recompute(goal);
+        self.announce_planner_decisions(goal);
         Ok(())
+    }
+
+    fn announce_planner_decisions(&mut self, goal: &str) {
+        if self.goals.get(goal).map_or(true, |g| g.status != "open" || g.parked) { return }
+        let finished: HashSet<String> = self.tasks.iter().filter(|(_, t)| t.goal == goal && matches!(t.status.as_str(), "done" | "dropped" | "skipped")).map(|(e, _)| e.clone())
+            .chain(self.waits.iter().filter(|(_, w)| w.goal == goal && matches!(w.status.as_str(), "done" | "dropped")).map(|(e, _)| e.clone()))
+            .chain(self.decisions.iter().filter(|(_, d)| d.goal == goal && matches!(d.status.as_str(), "decided" | "skipped" | "dropped")).map(|(e, _)| e.clone())).collect();
+        let ready = self.decisions.iter().find(|(_, d)| d.goal == goal && d.decider == "planner" && d.status == "open" && self.decision_ready(d, &finished)).map(|(e, _)| e.clone());
+        if let Some(eid) = ready {
+            let pending = self.goals.get(goal).map(|g| g.replan.is_some() && g.replan != g.planned_replan).unwrap_or(false);
+            if !pending {
+                if let Some(g) = self.goals.get_mut(goal) { g.replan = Some(format!("decision {eid} open")); }
+            }
+        }
     }
 
     /// Dependencies are derived from the whole goal's blocks (an earlier plan's edges stay).
@@ -452,9 +774,11 @@ impl State {
         for t in self.tasks.values_mut().filter(|t| t.goal == goal) { t.deps.clear(); }
         for w in self.waits.values_mut().filter(|w| w.goal == goal) { w.deps.clear(); }
         for d in self.decisions.values_mut().filter(|d| d.goal == goal) { d.deps.clear(); }
-        let edges: Vec<(String, String)> = self.tasks.values().filter(|t| t.goal == goal).flat_map(|t| t.blocks.iter().map(|b| (task_eid(goal, &t.key), b.clone())))
+        let edges: Vec<(String, String)> = self.tasks.values().filter(|t| t.goal == goal).flat_map(|t| t.blocks.iter().map(|b| (task_eid(goal, &t.key), b.clone()))
+                .chain(t.when.iter().map(|w| (w.decision.clone(), task_eid(goal, &t.key)))))
             .chain(self.waits.values().filter(|w| w.goal == goal).flat_map(|w| w.blocks.iter().map(|b| (wait_eid(goal, &w.key), b.clone()))))
-            .chain(self.decisions.values().filter(|d| d.goal == goal).flat_map(|d| d.blocks.iter().map(|b| (card_eid(goal, &d.key), b.clone())))).collect();
+            .chain(self.decisions.values().filter(|d| d.goal == goal).flat_map(|d| d.blocks.iter().map(|b| (card_eid(goal, &d.key), b.clone()))
+                .chain(d.when.iter().map(|w| (w.decision.clone(), card_eid(goal, &d.key)))))).collect();
         for (src, tgt) in edges {
             if let Some(t) = self.tasks.get_mut(&tgt) { t.deps.push(src.clone()); }
             else if let Some(w) = self.waits.get_mut(&tgt) { w.deps.push(src.clone()); }
@@ -465,15 +789,33 @@ impl State {
         for d in self.decisions.values_mut().filter(|d| d.goal == goal) { d.deps.sort(); d.deps.dedup(); }
     }
 
-    /// A task with no unfinished dependency and status open is owed; a wait with none is armed. Other states are never
-    /// demoted, so a running task and an armed wait keep their state (goalgraph's `is_ready` / `is_blocked`).
+    /// A task with no unfinished dependency and status open is owed; a wait with none is armed; a decision with
+    /// none is open for the planner, escalated to Memo, or waiting for the user. A skipped branch is finished.
     fn recompute(&mut self, goal: &str) {
-        let finished: HashSet<String> = self.tasks.iter().filter(|(_, t)| t.goal == goal && matches!(t.status.as_str(), "done" | "dropped")).map(|(e, _)| e.clone())
+        let skip_tasks: HashSet<String> = self.tasks.iter().filter(|(_, t)| t.goal == goal && matches!(t.status.as_str(), "open" | "owed")
+            && t.when.as_ref().map(|w| self.decision_choice(goal, w) == Some(false)).unwrap_or(false)).map(|(e, _)| e.clone()).collect();
+        let skip_decisions: HashSet<String> = self.decisions.iter().filter(|(_, d)| d.goal == goal && matches!(d.status.as_str(), "open" | "escalated" | "waiting_user")
+            && d.when.as_ref().map(|w| self.decision_choice(goal, w) == Some(false)).unwrap_or(false)).map(|(e, _)| e.clone()).collect();
+        for (e, t) in self.tasks.iter_mut() { if skip_tasks.contains(e) { t.status = "skipped".into(); } }
+        for (e, d) in self.decisions.iter_mut() { if skip_decisions.contains(e) { d.status = "skipped".into(); } }
+        let finished: HashSet<String> = self.tasks.iter().filter(|(_, t)| t.goal == goal && matches!(t.status.as_str(), "done" | "dropped" | "skipped")).map(|(e, _)| e.clone())
             .chain(self.waits.iter().filter(|(_, w)| w.goal == goal && matches!(w.status.as_str(), "done" | "dropped")).map(|(e, _)| e.clone()))
-            .chain(self.decisions.iter().filter(|(_, d)| d.goal == goal && matches!(d.status.as_str(), "decided" | "closed" | "dropped")).map(|(e, _)| e.clone())).collect();
+            .chain(self.decisions.iter().filter(|(_, d)| d.goal == goal && matches!(d.status.as_str(), "decided" | "skipped" | "dropped")).map(|(e, _)| e.clone())).collect();
         for t in self.tasks.values_mut().filter(|t| t.goal == goal) {
             if t.status != "open" { continue }
             if !t.deps.iter().any(|d| !finished.contains(d)) { t.status = "owed".into(); }
+        }
+        for d in self.decisions.values_mut().filter(|d| d.goal == goal) {
+            if matches!(d.status.as_str(), "decided" | "skipped" | "dropped") { continue }
+            if d.deps.iter().any(|x| !finished.contains(x)) { d.status = "open".into(); continue }
+            if d.decider == "memo" {
+                if d.status != "escalated" { d.escalated_ts = Some(now()); }
+                d.status = "escalated".into();
+            } else if d.decider == "user" {
+                d.status = "waiting_user".into();
+            } else {
+                d.status = "open".into();
+            }
         }
         for w in self.waits.values_mut().filter(|w| w.goal == goal) {
             if w.status != "open" { continue }
@@ -549,8 +891,9 @@ impl State {
         }
         let parked = other;
         let plan = default_self_plan();
-        let mut g = Goal {
-            text: DEFAULT_TEXT.into(), status: "open".into(), parked, max_plans: None, plan_calls: 1, at: now,
+        self.ensure_project("main", None)?;
+        let g = Goal {
+            project: default_project(), text: DEFAULT_TEXT.into(), status: "open".into(), parked, max_plans: None, plan_calls: 1, at: now,
             plan: Some(serde_json::to_value(&plan).unwrap_or(J::Null)), plan_result: Some(json!({"ok": true})),
             tell: if parked { None } else { Some(format!("{} What should I work on?", DEFAULT_TEXT)) }, ..Default::default()
         };
@@ -635,13 +978,24 @@ impl State {
             Some(v) if v.get("ok") == Some(&J::Bool(false)) => format!("Your last plan was refused: {} Nothing it said was applied.\n\n", text_of(v.get("error").unwrap_or(&J::Null))),
             _ => String::new(),
         };
-        let p1 = "Reply with ONE JSON object and NOTHING else: {\"plan\": {\"tasks\": [{\"key\": \"k1\", \"text\": \"what to do and the receipt that proves it\", \"after\": [\"<an earlier key>\"], \"parent\": \"<a split task key, for its sub-task>\"}], \"cards\": [], \"waits\": [], \"drop\": []}, \"verdict\": \"PLANNED <what changed>\"}. Omit a task's parent (or write null) when it has none. Add a card ONLY for a real operator decision, and a wait ONLY for time outside a turn.";
-        let p2 = "A task is one worker turn: one task for the whole job, not read/write/check steps. A task that ended split was too big: give it sub-tasks whose parent is its key. Listing a stuck or failed task key again runs it again; a done one runs again with redo: true; drop frees a task. Keep existing keys to update the graph; a running or done task keeps its state. A wait is {key, title, condition: {field, prop, equals}, every_s (at least 10), deadline_min, after?, blocks?}; a card is {key, name, summary, after?, blocks?}.";
+        let p1 = "Reply with ONE JSON object and NOTHING else: {\"plan\": {\"tasks\": [{\"key\": \"k1\", \"text\": \"what to do and the receipt that proves it\", \"after\": [\"<an earlier key>\"], \"parent\": \"<a split task key, for its sub-task>\", \"when\": {\"decision\": \"<decision key>\", \"equals\": \"<option>\"}}], \"decisions\": [{\"key\": \"d1\", \"question\": \"...\", \"options\": [\"a\", \"b\"], \"decider\": \"planner\", \"remember\": false, \"after\": [], \"blocks\": [], \"when\": null}], \"cards\": [], \"waits\": [], \"drop\": []}, \"decisions\": [{\"key\": \"d1\", \"choice\": \"a\", \"rationale\": \"why\"}], \"escalate\": [{\"key\": \"d2\", \"why\": \"needs Memo\"}], \"verdict\": \"PLANNED <what changed>\"}. Omit null fields. Add a card ONLY for a real user decision (decider user); a wait ONLY for time outside a turn.";
+        let p2 = "A task is one worker turn: one task for the whole job, not read/write/check steps. A task that ended split was too big: give it sub-tasks whose parent is its key. Listing a stuck or failed task key again runs it again; a done one runs it again with redo: true; drop frees a task. Keep existing keys to update the graph; a running or done task keeps its state. A wait is {key, title, condition: {field, prop, equals}, every_s (at least 10), deadline_min, after?, blocks?}; a decision is {key, question, options, decider: planner|memo|user, after?, blocks?, when?, remember?}. Decisions are a tree: when {decision, equals} selects a branch; child decisions/tasks on the untaken branch are skipped. A planner decision is answered in your JSON decisions list; a memo decision is escalated to Memo through the report; a user decision asks the person. remember: true keeps the decided value for future planner passes in the same project. A worker that needs a choice ends ESCALATE <question>; that comes back to you.";
         let p3 = "When every task is done and the receipts prove the goal, reply {\"verdict\": \"FULFILLED <receipt>\"} and no plan. When the graph needs nothing new, reply {\"verdict\": \"UNCHANGED <why>\"}. You never close a goal; the receipts and the report do.";
-        let p4 = "The verdict is one line, quoted in the JSON string: PLANNED <what changed> / FULFILLED <receipt> / UNCHANGED <why>.";
-        format!("You are the PLANNER for goal {}: {}\nWhy you were called: {}\n\nThe goal graph now:\n{}\n\n{}{}\n{}\n{}\n{}",
-            goal_eid(goal), g.text, head(g.replan.as_deref().unwrap_or("no reason given"), 400),
-            self.graph_lines(goal), refused, p1, p2, p3, p4)
+        let p4 = "The verdict is one line, quoted in the JSON string: PLANNED <what changed> / FULFILLED <receipt> / UNCHANGED <why>. Answer only planner decisions (not memo or user decisions) in \"decisions\"; use \"escalate\" to hand an open decision to Memo.";
+        let project = self.goals.get(goal).map(|g| g.project.clone()).unwrap_or_default();
+        let recorded = self.recorded_decisions_lines(goal);
+        let recorded_block = if recorded.is_empty() { String::new() } else { format!("\n\nRecorded decisions for project {project}:\n{}", recorded.join("\n")) };
+        format!("You are the PLANNER for goal {} (project {}): {}\nWhy you were called: {}\n\nThe goal graph now:\n{}{}\n\n{}{}\n{}\n{}\n{}",
+            goal_eid(goal), project, g.text, head(g.replan.as_deref().unwrap_or("no reason given"), 400),
+            self.graph_lines(goal), recorded_block, refused, p1, p2, p3, p4)
+    }
+
+    fn recorded_decisions_lines(&self, goal: &str) -> Vec<String> {
+        let Some(g) = self.goals.get(goal) else { return vec![] };
+        self.decisions.iter().filter(|(_, d)| d.remember && d.status == "decided"
+            && self.goals.get(&d.goal).map(|x| x.project == g.project).unwrap_or(false))
+            .map(|(e, d)| format!("- {e}: {} -> {} ({}{})", d.question, d.choice.clone().unwrap_or_default(), d.decided_by.clone().unwrap_or_else(|| "unknown".into()), d.rationale.as_ref().map(|r| format!("; {r}")).unwrap_or_default()))
+            .collect()
     }
 
     /// Start a planner turn: a goal with a pending reason and no turn in flight. The caller runs the model and returns
@@ -671,10 +1025,10 @@ impl State {
         for d in &t.deps {
             if let Some(x) = self.tasks.get(d) { if matches!(x.status.as_str(), "done" | "dropped") { done.push(format!("{d}: {}", x.receipt.clone().unwrap_or_default())); } }
             else if let Some(w) = self.waits.get(d) { if w.status == "done" { done.push(format!("{d}: {}", w.receipt.clone().unwrap_or_default())); } }
-            else if let Some(c) = self.decisions.get(d) { if c.status == "decided" { done.push(format!("{d}: {}", c.summary)); } }
+            else if let Some(c) = self.decisions.get(d) { if c.status == "decided" { done.push(format!("{d}: {}{}", c.choice.clone().unwrap_or_else(|| c.summary.clone()), c.rationale.as_ref().map(|r| format!(" ({r})")).unwrap_or_default())); } }
         }
         let carry = t.carry.as_ref().map(|c| format!("\n\nYour last step ended without a verdict. It said: {c}\nContinue from there.")).unwrap_or_default();
-        Ok(format!("You are a WORKER on task {eid} of goal {}.\nTask: {}\n{}{}\n\nWhat it waited on is done: {}\n\nDo this task now with your tools, to the end of this turn: as many calls as the task needs. There is no shell. The Process port is an ENTITY: entity_write {{spec:'os::Process:<key>', prop:'spawn', value:{{'id':'<new>','argv':['<program>','<arg>',...],'cwd':...,'timeout_s':...}}}}, then entity_read {{spec:'os::Process:<key>', props:['status','running','rc','output','errors']}}; NEVER call os::Process(...) in run_cliff and never use sh -c/bash -lc (argv is literal). If it is still running, do not report a false DONE -- end STUCK and a later task/read collects it. Do not plan other work. Only a task too big for one turn ends with SPLIT. End with one line: DONE <the receipt that proves it> / FAILED <what went wrong> / STUCK <what you need: a decision or other work> / SPLIT <the parts it needs>. A DONE without a receipt is not done.",
+        Ok(format!("You are a WORKER on task {eid} of goal {}.\nTask: {}\n{}{}\n\nWhat it waited on is done: {}\n\nDo this task now with your tools, to the end of this turn: as many calls as the task needs. There is no shell. The Process port is an ENTITY: entity_write {{spec:'os::Process:<key>', prop:'spawn', value:{{'id':'<new>','argv':['<program>','<arg>',...],'cwd':...,'timeout_s':...}}}}, then entity_read {{spec:'os::Process:<key>', props:['status','running','rc','output','errors']}}; NEVER call os::Process(...) in run_cliff and never use sh -c/bash -lc (argv is literal). If it is still running, do not report a false DONE -- end STUCK and a later task/read collects it. Do not plan other work. Only a task too big for one turn ends with SPLIT. End with one line: DONE <the receipt that proves it> / FAILED <what went wrong> / STUCK <what you need: a decision or other work> / ESCALATE <a choice the planner must decide> / SPLIT <the parts it needs>. You never decide a decision node yourself. A DONE without a receipt is not done.",
             goal_eid(&t.goal), t.title, t.text, carry, if done.is_empty() { "nothing".to_string() } else { done.join("; ") }))
     }
 
@@ -721,10 +1075,15 @@ impl State {
         if goal == DEFAULT_GOAL { return None; }
         let g = self.goals.get(goal)?;
         if g.status != "open" || g.parked { return None }
-        if g.replan.is_some() && g.replan != g.planned_replan { return None }
-        if self.moving(goal, now) || self.graph_nodes(goal) == 0 { return None }
+        let escalated = self.has_escalated_decision(goal);
+        if !escalated && g.replan.is_some() && g.replan != g.planned_replan { return None }
+        if !escalated && (self.moving(goal, now) || self.graph_nodes(goal) == 0) { return None }
         if g.reported_graph.as_deref() == Some(self.report_sig(goal).as_str()) { return None }
         Some(self.report_text(goal, now))
+    }
+
+    fn has_escalated_decision(&self, goal: &str) -> bool {
+        self.decisions.values().any(|d| d.goal == goal && d.status == "escalated")
     }
 
     /// Record that the chat turn was told: fill `report` once per graph state (goalgraph's `tell-graph`).
@@ -752,6 +1111,24 @@ impl State {
             if let Some(g) = self.goals.get_mut(&goal) {
                 if let Some(text) = g.tell.take() { out.push((goal.clone(), text)); changed = true; }
             }
+        }
+        if changed { self.save()?; }
+        Ok(out)
+    }
+
+    /// User decisions that have not been asked yet: one message per decision, returned once. The bridge posts
+    /// these to the main chat so the person can answer; machinery reports stay in GoalReports.
+    pub fn ask_notices(&mut self, now: f64) -> Result<Vec<(String, String)>, String> {
+        let mut out = Vec::new();
+        let mut changed = false;
+        let ids: Vec<String> = self.decisions.iter().filter(|(_, d)| d.status == "waiting_user" && d.asked_ts.is_none()).map(|(e, _)| e.clone()).collect();
+        for eid in ids {
+            let Some(d) = self.decisions.get(&eid).cloned() else { continue };
+            let opts = if d.options.is_empty() { String::new() } else { format!(" Options: {}.", d.options.join(", ")) };
+            let text = format!("goal {} asks you: {} ({}).{} Answer on {} with .answer.", goal_eid(&d.goal), d.question, eid, opts, eid);
+            if let Some(d) = self.decisions.get_mut(&eid) { d.asked_ts = Some(now); }
+            out.push((d.goal.clone(), text));
+            changed = true;
         }
         if changed { self.save()?; }
         Ok(out)
@@ -789,6 +1166,7 @@ impl State {
         let stalled = self.stalled(goal, now);
         if !stalled.is_empty() { rows.push(format!("Stalled (running over 15 minutes): {}", stalled.join(", "))); }
         if let Some(m) = g.max_plans { if g.plan_calls >= m { rows.push(format!("The planner limit is reached (max_plans {m}): no more planner passes are made for this goal. Raise max_plans, or close the goal.")); } }
+        if self.has_escalated_decision(goal) { rows.push("Escalated decisions are in the graph below: Memo answers each with Decision.answer (choice, rationale, by='memo').".into()); }
         rows.push("The goal graph now:".into());
         rows.push(self.graph_lines(goal));
         rows.push("Close the goal if the receipts prove it, or send it back with what is missing.".into());
@@ -808,8 +1186,12 @@ impl State {
             rows.push(format!("- wait {e} [{}] {}{}{}", w.status, w.title, waits, note));
         }
         for (e, d) in self.decisions.iter().filter(|(_, d)| d.goal == goal) {
-            let value = if d.summary.is_empty() { String::new() } else { format!(" = {}", d.summary) };
-            rows.push(format!("- card {e} [{}] {}{}", d.status, d.name, value));
+            let opts = if d.options.is_empty() { String::new() } else { format!(" options: {}", d.options.join(", ")) };
+            let value = if let Some(c) = &d.choice {
+                format!(" = {}{}", c, d.rationale.as_ref().map(|r| format!(" ({r})")).unwrap_or_default())
+            } else if !d.summary.is_empty() && d.summary != d.question { format!(" = {}", d.summary) } else { String::new() };
+            let when = d.when.as_ref().map(|w| format!(" when {}={}", w.decision, w.equals)).unwrap_or_default();
+            rows.push(format!("- decision {e} [{}] {} (decider: {}{}){}{}{}", d.status, d.question, d.decider, opts, value, when, d.decided_by.as_ref().map(|b| format!(" by {b}")).unwrap_or_default()));
         }
         if rows.is_empty() { "(empty: nothing planned yet)".into() } else { rows.join("\n") }
     }
@@ -868,7 +1250,12 @@ impl State {
     /// A worker verdict ends a running task and leaves a Result entity for the run (goalgraph's `finish`).
     pub fn finish(&mut self, eid: &str, verdict: &str, detail: &str, session: Option<&str>) -> Result<(), String> {
         let t = self.tasks.get(eid).cloned().ok_or_else(|| format!("{eid}: no such task"))?;
-        let v = if matches!(verdict, "done" | "failed" | "stuck" | "split") { verdict } else { "stuck" };
+        let (v, detail) = match verdict {
+            "done" | "failed" | "stuck" | "split" => (verdict, detail.to_string()),
+            "escalate" | "decide" => ("stuck", format!("decision escalated to planner: {detail}")),
+            _ => ("stuck", detail.to_string()),
+        };
+        let detail = detail.as_str();
         let n = t.runs + 1;
         let res = result_eid(&t.goal, &t.key, n);
         let receipt = head(detail, 600);
@@ -932,14 +1319,50 @@ impl State {
         fs::rename(&tmp, path).map_err(|e| { let _ = fs::remove_file(&tmp); format!("{}: cannot replace: {e}", path.display()) })
     }
 
-    /// The cells to publish: one entity per goal/task/wait/decision, with the properties the reactor, the page and Memo read.
+    fn project_of_goal(&self, goal: &str) -> String {
+        self.goals.get(goal).map(|g| g.project.clone()).unwrap_or_else(default_project)
+    }
+
+    /// The compact current view the reactor and Memo read from `membrane::GoalState:main.state`, grouped by Project.
+    pub fn goal_state(&self) -> J {
+        let open: HashSet<&String> = self.goals.iter().filter(|(_, g)| g.status == "open").map(|(k, _)| k).collect();
+        let ids: Vec<String> = self.goals.keys().cloned().collect();
+        let summary: Vec<String> = self.goals.iter().filter(|(k, _)| open.contains(k)).map(|(k, g)| format!("{} [{}] {}", k, g.status, head(&g.text, 80))).collect();
+        let goals: Vec<J> = self.goals.iter().filter(|(k, _)| open.contains(k)).map(|(k, g)| json!({
+            "id": k, "project": g.project, "text": g.text, "status": g.status, "parked": g.parked,
+            "has_plan": g.plan.is_some(), "max_plans": g.max_plans,
+            "plan_calls": g.plan_calls, "replan": g.replan.clone(), "report": g.report.clone()
+        })).collect();
+        let tasks: Vec<J> = self.tasks.iter().filter(|(_, t)| open.contains(&t.goal)).map(|(eid, t)| json!({
+            "id": eid, "goal": t.goal, "project": self.project_of_goal(&t.goal), "key": t.key, "title": t.title,
+            "status": t.status, "runs": t.runs, "started_ts": t.started_ts,
+            "ended_ts": t.ended_ts, "receipt": t.receipt, "when": t.when
+        })).collect();
+        let decisions: Vec<J> = self.decisions.iter().filter(|(_, d)| open.contains(&d.goal)).map(|(eid, d)| json!({
+            "id": eid, "goal": d.goal, "project": self.project_of_goal(&d.goal), "key": d.key,
+            "name": d.name, "question": d.question, "status": d.status, "decider": d.decider,
+            "options": d.options, "choice": d.choice, "rationale": d.rationale,
+            "decided_by": d.decided_by, "remember": d.remember, "deps": d.deps, "blocks": d.blocks, "when": d.when
+        })).collect();
+        let active: Vec<String> = self.tasks.iter().filter(|(_, t)| matches!(t.status.as_str(), "running" | "owed"))
+            .map(|(eid, _)| eid.clone()).collect();
+        let projects: Vec<J> = self.projects.iter().map(|(k, p)| json!({
+            "id": k, "name": p.name, "text": p.text, "status": p.status,
+            "goals": self.goals.iter().filter(|(_, g)| &g.project == k).map(|(gk, _)| gk.clone()).collect::<Vec<_>>(),
+            "tasks": self.tasks.iter().filter(|(_, t)| &self.project_of_goal(&t.goal) == k && open.contains(&t.goal)).map(|(e, _)| e.clone()).collect::<Vec<_>>(),
+            "decisions": self.decisions.iter().filter(|(_, d)| &self.project_of_goal(&d.goal) == k && open.contains(&d.goal)).map(|(e, _)| e.clone()).collect::<Vec<_>>()
+        })).collect();
+        json!({"ids": ids, "summary": summary, "goals": goals, "tasks": tasks, "decisions": decisions, "active": active, "projects": projects})
+    }
+
+    /// The cells to publish: one entity per goal/task/wait/decision/project, with the properties the reactor, the page and Memo read.
     pub fn rows(&self) -> BTreeMap<String, Map<String, J>> {
         let now = now();
         let mut out = BTreeMap::new();
         for (k, g) in &self.goals {
             let mut p = Map::new();
             p.insert("summary".into(), json!(format!("Goal {} [{}] {}", k, g.status, head(&g.text, 120))));
-            p.insert("text".into(), json!(g.text)); p.insert("status".into(), json!(g.status)); p.insert("parked".into(), json!(g.parked));
+            p.insert("project".into(), json!(g.project)); p.insert("text".into(), json!(g.text)); p.insert("status".into(), json!(g.status)); p.insert("parked".into(), json!(g.parked));
             if let Some(n) = g.max_plans { p.insert("max_plans".into(), json!(n)); }
             p.insert("plan_calls".into(), json!(g.plan_calls));
             if let Some(v) = &g.plan { p.insert("plan".into(), v.clone()); }
@@ -965,9 +1388,10 @@ impl State {
         for (e, t) in &self.tasks {
             let mut p = Map::new();
             p.insert("summary".into(), json!(format!("Task {} [{}] {}", t.key, t.status, head(if t.title.is_empty() { &t.text } else { &t.title }, 120))));
-            p.insert("goal".into(), json!(goal_eid(&t.goal))); p.insert("key".into(), json!(t.key)); p.insert("title".into(), json!(t.title)); p.insert("text".into(), json!(t.text)); p.insert("status".into(), json!(t.status));
+            p.insert("goal".into(), json!(goal_eid(&t.goal))); p.insert("project".into(), json!(self.project_of_goal(&t.goal))); p.insert("key".into(), json!(t.key)); p.insert("title".into(), json!(t.title)); p.insert("text".into(), json!(t.text)); p.insert("status".into(), json!(t.status));
             p.insert("deps".into(), json!(t.deps)); p.insert("blocks".into(), json!(t.blocks)); p.insert("open_blockers".into(), json!(t.deps.len()));
             if let Some(v) = &t.parent { p.insert("parent".into(), json!(v)); }
+            if let Some(v) = &t.when { p.insert("when".into(), json!(v)); }
             if t.redo { p.insert("redo".into(), json!(true)); }
             if let Some(v) = &t.finish { p.insert("finish".into(), v.clone()); }
             if let Some(v) = &t.receipt { p.insert("receipt".into(), json!(v)); }
@@ -982,7 +1406,7 @@ impl State {
         for (e, w) in &self.waits {
             let mut p = Map::new();
             p.insert("summary".into(), json!(format!("Wait {} [{}] {}", w.key, w.status, head(&w.title, 120))));
-            p.insert("goal".into(), json!(goal_eid(&w.goal))); p.insert("key".into(), json!(w.key)); p.insert("title".into(), json!(w.title)); p.insert("status".into(), json!(w.status));
+            p.insert("goal".into(), json!(goal_eid(&w.goal))); p.insert("project".into(), json!(self.project_of_goal(&w.goal))); p.insert("key".into(), json!(w.key)); p.insert("title".into(), json!(w.title)); p.insert("status".into(), json!(w.status));
             p.insert("condition".into(), w.condition.clone()); p.insert("every_s".into(), json!(w.every_s)); p.insert("deadline_min".into(), json!(w.deadline_min));
             p.insert("deps".into(), json!(w.deps)); p.insert("blocks".into(), json!(w.blocks));
             if let Some(v) = w.armed_ts { p.insert("armed_ts".into(), json!(v)); }
@@ -995,16 +1419,37 @@ impl State {
         }
         for (e, d) in &self.decisions {
             let mut p = Map::new();
-            p.insert("summary".into(), json!(format!("Decision {} [{}] {}", d.key, d.status, head(&d.name, 120))));
-            p.insert("goal".into(), json!(goal_eid(&d.goal))); p.insert("key".into(), json!(d.key)); p.insert("name".into(), json!(d.name)); p.insert("summary".into(), json!(d.summary)); p.insert("status".into(), json!(d.status));
-            p.insert("deps".into(), json!(d.deps)); p.insert("blocks".into(), json!(d.blocks));
+            p.insert("summary".into(), json!(format!("Decision {} [{}] {} ({})", d.key, d.status, head(&d.question, 120), d.decider)));
+            p.insert("goal".into(), json!(goal_eid(&d.goal))); p.insert("project".into(), json!(self.project_of_goal(&d.goal)));
+            p.insert("key".into(), json!(d.key)); p.insert("name".into(), json!(d.name)); p.insert("question".into(), json!(d.question));
+            p.insert("answer".into(), json!(d.summary)); p.insert("status".into(), json!(d.status)); p.insert("decider".into(), json!(d.decider));
+            p.insert("options".into(), json!(d.options)); p.insert("deps".into(), json!(d.deps)); p.insert("blocks".into(), json!(d.blocks));
+            if let Some(v) = &d.choice { p.insert("choice".into(), json!(v)); }
+            if let Some(v) = &d.rationale { p.insert("rationale".into(), json!(v)); }
+            if let Some(v) = &d.decided_by { p.insert("decided_by".into(), json!(v)); }
+            if let Some(v) = d.decided_ts { p.insert("decided_ts".into(), json!(v)); }
+            if d.remember { p.insert("remember".into(), json!(true)); }
+            if let Some(v) = d.asked_ts { p.insert("asked_ts".into(), json!(v)); }
+            if let Some(v) = d.escalated_ts { p.insert("escalated_ts".into(), json!(v)); }
+            if let Some(v) = &d.escalate { p.insert("escalate".into(), json!(v)); }
+            if let Some(v) = &d.when { p.insert("when".into(), json!(v)); }
             out.insert(e.clone(), p);
+        }
+        for (k, pr) in &self.projects {
+            let mut p = Map::new();
+            p.insert("summary".into(), json!(format!("Project {} [{}] {}", k, pr.status, head(&pr.name, 120))));
+            p.insert("key".into(), json!(k)); p.insert("name".into(), json!(pr.name)); p.insert("text".into(), json!(pr.text)); p.insert("status".into(), json!(pr.status)); p.insert("at".into(), json!(pr.at));
+            p.insert("goals".into(), json!(self.goals.iter().filter(|(_, g)| &g.project == k).map(|(gk, _)| gk.clone()).collect::<Vec<_>>()));
+            p.insert("tasks".into(), json!(self.tasks.iter().filter(|(_, t)| &self.project_of_goal(&t.goal) == k).map(|(e, _)| e.clone()).collect::<Vec<_>>()));
+            p.insert("decisions".into(), json!(self.decisions.iter().filter(|(_, d)| &self.project_of_goal(&d.goal) == k).map(|(e, _)| e.clone()).collect::<Vec<_>>()));
+            out.insert(project_eid(k), p);
         }
         // THE GOAL INDEX: one normal row the mind can read by id, instead of relying on a foreign class-list read.
         // It is part of the same graph; there is no second channel.
         {
             let mut p = Map::new();
             p.insert("ids".into(), json!(self.goals.keys().cloned().collect::<Vec<_>>()));
+            p.insert("projects".into(), json!(self.projects.keys().cloned().collect::<Vec<_>>()));
             p.insert("summary".into(), json!(self.goals.iter().map(|(k, g)| format!("{} [{}] {}", k, g.status, head(&g.text, 80))).collect::<Vec<_>>()));
             p.insert("at".into(), json!(now));
             out.insert(format!("{NS}::Index:main"), p);
@@ -1026,7 +1471,7 @@ impl State {
     fn moving(&self, goal: &str, now: f64) -> bool {
         self.tasks.values().any(|t| t.goal == goal && (t.status == "owed" || (t.status == "running" && now - t.started_ts.unwrap_or(now) <= 900.0)))
             || self.waits.values().any(|w| w.goal == goal && w.status == "armed")
-            || self.decisions.values().any(|d| d.goal == goal && d.status == "open")
+            || self.decisions.values().any(|d| d.goal == goal && matches!(d.status.as_str(), "open" | "waiting_user"))
     }
 }
 
@@ -1035,22 +1480,23 @@ fn task_eid_key(goal: &str, key: &str) -> String { format!("{NS}::Task:{goal}:{k
 
 fn default_self_plan() -> Plan {
     Plan { tasks: vec![
-        TaskSpec { key: "memory".into(), title: Some("Improve the memory".into()), detail: Some("Read `Pack:Memo.core` props [text] with entity_read and `membrane::GoalState:main` props [state]; write ONE concrete, true improvement to `Pack:Memo.core` text with entity_write {spec: Pack:Memo.core, prop: text, value: <the full pack text>} without deleting the record. End DONE with the receipt.".into()), text: None, after: vec![], blocks: vec![], parent: None, redo: false },
-        TaskSpec { key: "system".into(), title: Some("Improve the system".into()), detail: Some("Read `Peers:seat` props [up, mind] with entity_read (NO text prop), `membrane::Banner:admin:main` props [text], and `Pack:Memo.core` props [text]. Fix ONE concrete issue if safe; otherwise finish DONE with findings and 'no safe change'. Do not invent a missing text prop. End DONE with the receipt.".into()), text: None, after: vec![], blocks: vec![], parent: None, redo: false },
-    ], waits: vec![], cards: vec![], drop: vec![] }
+        TaskSpec { key: "memory".into(), title: Some("Improve the memory".into()), detail: Some("Read `Pack:Memo.core` props [text] with entity_read and `membrane::GoalState:main` props [state]; write ONE concrete, true improvement to `Pack:Memo.core` text with entity_write {spec: Pack:Memo.core, prop: text, value: <the full pack text>} without deleting the record. End DONE with the receipt.".into()), text: None, after: vec![], blocks: vec![], parent: None, when: None, redo: false },
+        TaskSpec { key: "system".into(), title: Some("Improve the system".into()), detail: Some("Read `Peers:seat` props [up, mind] with entity_read (NO text prop), `membrane::Banner:admin:main` props [text], and `Pack:Memo.core` props [text]. Fix ONE concrete issue if safe; otherwise finish DONE with findings and 'no safe change'. Do not invent a missing text prop. End DONE with the receipt.".into()), text: None, after: vec![], blocks: vec![], parent: None, when: None, redo: false },
+    ], waits: vec![], cards: vec![], decisions: vec![], drop: vec![] }
 }
 
 fn default_plan() -> Plan {
     Plan { tasks: vec![
-        TaskSpec { key: "plan".into(), title: Some("Plan this goal".into()), detail: Some("Read the goal and write a concrete plan back onto the goal (the plan property), then end with DONE.".into()), text: None, after: vec![], blocks: vec![], parent: None, redo: false },
-        TaskSpec { key: "implement".into(), title: Some("Implement the plan".into()), detail: Some("Do the plan; end with DONE and a receipt, or FAILED/STUCK/SPLIT.".into()), text: None, after: vec!["plan".into()], blocks: vec![], parent: None, redo: false },
-        TaskSpec { key: "update".into(), title: Some("Record the outcome".into()), detail: Some("Record what changed, update the goal, and close it; end with DONE.".into()), text: None, after: vec!["implement".into()], blocks: vec![], parent: None, redo: false },
-    ], waits: vec![], cards: vec![], drop: vec![] }
+        TaskSpec { key: "plan".into(), title: Some("Plan this goal".into()), detail: Some("Read the goal and write a concrete plan back onto the goal (the plan property), then end with DONE.".into()), text: None, after: vec![], blocks: vec![], parent: None, when: None, redo: false },
+        TaskSpec { key: "implement".into(), title: Some("Implement the plan".into()), detail: Some("Do the plan; end with DONE and a receipt, or FAILED/STUCK/SPLIT.".into()), text: None, after: vec!["plan".into()], blocks: vec![], parent: None, when: None, redo: false },
+        TaskSpec { key: "update".into(), title: Some("Record the outcome".into()), detail: Some("Record what changed, update the goal, and close it; end with DONE.".into()), text: None, after: vec!["implement".into()], blocks: vec![], parent: None, when: None, redo: false },
+    ], waits: vec![], cards: vec![], decisions: vec![], drop: vec![] }
 }
 
 fn validate_plan(p: &Plan, s: &State, goal: &str) -> Result<(), String> {
     let mut keys = HashSet::new();
-    for k in p.tasks.iter().map(|t| &t.key).chain(p.waits.iter().map(|w| &w.key)).chain(p.cards.iter().map(|c| &c.key)) {
+    for k in p.tasks.iter().map(|t| &t.key).chain(p.waits.iter().map(|w| &w.key))
+        .chain(p.cards.iter().map(|c| &c.key)).chain(p.decisions.iter().map(|d| &d.key)) {
         if !key_ok(k) { return Err(format!("plan: `{k}`: a key is letters, digits, _ . - (no colon)")) }
         if !keys.insert(k.clone()) { return Err(format!("plan: `{k}` is listed twice")) }
     }
@@ -1058,16 +1504,27 @@ fn validate_plan(p: &Plan, s: &State, goal: &str) -> Result<(), String> {
     for t in &p.tasks { kinds.insert(t.key.clone(), task_eid(goal, &t.key)); }
     for w in &p.waits { kinds.insert(w.key.clone(), wait_eid(goal, &w.key)); }
     for c in &p.cards { kinds.insert(c.key.clone(), card_eid(goal, &c.key)); }
+    for c in &p.decisions { kinds.insert(c.key.clone(), card_eid(goal, &c.key)); }
     for (e, t) in s.tasks.iter().filter(|(_, t)| t.goal == goal) { kinds.entry(t.key.clone()).or_insert_with(|| e.clone()); }
     for (e, w) in s.waits.iter().filter(|(_, w)| w.goal == goal) { kinds.entry(w.key.clone()).or_insert_with(|| e.clone()); }
     for (e, d) in s.decisions.iter().filter(|(_, d)| d.goal == goal) { kinds.entry(d.key.clone()).or_insert_with(|| e.clone()); }
     let node = |k: &str| if k.contains(':') { k.to_string() } else { kinds.get(k).cloned().unwrap_or_else(|| task_eid(goal, k)) };
+    let decision_ref = |k: &str| -> Result<String, String> {
+        let eid = if k.contains(':') { k.to_string() } else { kinds.get(k).cloned().ok_or_else(|| format!("plan: `{k}` is not a known decision"))? };
+        if !eid.contains("::Decision:") { return Err(format!("plan: `{k}` is not a decision")) }
+        Ok(eid)
+    };
     let mut edges: Vec<(String, String)> = Vec::new();
     for t in &p.tasks {
         if t.title.as_deref().unwrap_or("").trim().is_empty() && t.text.as_deref().unwrap_or("").trim().is_empty() && t.detail.as_deref().unwrap_or("").trim().is_empty() { return Err(format!("plan: task `{}` needs a title or text", t.key)) }
         for a in t.after.iter().chain(t.blocks.iter()) { if !a.contains(':') && !keys.contains(a) && !kinds.contains_key(a) { return Err(format!("plan: task `{}` names `{a}`, which is not in the plan", t.key)) } }
         for a in &t.after { edges.push((node(a), task_eid(goal, &t.key))); }
         for b in &t.blocks { edges.push((task_eid(goal, &t.key), node(b))); }
+        if let Some(w) = &t.when {
+            if w.equals.trim().is_empty() { return Err(format!("plan: task `{}` when.equals is empty", t.key)) }
+            let d = decision_ref(&w.decision)?;
+            edges.push((d, task_eid(goal, &t.key)));
+        }
     }
     for w in &p.waits {
         if !w.condition.is_object() || w.every_s < 10 || w.deadline_min == 0 { return Err(format!("plan: wait `{}` needs a condition {{field, prop, equals}}, every_s (at least 10) and deadline_min (above 0)", w.key)) }
@@ -1075,14 +1532,28 @@ fn validate_plan(p: &Plan, s: &State, goal: &str) -> Result<(), String> {
         for a in &w.after { edges.push((node(a), wait_eid(goal, &w.key))); }
         for b in &w.blocks { edges.push((wait_eid(goal, &w.key), node(b))); }
     }
-    for c in &p.cards {
-        for a in c.after.iter().chain(c.blocks.iter()) { if !a.contains(':') && !keys.contains(a) && !kinds.contains_key(a) { return Err(format!("plan: card `{}` names `{a}`, which is not in the plan", c.key)) } }
+    for (c, def_decider) in p.cards.iter().map(|c| (c, "user")).chain(p.decisions.iter().map(|d| (d, "planner"))) {
+        let decider = c.decider.as_deref().unwrap_or(def_decider);
+        if !matches!(decider, "planner" | "memo" | "user") { return Err(format!("plan: decision `{}` has an unknown decider `{decider}` (planner, memo or user)", c.key)) }
+        if c.options.iter().any(|o| o.trim().is_empty()) { return Err(format!("plan: decision `{}` has an empty option", c.key)) }
+        for a in c.after.iter().chain(c.blocks.iter()) { if !a.contains(':') && !keys.contains(a) && !kinds.contains_key(a) { return Err(format!("plan: decision `{}` names `{a}`, which is not in the plan", c.key)) } }
         for a in &c.after { edges.push((node(a), card_eid(goal, &c.key))); }
         for b in &c.blocks { edges.push((card_eid(goal, &c.key), node(b))); }
+        if let Some(w) = &c.when {
+            if w.equals.trim().is_empty() { return Err(format!("plan: decision `{}` when.equals is empty", c.key)) }
+            let d = decision_ref(&w.decision)?;
+            edges.push((d, card_eid(goal, &c.key)));
+        }
     }
-    for (e, t) in s.tasks.iter().filter(|(_, t)| t.goal == goal) { for b in &t.blocks { edges.push((e.clone(), b.clone())); } }
+    for (e, t) in s.tasks.iter().filter(|(_, t)| t.goal == goal) {
+        for b in &t.blocks { edges.push((e.clone(), b.clone())); }
+        if let Some(w) = &t.when { edges.push((w.decision.clone(), e.clone())); }
+    }
     for (e, w) in s.waits.iter().filter(|(_, w)| w.goal == goal) { for b in &w.blocks { edges.push((e.clone(), b.clone())); } }
-    for (e, d) in s.decisions.iter().filter(|(_, d)| d.goal == goal) { for b in &d.blocks { edges.push((e.clone(), b.clone())); } }
+    for (e, d) in s.decisions.iter().filter(|(_, d)| d.goal == goal) {
+        for b in &d.blocks { edges.push((e.clone(), b.clone())); }
+        if let Some(w) = &d.when { edges.push((w.decision.clone(), e.clone())); }
+    }
     let mut g: HashMap<String, Vec<String>> = HashMap::new();
     let mut nodes: HashSet<String> = HashSet::new();
     for (a, b) in edges { g.entry(a.clone()).or_default().push(b.clone()); nodes.insert(a); nodes.insert(b); }
@@ -1465,6 +1936,154 @@ mod tests {
         s.apply("goals::Goal:real", "close", &json!(true)).unwrap();
         assert!(s.sync_default(now()).unwrap());
         assert!(s.goals.contains_key(DEFAULT_GOAL) && !s.goals[DEFAULT_GOAL].parked, "it resumes when the real goal closes");
+    }
+
+
+    #[test]
+    fn decision_tree_branches_on_choices_and_skips_the_untaken_branch() {
+        let (_p, mut s) = open();
+        let plan = json!({"text":"ship","plan":{
+            "decisions":[
+                {"key":"d1","question":"which db?","options":["sqlite","pg"],"decider":"planner"},
+                {"key":"d2","question":"pg version?","options":["15","16"],"decider":"planner","when":{"decision":"d1","equals":"pg"}},
+                {"key":"d15","question":"pg15 only?","options":["yes","no"],"decider":"planner","when":{"decision":"d2","equals":"15"}}
+            ],
+            "tasks":[
+                {"key":"t_sqlite","text":"use sqlite","when":{"decision":"d1","equals":"sqlite"}},
+                {"key":"t_pg","text":"use pg","when":{"decision":"d1","equals":"pg"}},
+                {"key":"t_pg16","text":"pg16 work","when":{"decision":"d2","equals":"16"}}
+            ]
+        }});
+        s.apply("goals::Goal:g","create",&plan).unwrap();
+        let d1="goals::Decision:g:d1";
+        let d2="goals::Decision:g:d2";
+        assert_eq!(s.decisions[d1].status,"open");
+        assert_eq!(s.decisions[d2].status,"open");
+        assert_eq!(s.tasks["goals::Task:g:t_sqlite"].status,"open");
+        assert_eq!(s.tasks["goals::Task:g:t_pg"].status,"open");
+        assert!(s.planner_text("g").contains("which db?"), "the planner sees the decision");
+        s.apply_planner_decisions("g", &json!([{"key":"d1","choice":"pg","rationale":"the goal is postgres"}])).unwrap();
+        assert_eq!(s.decisions[d1].status,"decided");
+        assert_eq!(s.decisions[d1].choice.as_deref(), Some("pg"));
+        assert_eq!(s.decisions[d1].decided_by.as_deref(), Some("planner"));
+        assert_eq!(s.tasks["goals::Task:g:t_sqlite"].status,"skipped");
+        assert_eq!(s.tasks["goals::Task:g:t_pg"].status,"owed");
+        assert_eq!(s.decisions[d2].status,"open", "the child decision becomes ready");
+        s.apply_planner_decisions("g", &json!([{"key":"d2","choice":"16"}])).unwrap();
+        assert_eq!(s.tasks["goals::Task:g:t_pg16"].status,"owed");
+        assert_eq!(s.decisions["goals::Decision:g:d15"].status,"skipped", "a skipped parent skips its child");
+        assert_eq!(s.goals["g"].status,"open");
+    }
+
+    #[test]
+    fn a_planner_decision_escalates_to_memo_and_an_escalated_decision_reports() {
+        let (_p, mut s) = open();
+        let plan = json!({"text":"ship","plan":{
+            "decisions":[
+                {"key":"d_memo","question":"deploy?","options":["yes","no"],"decider":"memo","blocks":["t_memo"]},
+                {"key":"d_user","question":"which color?","options":["red","blue"],"decider":"user","blocks":["t_user"]}
+            ],
+            "tasks":[
+                {"key":"t_memo","text":"deploy"},
+                {"key":"t_user","text":"paint"}
+            ]
+        }});
+        s.apply("goals::Goal:g","create",&plan).unwrap();
+        let dm="goals::Decision:g:d_memo";
+        let du="goals::Decision:g:d_user";
+        assert_eq!(s.decisions[dm].status,"escalated");
+        assert_eq!(s.decisions[du].status,"waiting_user");
+        let report = s.report_due("g", now()).expect("an escalated decision is reported to Memo");
+        assert!(report.contains("deploy?") && report.contains("yes"), "{report}");
+        let asks = s.ask_notices(now()).unwrap();
+        assert!(asks.iter().any(|(_, t)| t.contains("which color?")), "{asks:?}");
+        assert!(s.ask_notices(now()).unwrap().is_empty(), "the user is asked once");
+        s.apply(dm,"answer",&json!({"choice":"yes","rationale":"approved","by":"memo"})).unwrap();
+        assert_eq!(s.decisions[dm].status,"decided");
+        assert_eq!(s.decisions[dm].decided_by.as_deref(), Some("memo"));
+        assert_eq!(s.tasks["goals::Task:g:t_memo"].status,"owed");
+        s.apply(du,"answer",&json!("red")).unwrap();
+        assert_eq!(s.decisions[du].status,"decided");
+        assert_eq!(s.decisions[du].decided_by.as_deref(), Some("user"));
+        assert_eq!(s.tasks["goals::Task:g:t_user"].status,"owed");
+    }
+
+    #[test]
+    fn a_recorded_decision_is_kept_for_future_planner_passes_in_the_project() {
+        let (_p, mut s) = open();
+        s.apply("goals::Project:p","create",&json!({"name":"Membrane","text":"repo"})).unwrap();
+        s.apply("goals::Goal:g","create",&json!({"text":"first","project":"p","plan":{
+            "decisions":[{"key":"d1","question":"which db?","options":["sqlite","pg"],"decider":"planner","remember":true}],
+            "tasks":[]
+        }})).unwrap();
+        s.apply_planner_decisions("g", &json!([{"key":"d1","choice":"sqlite","rationale":"small and local"}])).unwrap();
+        assert!(s.decisions["goals::Decision:g:d1"].remember);
+        s.apply("goals::Goal:g2","create",&json!({"text":"second","project":"p","plan":{"tasks":[],"decisions":[]}})).unwrap();
+        let text = s.planner_text("g2");
+        assert!(text.contains("Recorded decisions") && text.contains("which db?") && text.contains("sqlite"), "{text}");
+    }
+
+    #[test]
+    fn projects_group_goals_tasks_and_decisions_and_show_in_goal_state() {
+        let (_p, mut s) = open();
+        s.apply("goals::Project:p","create",&json!({"name":"Membrane","text":"the repo"})).unwrap();
+        s.apply("goals::Project:p","text",&json!("the repo, updated")).unwrap();
+        s.apply("goals::Goal:g","create",&json!({"text":"work","project":"p","plan":{
+            "decisions":[{"key":"d1","question":"which?","options":["a","b"],"decider":"planner"}],
+            "tasks":[{"key":"t1","text":"do it"}]
+        }})).unwrap();
+        let rows = s.rows();
+        let pr = rows.get("goals::Project:p").expect("the project row exists");
+        assert_eq!(pr["name"], json!("Membrane"));
+        assert_eq!(pr["text"], json!("the repo, updated"));
+        assert_eq!(pr["goals"], json!(["g"]));
+        assert_eq!(pr["tasks"], json!(["goals::Task:g:t1"]));
+        assert_eq!(pr["decisions"], json!(["goals::Decision:g:d1"]));
+        assert_eq!(rows["goals::Goal:g"]["project"], json!("p"));
+        assert_eq!(rows["goals::Task:g:t1"]["project"], json!("p"));
+        assert_eq!(rows["goals::Decision:g:d1"]["project"], json!("p"));
+        let st = s.goal_state();
+        let projects = st["projects"].as_array().expect("goal state has projects");
+        let p = projects.iter().find(|x| x["id"] == json!("p")).expect("project p in goal state");
+        assert_eq!(p["goals"], json!(["g"]));
+        assert_eq!(p["tasks"], json!(["goals::Task:g:t1"]));
+        assert_eq!(p["decisions"], json!(["goals::Decision:g:d1"]));
+        let ds = st["decisions"].as_array().expect("goal state has decisions");
+        assert_eq!(ds[0]["id"], json!("goals::Decision:g:d1"));
+        assert_eq!(ds[0]["project"], json!("p"));
+        assert_eq!(ds[0]["question"], json!("which?"));
+    }
+
+    #[test]
+    fn a_worker_can_escalate_a_decision_to_the_planner() {
+        let (_p, mut s) = open();
+        s.apply("goals::Goal:g","create",&json!({"text":"x","plan":{"tasks":[{"key":"a","text":"a"}]}})).unwrap();
+        let e=s.pump(1).unwrap().unwrap();
+        s.worker_reply(&e,"ESCALATE should we use the local or remote db?",None).unwrap();
+        assert_eq!(s.tasks[&e].status,"stuck");
+        assert!(s.tasks[&e].receipt.as_deref().unwrap().contains("local or remote db"));
+        assert!(s.goals["g"].replan.as_deref().unwrap().contains("stuck"));
+        assert!(s.planner_text("g").contains("local or remote db"), "the planner sees the worker escalation");
+    }
+
+
+    #[test]
+    fn an_old_state_without_projects_or_new_decision_fields_still_loads() {
+        let p = tmp();
+        std::fs::write(&p, r#"{"goals":{"g":{"text":"x","status":"open","parked":false,"plan_calls":0,"at":1.0}},"tasks":{},"waits":{},"decisions":{"goals::Decision:g:d":{"goal":"g","key":"d","name":"d","summary":"old","status":"open","deps":[],"blocks":[]}},"results":{}}"#).unwrap();
+        let s = State::open(&p).unwrap();
+        assert_eq!(s.goals["g"].project, "main");
+        assert!(s.projects.contains_key("main"));
+        assert_eq!(s.decisions["goals::Decision:g:d"].decider, "user");
+        assert_eq!(s.decisions["goals::Decision:g:d"].question, "");
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn a_created_goal_with_a_planner_decision_keeps_its_planner_reason() {
+        let (_p, mut s) = open();
+        s.apply("goals::Goal:g","create",&json!({"text":"x","plan":{"tasks":[],"decisions":[{"key":"d","question":"which?","options":["a"],"decider":"planner"}]}})).unwrap();
+        assert!(s.goals["g"].replan.as_deref().unwrap_or("").contains("decision"), "{:?}", s.goals["g"].replan);
     }
 
 }

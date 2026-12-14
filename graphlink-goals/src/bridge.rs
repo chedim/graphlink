@@ -93,41 +93,25 @@ impl Bridge {
                     if let Err(e) = self.peer.send_ops(vec![op]) { self.warn("default", &format!("cannot solicit a goal in the chat: {e}")); }
                 }
             }
-            // The seat's c1f cannot read a foreign `goals::` entity; publish the index and the whole durable
-            // goal state into the seat's root over this same link, so a run_cliff block can read it.
-            let rows = lock(&self.state).rows();
-            if let Some(idx) = rows.get("goals::Index:main") {
-                let ids = idx.get("ids").cloned().unwrap_or(J::Array(vec![]));
-                let (summary, goals, tasks, active): (J, Vec<J>, Vec<J>, Vec<J>) = {
-                    let st = lock(&self.state);
-                    // Keep the snapshot small enough for a single entity_read: only the open goals and their
-                    // tasks; ids still names every goal. Closed goals are history, not current work.
-                    let open: std::collections::HashSet<&String> = st.goals.iter().filter(|(_, g)| g.status == "open").map(|(k, _)| k).collect();
-                    let summary = J::Array(st.goals.iter().filter(|(k, _)| open.contains(k)).map(|(k, g)| J::String(format!("{} [{}] {}", k, g.status, g.text.chars().take(80).collect::<String>()))).collect());
-                    let goals = st.goals.iter().filter(|(k, _)| open.contains(k)).map(|(k, g)| serde_json::json!({
-                        "id": k, "text": g.text, "status": g.status, "parked": g.parked,
-                        "has_plan": g.plan.is_some(), "max_plans": g.max_plans,
-                        "plan_calls": g.plan_calls, "replan": g.replan.clone(), "report": g.report.clone()
-                    })).collect();
-                    let tasks = st.tasks.iter().filter(|(_, t)| open.contains(&t.goal)).map(|(eid, t)| serde_json::json!({
-                        "id": eid, "goal": t.goal, "key": t.key, "title": t.title,
-                        "status": t.status, "runs": t.runs, "started_ts": t.started_ts,
-                        "ended_ts": t.ended_ts, "receipt": t.receipt
-                    })).collect();
-                    let active = st.tasks.iter().filter(|(_, t)| matches!(t.status.as_str(), "running" | "owed"))
-                        .map(|(eid, _)| J::String(eid.clone())).collect();
-                    (summary, goals, tasks, active)
-                };
-                let sig = (format!("{ids}{summary}"), format!("{}|{}|{}", goals.iter().map(|g| g.to_string()).collect::<Vec<_>>().join("|"), tasks.iter().map(|t| t.to_string()).collect::<Vec<_>>().join("|"), active.iter().map(|a| a.to_string()).collect::<Vec<_>>().join("|")));
-                if self.state_sig.as_ref() != Some(&sig) {
-                    let state = J::Object([
-                        ("ids".into(), ids), ("summary".into(), summary), ("goals".into(), J::Array(goals)),
-                        ("tasks".into(), J::Array(tasks)), ("active".into(), J::Array(active)),
-                    ].into_iter().collect());
-                    let op = Op::Wr { wid: format!("state-{now}"), id: "membrane::GoalState:main".into(), prop: "state".into(), value: state };
-                    if let Err(e) = self.peer.send_ops(vec![op]) { self.warn("state", &format!("cannot publish the goal state to the seat: {e}")); }
-                    self.state_sig = Some(sig);
-                }
+            let asks = lock(&self.state).ask_notices(now)?;
+            for (i, (goal, text)) in asks.into_iter().enumerate() {
+                let op = Op::Wr { wid: format!("ask-{now}-{i}"), id: "membrane::Chat:main".into(), prop: "post".into(), value: J::Object([
+                    ("id".into(), J::String(format!("goal-ask-{now}-{i}"))),
+                    ("text".into(), J::String(text)),
+                    ("by".into(), J::String("goal".into())),
+                    ("queued".into(), J::Bool(true)),
+                    ("goal".into(), J::String(goal)),
+                ].into_iter().collect()) };
+                if let Err(e) = self.peer.send_ops(vec![op]) { self.warn("ask", &format!("cannot ask the user in the chat: {e}")); }
+            }
+            // The seat's c1f cannot read a foreign `goals::` entity; publish the compact current state (with projects
+            // and decisions) into the seat's root over this same link, so a run_cliff block can read it.
+            let state = lock(&self.state).goal_state();
+            let sig = (state["ids"].to_string(), state.to_string());
+            if self.state_sig.as_ref() != Some(&sig) {
+                let op = Op::Wr { wid: format!("state-{now}"), id: "membrane::GoalState:main".into(), prop: "state".into(), value: state };
+                if let Err(e) = self.peer.send_ops(vec![op]) { self.warn("state", &format!("cannot publish the goal state to the seat: {e}")); }
+                self.state_sig = Some(sig);
             }
         }
         for e in &events {
@@ -192,7 +176,7 @@ impl Bridge {
         // The reserved peer reads are cells too: a v1 seat's `follow` reads what it asked for from this table, not
         // from a pushed link frame. Publish the class lists and the meta of every row so instances('<ns>::<Class>')
         // and entity_read's index are served.
-        for cls in ["Goal", "Task", "Wait", "Decision", "Result"] {
+        for cls in ["Goal", "Task", "Wait", "Decision", "Project", "Result"] {
             let prefix = format!("{NS}::{cls}:");
             let ids: Vec<J> = rows.keys().filter(|e| e.starts_with(&prefix) && !e[prefix.len()..].contains(':'))
                 .filter_map(|e| e.strip_prefix(&format!("{NS}::"))).map(|e| J::String(e.to_string())).collect();
