@@ -170,6 +170,35 @@ fn wait_eid(g: &str, k: &str) -> String { format!("{NS}::Wait:{g}:{k}") }
 fn card_eid(g: &str, k: &str) -> String { format!("{NS}::Decision:{g}:{k}") }
 fn result_eid(g: &str, k: &str, n: u32) -> String { format!("{NS}::Result:{g}:{k}:{n}") }
 
+
+/// A plan the model wrote from the graph's own ids (`goals::Task:<goal>:<key>`, `goals::Wait:...`) names
+/// each node by its full eid. The planner's contract is the short key, and the model often copies the eid it
+/// sees in the graph; normalize every key and reference to the segment after the last colon before validation.
+fn plan_key(k: &str) -> String {
+    let short = k.rsplit(':').next().unwrap_or(k);
+    if short.is_empty() { k.to_string() } else { short.to_string() }
+}
+fn normalize_plan_node(v: &mut J) {
+    let Some(o) = v.as_object_mut() else { return };
+    if let Some(J::String(k)) = o.get_mut("key") { *k = plan_key(k); }
+    if let Some(J::String(p)) = o.get_mut("parent") { *p = plan_key(p); }
+    for k in ["after", "blocks"] {
+        if let Some(J::Array(a)) = o.get_mut(k) { for x in a { if let J::String(s) = x { *s = plan_key(s); } } }
+    }
+}
+fn normalize_plan(v: &J, nested: bool) -> J {
+    let mut out = v.clone();
+    let Some(o) = out.as_object_mut() else { return out };
+    let target = if nested { o.get_mut("plan") } else { Some(&mut out) };
+    let Some(t) = target else { return out };
+    let Some(p) = t.as_object_mut() else { return out };
+    for field in ["tasks", "waits", "cards"] {
+        if let Some(J::Array(a)) = p.get_mut(field) { for n in a { normalize_plan_node(n); } }
+    }
+    if let Some(J::Array(a)) = p.get_mut("drop") { for x in a { if let J::String(s) = x { *s = plan_key(s); } } }
+    out
+}
+
 fn key_ok(k: &str) -> bool { !k.is_empty() && !k.contains(':') && k.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) }
 fn now() -> f64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0) }
 fn head(s: &str, n: usize) -> String { s.chars().take(n).collect() }
@@ -283,6 +312,8 @@ impl State {
 
     fn apply_goal(&mut self, key: &str, prop: &str, value: &J, id: &str) -> Result<(), String> {
         if !key_ok(key) { return Err(format!("{id}: a goal key is letters, digits, _ . - (no colon)")) }
+        let normalized;
+        let value = if prop == "plan" || prop == "create" { normalized = normalize_plan(value, prop == "create"); &normalized } else { value };
         if prop != "create" && !self.goals.contains_key(key) {
             // the door's entity_create arrives as the property writes of the new entity: the first Goal write makes it.
             let text = if prop == "text" { value.as_str().unwrap_or("").trim().to_string() } else { String::new() };
@@ -511,6 +542,9 @@ impl State {
         let mut g = self.goals.get(goal).cloned().ok_or_else(|| format!("{goal}: no such goal"))?;
         g.plan_msg = None;
         if let Some(claim) = fulfilled(text) { g.claim = Some(head(&claim, 600)); }
+        if text.contains("planner call failed") || text.contains("plan was refused") {
+            g.tell = Some(format!("goal {}: the planner did not plan: {}", goal_eid(goal), head(text, 300)));
+        }
         g.planned_replan = g.plan_called.clone().or(g.planned_replan);
         self.goals.insert(goal.into(), g);
         self.save()
@@ -534,7 +568,7 @@ impl State {
     /// Start a planner turn: a goal with a pending reason and no turn in flight. The caller runs the model and returns
     /// the answer through `planner_reply`.
     pub fn begin_plan(&mut self, now: f64) -> Result<Option<(String, String)>, String> {
-        let goal = self.goals.iter().find(|(k, g)| g.status == "open" && !g.parked && g.plan_prompt.is_some() && g.plan_msg.is_none() && self.plan_pending(k)).map(|(k, _)| k.clone());
+        let goal = self.goals.iter().find(|(k, g)| g.status == "open" && !g.parked && g.plan_prompt.is_some() && g.plan_msg.is_none() && self.plan_pending(k) && !self.capped(k)).map(|(k, _)| k.clone());
         let Some(goal) = goal else { return Ok(None) };
         let prompt = self.goals[&goal].plan_prompt.clone().unwrap_or_default();
         if let Some(g) = self.goals.get_mut(&goal) { g.plan_msg = Some("inline".into()); g.plan_asked_ts = Some(now); }
@@ -544,7 +578,10 @@ impl State {
 
     /// Keep a refused plan on the goal, so the next planner pass is told (goalgraph's `plan_result`).
     pub fn remember_plan_error(&mut self, goal: &str, error: &str) -> Result<(), String> {
-        if let Some(g) = self.goals.get_mut(goal) { g.plan_result = Some(json!({"ok": false, "error": error})); }
+        if let Some(g) = self.goals.get_mut(goal) {
+            g.plan_result = Some(json!({"ok": false, "error": error}));
+            g.tell = Some(format!("goal {}: the plan was refused: {error}", goal_eid(goal)));
+        }
         self.save()
     }
 
@@ -587,8 +624,14 @@ impl State {
             w.status = "failed".into();
         }
         let failed = w.status == "failed";
+        let escalation = w.escalate.clone();
         self.waits.insert(eid.into(), w);
-        if failed { if let Some(g) = self.goals.get_mut(&goal) { g.replan = Some(format!("wait {eid} failed")); } }
+        if failed {
+            if let Some(g) = self.goals.get_mut(&goal) {
+                g.replan = Some(format!("wait {eid} failed"));
+                g.tell = escalation;
+            }
+        }
         self.recompute(&goal);
         self.save()
     }
@@ -615,6 +658,22 @@ impl State {
         }
         self.save()?;
         Ok(Some(text))
+    }
+
+    /// What the goal needs to tell the chat: a quiet graph's report (done / needs a decision) and any
+    /// escalation a failed wait set. Each is returned once; `tell` is cleared after it is handed out.
+    pub fn notices(&mut self, now: f64) -> Result<Vec<(String, String)>, String> {
+        let goals: Vec<String> = self.goals.keys().cloned().collect();
+        let mut out = Vec::new();
+        let mut changed = false;
+        for goal in goals {
+            if let Some(text) = self.report(&goal, now)? { out.push((goal.clone(), text)); changed = true; }
+            if let Some(g) = self.goals.get_mut(&goal) {
+                if let Some(text) = g.tell.take() { out.push((goal.clone(), text)); changed = true; }
+            }
+        }
+        if changed { self.save()?; }
+        Ok(out)
     }
 
     fn report_sig(&self, goal: &str) -> String {
@@ -746,7 +805,12 @@ impl State {
         let has_children = self.tasks.values().any(|x| x.parent.as_deref() == Some(eid));
         self.tasks.insert(eid.into(), t);
         if matches!(v, "done" | "failed" | "stuck") || (v == "split" && !has_children) {
-            if let Some(g) = self.goals.get_mut(&goal) { g.replan = Some(format!("task {eid} {v}")); }
+            if let Some(g) = self.goals.get_mut(&goal) {
+                g.replan = Some(format!("task {eid} {v}"));
+                if matches!(v, "failed" | "stuck") {
+                    g.tell = Some(format!("goal {}: task {} {}: {}", goal_eid(&goal), eid, v, head(detail, 600)));
+                }
+            }
         }
         self.settle_splits(&goal);
         self.recompute(&goal);
@@ -793,6 +857,7 @@ impl State {
         let mut out = BTreeMap::new();
         for (k, g) in &self.goals {
             let mut p = Map::new();
+            p.insert("summary".into(), json!(format!("Goal {} [{}] {}", k, g.status, head(&g.text, 120))));
             p.insert("text".into(), json!(g.text)); p.insert("status".into(), json!(g.status)); p.insert("parked".into(), json!(g.parked));
             if let Some(n) = g.max_plans { p.insert("max_plans".into(), json!(n)); }
             p.insert("plan_calls".into(), json!(g.plan_calls));
@@ -818,6 +883,7 @@ impl State {
         }
         for (e, t) in &self.tasks {
             let mut p = Map::new();
+            p.insert("summary".into(), json!(format!("Task {} [{}] {}", t.key, t.status, head(if t.title.is_empty() { &t.text } else { &t.title }, 120))));
             p.insert("goal".into(), json!(goal_eid(&t.goal))); p.insert("key".into(), json!(t.key)); p.insert("title".into(), json!(t.title)); p.insert("text".into(), json!(t.text)); p.insert("status".into(), json!(t.status));
             p.insert("deps".into(), json!(t.deps)); p.insert("blocks".into(), json!(t.blocks)); p.insert("open_blockers".into(), json!(t.deps.len()));
             if let Some(v) = &t.parent { p.insert("parent".into(), json!(v)); }
@@ -834,6 +900,7 @@ impl State {
         }
         for (e, w) in &self.waits {
             let mut p = Map::new();
+            p.insert("summary".into(), json!(format!("Wait {} [{}] {}", w.key, w.status, head(&w.title, 120))));
             p.insert("goal".into(), json!(goal_eid(&w.goal))); p.insert("key".into(), json!(w.key)); p.insert("title".into(), json!(w.title)); p.insert("status".into(), json!(w.status));
             p.insert("condition".into(), w.condition.clone()); p.insert("every_s".into(), json!(w.every_s)); p.insert("deadline_min".into(), json!(w.deadline_min));
             p.insert("deps".into(), json!(w.deps)); p.insert("blocks".into(), json!(w.blocks));
@@ -847,12 +914,23 @@ impl State {
         }
         for (e, d) in &self.decisions {
             let mut p = Map::new();
+            p.insert("summary".into(), json!(format!("Decision {} [{}] {}", d.key, d.status, head(&d.name, 120))));
             p.insert("goal".into(), json!(goal_eid(&d.goal))); p.insert("key".into(), json!(d.key)); p.insert("name".into(), json!(d.name)); p.insert("summary".into(), json!(d.summary)); p.insert("status".into(), json!(d.status));
             p.insert("deps".into(), json!(d.deps)); p.insert("blocks".into(), json!(d.blocks));
             out.insert(e.clone(), p);
         }
+        // THE GOAL INDEX: one normal row the mind can read by id, instead of relying on a foreign class-list read.
+        // It is part of the same graph; there is no second channel.
+        {
+            let mut p = Map::new();
+            p.insert("ids".into(), json!(self.goals.keys().cloned().collect::<Vec<_>>()));
+            p.insert("summary".into(), json!(self.goals.iter().map(|(k, g)| format!("{} [{}] {}", k, g.status, head(&g.text, 80))).collect::<Vec<_>>()));
+            p.insert("at".into(), json!(now));
+            out.insert(format!("{NS}::Index:main"), p);
+        }
         for (e, r) in &self.results {
             let mut p = Map::new();
+            p.insert("summary".into(), json!(format!("Result {} [{}] {}", e, r.outcome, head(&r.receipt, 120))));
             p.insert("name".into(), json!(r.name)); p.insert("task".into(), json!(r.task)); p.insert("goal".into(), json!(r.goal));
             p.insert("outcome".into(), json!(r.outcome)); p.insert("receipt".into(), json!(r.receipt)); p.insert("ts".into(), json!(r.ts));
             if let Some(v) = &r.session { p.insert("session".into(), json!(v)); }
@@ -957,6 +1035,19 @@ mod tests {
         assert_eq!(r.goals["g"].text, "ship it");
         assert_eq!(r.tasks.len(), 3, "the default plan is durable");
         let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn a_plan_that_names_full_eids_is_normalized_to_short_keys() {
+        let (_p, mut s) = open();
+        let plan = json!({"text": "x", "plan": {"tasks": [
+            {"key": "goals::Task:g:a", "text": "first"},
+            {"key": "goals::Task:g:b", "text": "second", "after": ["goals::Task:g:a"]}
+        ]}});
+        s.apply("goals::Goal:g", "create", &plan).unwrap();
+        assert_eq!(s.tasks["goals::Task:g:a"].status, "owed");
+        assert_eq!(s.tasks["goals::Task:g:b"].deps, vec!["goals::Task:g:a"]);
+        assert!(s.tasks.get("goals::Task:g:goals::Task:g:a").is_none());
     }
 
     #[test]
@@ -1093,6 +1184,31 @@ mod tests {
         s.check_wait(w, &json!("green"), t + 10.0).unwrap();
         assert_eq!(s.waits[w].status, "done");
         assert_eq!(s.tasks["goals::Task:g:b"].status, "owed");
+    }
+
+    #[test]
+    fn notices_push_a_quiet_report_and_a_failed_wait_once() {
+        let (_p, mut s) = open();
+        s.apply("goals::Goal:g", "create", &json!({"text": "x"})).unwrap();
+        for e in ["goals::Task:g:plan", "goals::Task:g:implement", "goals::Task:g:update"] {
+            s.take(e).unwrap();
+            s.worker_reply(e, "DONE did it", None).unwrap();
+        }
+        let g = s.goals.get_mut("g").unwrap();
+        g.planned_replan = g.replan.clone();
+        let n = s.notices(now()).unwrap();
+        assert!(n.iter().any(|(goal, text)| goal == "g" && text.contains("nothing moving")), "{n:?}");
+        assert!(s.notices(now()).unwrap().is_empty(), "a report is told once");
+
+        let (_p2, mut s2) = open();
+        let plan = json!({"plan": {"waits": [{"key":"w","title":"ci","condition":{"field":"X","prop":"status","equals":"green"},"every_s":10,"deadline_min":1}]}, "text":"x"});
+        s2.apply("goals::Goal:g", "create", &plan).unwrap();
+        let w = "goals::Wait:g:w";
+        let t = s2.waits[w].armed_ts.unwrap();
+        s2.check_wait(w, &json!("red"), t + 61.0).unwrap();
+        let n = s2.notices(now()).unwrap();
+        assert!(n.iter().any(|(goal, text)| goal == "g" && text.contains("wait") && text.contains("failed")), "{n:?}");
+        assert!(s2.notices(now()).unwrap().is_empty(), "a tell is told once");
     }
 
     #[test]

@@ -2,12 +2,16 @@
 //! tool loop against the seat door's `/mcp` (entity/pack ops and `run_cliff`), up to `max_rounds`, whose last text is the
 //! task's verdict. Both run inside the peer, on the OpenAI-compatible endpoint the owner names.
 use crate::dsml;
+use crate::toolcode;
 use crate::http::{Ev, Run, STATUS_MARK};
+use crate::peer::Peer;
 use crate::wire::{build_body, Msg, Stream};
+use graphlink_core::frame::{Op, Target};
 use serde_json::{json, Value as J};
-use std::io::Write;
-use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const WORKER_SYS: &str = "-- This is ONE goal WORKER turn (a task of a Goal), not a chat: do the task with the tools, to the end of this turn; several tool calls are fine. Do not plan other work and do not speak to the chat. There is no shell: the Process port is an ENTITY: entity_write {spec:'os::Process:<key>', prop:'spawn', value:{'id':'<new>','argv':['<program>','<arg>',...],'cwd':...,'timeout_s':...}}, then entity_read {spec:'os::Process:<key>', props:['status','running','rc','output','errors'], wait:30}; NEVER call os::Process(...) in run_cliff and never use sh -c/bash -lc (argv is literal). If a process is still running, end STUCK (a later task/read collects it), never a false DONE. Finish with ONE line: DONE <the receipt that proves it> / FAILED <what went wrong> / STUCK <what you need: a decision or other work> / SPLIT <the parts it needs>. A DONE without a receipt is not done.";
 
@@ -19,10 +23,100 @@ pub struct Provider {
     pub reasoning: Option<J>,
 }
 
-pub struct Door {
-    pub curl_bin: String,
-    pub url: String,
-    pub token: Option<String>,
+/// The GraphLink tool broker: a worker asks for a Clifflet, the bridge sends it over the link, and the seat
+/// writes `result`/`error` on the same node. No HTTP door is involved.
+pub struct ToolBroker {
+    jobs: Mutex<Vec<Job>>,
+    done: Mutex<HashMap<u64, Result<String, String>>>,
+    cv: Condvar,
+    next: AtomicU64,
+}
+
+struct Job { id: u64, code: String, query: Option<String>, sent: bool, at: Instant }
+
+impl ToolBroker {
+    pub fn new() -> ToolBroker { let seed = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(1); ToolBroker { jobs: Mutex::new(Vec::new()), done: Mutex::new(HashMap::new()), cv: Condvar::new(), next: AtomicU64::new(seed) } }
+
+    /// Run one Clifflet over GraphLink and wait for its `result` (the seat's Clifflet runner).
+    pub fn call(&self, code: &str) -> Result<String, String> {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        self.jobs.lock().unwrap_or_else(|e| e.into_inner()).push(Job { id, code: code.to_string(), query: None, sent: false, at: Instant::now() });
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let mut done = self.done.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(r) = done.remove(&id) { return r; }
+            let left = deadline.checked_duration_since(Instant::now());
+            if left.is_none() { break; }
+            let (g, _) = self.cv.wait_timeout(done, left.unwrap()).unwrap_or_else(|e| e.into_inner());
+            done = g;
+        }
+        self.jobs.lock().unwrap_or_else(|e| e.into_inner()).retain(|j| j.id != id);
+        Err("goal tool call timed out (the seat returned no Clifflet result; the link is the only channel)".to_string())
+    }
+
+    /// entity_query: write the SQL to a Query node and read its getter `rows` over GraphLink.
+    pub fn call_query(&self, sql: &str) -> Result<String, String> {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        self.jobs.lock().unwrap_or_else(|e| e.into_inner()).push(Job { id, code: String::new(), query: Some(sql.to_string()), sent: false, at: Instant::now() });
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let mut done = self.done.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(r) = done.remove(&id) { return r; }
+            let left = deadline.checked_duration_since(Instant::now());
+            if left.is_none() { break; }
+            let (g, _) = self.cv.wait_timeout(done, left.unwrap()).unwrap_or_else(|e| e.into_inner());
+            done = g;
+        }
+        self.jobs.lock().unwrap_or_else(|e| e.into_inner()).retain(|j| j.id != id);
+        Err("entity_query timed out (the seat did not return Query.rows over GraphLink)".to_string())
+    }
+
+    /// One bridge turn: send waiting Clifflets and take the results the seat wrote.
+    pub fn service(&self, peer: &mut Peer) -> Result<(), String> {
+        let mut jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        let mut finished: Vec<u64> = vec![];
+        for j in jobs.iter_mut() {
+            if let Some(sql) = &j.query {
+                let eid = format!("membrane::Query:goals:{}", j.id);
+                if !j.sent {
+                    eprintln!("graphlink-goals: query sql {:?}", sql);
+                    let sub = Op::Sub { target: Target::Id(eid.clone()), props: Some(vec!["rows".to_string()]), limit: None };
+                    let wr = Op::Wr { wid: format!("query-{}", j.id), id: eid, prop: "sql".into(), value: J::String(sql.clone()) };
+                    peer.send_ops(vec![sub, wr])?;
+                    j.sent = true;
+                } else if let Some(rows) = peer.read(&eid, "rows")? {
+                    let out = rows.as_str().map(str::to_string).unwrap_or_else(|| rows.to_string());
+                    eprintln!("graphlink-goals: query result {:?}", out);
+                    self.done.lock().unwrap_or_else(|e| e.into_inner()).insert(j.id, Ok(out));
+                    self.cv.notify_all();
+                    finished.push(j.id);
+                }
+            } else {
+                let eid = format!("membrane::Cliff:goals:{}", j.id);
+                if !j.sent {
+                    eprintln!("graphlink-goals: tool code {:?}", j.code);
+                    let sub = Op::Sub { target: Target::Id(eid.clone()), props: Some(vec!["finished".to_string(), "result".to_string(), "error".to_string()]), limit: None };
+                    let quiet = Op::Wr { wid: format!("tool-{}-q", j.id), id: eid.clone(), prop: "quiet".into(), value: J::Bool(true) };
+                    let wr = Op::Wr { wid: format!("tool-{}", j.id), id: eid, prop: "code".into(), value: J::String(j.code.clone()) };
+                    peer.send_ops(vec![sub, quiet, wr])?;
+                    j.sent = true;
+                } else if peer.read(&eid, "finished")?.and_then(|v| v.as_bool()) == Some(true) {
+                    let err = peer.read(&eid, "error")?;
+                    let res = peer.read(&eid, "result")?;
+                    let out: Result<String, String> = if let Some(e) = err {
+                        if e.is_null() { Ok(res.map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).unwrap_or_else(|| "null".into())) }
+                        else { Err(e.to_string()) }
+                    } else { Ok(res.map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).unwrap_or_else(|| "null".into())) };
+                    eprintln!("graphlink-goals: tool result {:?}", out);
+                    self.done.lock().unwrap_or_else(|e| e.into_inner()).insert(j.id, out);
+                    self.cv.notify_all();
+                    finished.push(j.id);
+                }
+            }
+        }
+        jobs.retain(|j| !finished.contains(&j.id));
+        Ok(())
+    }
 }
 
 pub struct Reply { pub text: String, pub calls: Vec<J> }
@@ -61,35 +155,6 @@ impl Provider {
     }
 }
 
-impl Door {
-    pub fn call(&self, tool: &str, args: &J) -> Result<String, String> {
-        let name = args["name"].as_str().unwrap_or("");
-        let (dname, dargs) = match tool {
-            "pack_write" => ("entity_write", json!({"spec": format!("Pack:{name}"), "prop": "text", "value": args["text"].clone()})),
-            "pack_read" => ("entity_read", json!({"spec": format!("Pack:{name}"), "props": ["state", "error"]})),
-            other => (other, args.clone()),
-        };
-        let payload = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": dname, "arguments": dargs}}).to_string();
-        let wait = dargs.get("wait").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let mut cmd = Command::new(&self.curl_bin);
-        cmd.args(["-s", "--max-time", &((wait.max(0.0).ceil() as u64 + 20).max(60)).to_string(), "-H", "content-type: application/json"]);
-        if let Some(t) = &self.token { cmd.args(["-H", &format!("authorization: Bearer {t}")]); }
-        cmd.arg("--data-binary").arg("@-").arg(format!("{}/mcp", self.url.trim_end_matches('/')));
-        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = cmd.spawn().map_err(|e| format!("cannot start {}: {e}", self.curl_bin))?;
-        { child.stdin.as_mut().ok_or("no stdin")?.write_all(payload.as_bytes()).map_err(|e| e.to_string())?; }
-        let out = child.wait_with_output().map_err(|e| e.to_string())?;
-        if !out.status.success() {
-            return Err(format!("the door call failed (curl {}): {}", out.status, String::from_utf8_lossy(&out.stderr).chars().take(300).collect::<String>()));
-        }
-        let text = String::from_utf8_lossy(&out.stdout);
-        let jsonpart = text.split_once("\r\n\r\n").map(|x| x.1).unwrap_or(&text);
-        let v: J = serde_json::from_str(jsonpart.trim()).map_err(|_| format!("the door answered something that is not JSON: {}", jsonpart.chars().take(200).collect::<String>()))?;
-        if let Some(e) = v.get("error").filter(|e| !e.is_null()) { return Ok(format!("error: {}", e["message"].as_str().unwrap_or(&e.to_string()))); }
-        let body = v["result"]["content"].as_array().and_then(|a| a.first()).and_then(|c| c["text"].as_str()).unwrap_or("");
-        Ok(if body.is_empty() { "(no result)".into() } else { body.to_string() })
-    }
-}
 
 pub fn worker_tools() -> Vec<J> {
     let f = |name: &str, desc: &str, params: J| json!({"type": "function", "function": {"name": name, "description": desc, "parameters": params}});
@@ -109,7 +174,7 @@ pub fn worker_tools() -> Vec<J> {
 pub const MAX_TOOL_ROUNDS: u32 = 8;
 
 /// One worker turn: a tool loop on the door; the last text (no tool call) is the verdict.
-pub fn worker_turn(provider: &Provider, door: &Door, prompt: &str, max_rounds: u32) -> Result<String, String> {
+pub fn worker_turn(provider: &Provider, broker: &ToolBroker, prompt: &str, max_rounds: u32) -> Result<String, String> {
     let mut msgs = vec![
         Msg { role: "system".into(), content: WORKER_SYS.to_string(), tool_calls: None },
         Msg { role: "user".into(), content: prompt.to_string(), tool_calls: None },
@@ -121,7 +186,20 @@ pub fn worker_turn(provider: &Provider, door: &Door, prompt: &str, max_rounds: u
         let mut results = Vec::new();
         for c in &reply.calls {
             let name = c["name"].as_str().unwrap_or("");
-            let result = door.call(name, &c["arguments"]).unwrap_or_else(|e| format!("error: {e}"));
+            let mut result = if name == "entity_query" {
+                crate::toolcode::query_sql(&c["arguments"]).map(|sql| broker.call_query(&sql)).unwrap_or_else(|e| Err(e)).unwrap_or_else(|e| format!("error: {e}"))
+            } else {
+                crate::toolcode::code(name, &c["arguments"]).map(|code| broker.call(&code)).unwrap_or_else(|e| Err(e)).unwrap_or_else(|e| format!("error: {e}"))
+            };
+            // A foreign read is pending for one pulse while its subscription goes out. Poll here, without a door.
+            if name == "entity_read" {
+                let mut tries = 0;
+                while result.contains("pending") && tries < 12 {
+                    std::thread::sleep(Duration::from_millis(250));
+                    if let Ok(code) = crate::toolcode::code(name, &c["arguments"]) { result = broker.call(&code).unwrap_or_else(|e| format!("error: {e}")); }
+                    tries += 1;
+                }
+            }
             results.push(result);
         }
         let calls: Vec<J> = reply.calls.iter().map(|c| json!({"function": {"name": c["name"], "arguments": c["arguments"]}})).collect();

@@ -72,6 +72,7 @@ impl Side {
     /// An op from the seat: its subscriptions and resync go to the owner half, its `val`s and `chunk`s to the replica; anything else is not this side's.
     pub fn on_op(&mut self, op: &Op) {
         match op {
+
             Op::Sub { target, props, .. } => self.owner.sub(target.clone(), props.clone(), &self.world),
             Op::Unsub { target } => self.owner.unsub(target),
             Op::Resync { have } => self.owner.resync(have, &self.world),

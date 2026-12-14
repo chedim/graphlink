@@ -93,6 +93,18 @@ impl Peer {
     pub fn is_open(&self) -> bool { self.link.is_open() }
     /// Whether the seat's end of the control rings has been dropped (the seat stopped): the peer should end.
     pub fn is_closed(&self) -> bool { self.ctl.is_closed() }
+    /// The latest value of a cell the seat published, or `None` when it is not there (the seat's replica).
+    pub fn read(&self, eid: &str, prop: &str) -> Result<Option<J>, String> {
+        if let Some(side) = &self.side { return Ok(side.read(eid, prop)); }
+        Ok(self.seat.as_ref().ok_or_else(|| "the seat made no cell table for this link".to_string())?.get(&cell_key(eid, prop), self.spins, self.depth)?.filter(|c| c.state == CellState::Live).map(|c| c.value))
+    }
+
+    /// Send ops on the link (v1): the answer to a one-shot read, or any other frame this peer owes the seat.
+    pub fn send_ops(&mut self, ops: Vec<Op>) -> Result<(), String> {
+        if ops.is_empty() { return Ok(()); }
+        let f = self.link.send(ops)?;
+        self.ctl.send(&f).map_err(|e| format!("the control rings: {e:?}"))
+    }
 
     /// Writes one cell of this peer's table when its value is not the one already shown. The first cell of a node also makes the node's own cell (the node's id and an empty prop), which the seat's driver reads first.
     /// On an error nothing is recorded as shown, so the next turn tries again.
