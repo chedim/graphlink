@@ -6,7 +6,7 @@
 //! operations, never across a model or door call, so forwarded reads and writes are answered while a planner or worker runs.
 use crate::model::ToolBroker;
 use crate::peer::Peer;
-use crate::state::{State, NS, DEFAULT_GOAL};
+use crate::state::{State, NS, DEFAULT_GOAL, DEFAULT_TEXT};
 use graphlink_core::frame::{Op, Target, ValBody};
 use graphlink_core::link::Event;
 use serde_json::{Map, Value as J};
@@ -81,6 +81,9 @@ impl Bridge {
                     if let Err(e) = self.peer.send_ops(vec![op]) { self.warn("notice", &format!("cannot hand goal reports to the seat: {e}")); }
                 }
                 for (_, text) in defaults {
+                    // The chat only gets the ONE solicitation. A failed/stuck default task is machinery and stays in
+                    // the graph/GoalState; it must never become a chat message.
+                    if !text.starts_with(DEFAULT_TEXT) { continue; }
                     let op = Op::Wr { wid: format!("default-{}", now), id: "membrane::Chat:main".into(), prop: "post".into(), value: J::Object([
                         ("id".into(), J::String(format!("goal-default-{}", now))),
                         ("text".into(), J::String(text)),
