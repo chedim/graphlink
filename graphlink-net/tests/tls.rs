@@ -14,7 +14,7 @@ fn dir(tag: &str) -> std::path::PathBuf {
     d
 }
 fn sans() -> Vec<String> { vec!["localhost".into(), "127.0.0.1".into()] }
-fn hello(ns: &str) -> Frame { Frame { v: 1, n: 1, ack: 0, ops: vec![Op::Hello { ns: ns.into(), build: "t".into(), epoch: 1.0, have: Default::default(), support: vec![VERSION], token: None }] } }
+fn hello(ns: &str) -> Frame { Frame { v: 1, n: 1, ack: 0, ops: vec![Op::Hello { ns: ns.into(), build: "t".into(), epoch: 1.0, have: Default::default(), support: vec![VERSION], token: None, seek: None }] } }
 
 fn servers(d: &std::path::Path) -> (Listener, String) {
     let server = TlsServer::from_files(&d.join("cert.pem"), &d.join("key.pem")).unwrap();

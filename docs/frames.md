@@ -15,7 +15,7 @@ The unit of ordering is the **frame**, a JSON object (the CBOR encoding for devi
 
 | `op` | fields | meaning |
 |---|---|---|
-| `hello` | `ns`, `build`, `epoch`, `have`, `support`, `token` | open: who I am (`token`, optional: my credential, a JWT; the receiving side that asks for one checks it with `graphlink-auth::check_hello`: it must verify and its `ns` claim must be the `ns` of this hello; omitted from the wire when there is none), my boot epoch, the revision I hold per subscribed id (`have`, empty on first join), and every protocol version I can speak (`support`, a non-empty list) |
+| `hello` | `ns`, `build`, `epoch`, `have`, `support`, `token`, `seek?` | open: who I am (`token`, optional: my credential, a JWT; the receiving side that asks for one checks it with `graphlink-auth::check_hello`: it must verify and its `ns` claim must be the `ns` of this hello; omitted from the wire when there is none), my boot epoch, the revision I hold per subscribed id (`have`, empty on first join), every protocol version I can speak (`support`, a non-empty list), and `seek` (v3, optional, omitted when absent): the namespace the sender wants this link to reach — a router fronts it and forwards (see "Routing") |
 | `failed` | `support`, `why` | the answer to a `hello` with no version in common; `support` is what the sender speaks; the sender closes after it |
 | `sub` | `id` or `prefix`, `props?`, `limit?` | subscribe; a prefix is bounded by `limit` and REFUSED, not truncated, when more match |
 | `unsub` | `id` or `prefix` | drop |
@@ -32,6 +32,16 @@ The unit of ordering is the **frame**, a JSON object (the CBOR encoding for devi
 | `signals` | `since` | subscribe to the owner's SIGNAL channel from `since` (the last `seq` acked; 0 to start). The channel carries the OWNER's **uncovered getters** — a getter nothing else handles — whose new value is a signal for a mind. The owner PUSHES `signal` ops and holds un-acked ones, re-sending them on `signals` (one-shot, **at-least-once per subscribed client**) |
 | `signal` | `seq`, `eid`, `cls`, `prop`, `value`, `by?` | one signal, pushed (owner → peer): the uncovered getter `prop` of `eid` (class `cls`) changed to `value`; `seq` is monotonic per owner; `by` is the CAUSE, the round-origin writer, so a mind ignores its own consequences |
 | `ack` | `seq` | the peer has consumed every signal up to `seq`: the owner may drop them (the channel's one-shot rule) |
+
+## Routing: `seek`, a router, loops (v3)
+
+Protocol 3 adds one optional field to `hello`: `seek`, the namespace the sender wants the link to reach (`{"ns": "kitchen", "ttl": 8, "path": []}`). The address schema does not change (a router is reached by `host:port`); the target namespace travels in the hello.
+
+- A client that does not own `kitchen::` (a host resolver) opens a link to a router, puts `seek` in its `hello`, and lists 3 in `support`. `graphlink-bridge connect <router> --seek kitchen --seek-ttl <n>` is such a client: the bridge dials the router, asks it to front `kitchen`, and shows that namespace to its seat as if it were the remote, so the seat and the graph never see the router.
+- A router that agrees version 3 **fronts** the sought namespace: its own `hello` says `ns` = that namespace, so the client sees the link as the owner's. It picks the next hop from its route table, opens a link to it presenting the client's namespace and token and the same `seek`, and forwards the client's `sub`, `unsub`, `read`, `wr`, `q`, `resync`, `pause` to the next hop and the next hop's `val`, `res`, `page`, `signal`, `ack` back. The next hop is the owner itself (which ignores `seek` and serves its namespace) or another router (which seeks on). The owner, and the graph, never learn a router was involved.
+- **Loops and lives.** Each router appends its name to `seek.path` and spends one `ttl`. A router that finds its own name in `path`, or receives a `ttl` of 0, refuses with `bye`.
+- A link that did not agree version 3 ignores `seek`; a router that cannot route a seek answers `bye` (`no route`).
+- The token in the client's `hello` is forwarded outward, so a `--secret-file` on any hop still authenticates the original requester.
 
 ## Rules
 
