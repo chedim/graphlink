@@ -826,76 +826,60 @@ impl State {
         }
     }
 
-    /// The default goal: present only while no other goal is open. It is a solicitation, not work; it is never planned.
-    /// Returns whether the goal map changed.
+    /// The default goal is a regular open goal: it is never auto-parked under another goal, and its tasks are taken
+    /// by the worker pool like any others. When its fixed memory/system pass ends, it starts the next pass; when no
+    /// other goal is open it also solicits the next goal in chat. Returns whether the goal map changed.
     pub fn sync_default(&mut self, now: f64) -> Result<bool, String> {
         let other = self.goals.iter().any(|(k, g)| k != DEFAULT_GOAL && g.status == "open" && !g.parked);
-        if let Some(g) = self.goals.get_mut(DEFAULT_GOAL) {
-            if other {
-                if !g.parked { g.parked = true; g.tell = None; return Ok(true); }
-                return Ok(false);
+        if self.goals.contains_key(DEFAULT_GOAL) {
+            let mut changed = false;
+            if let Some(g) = self.goals.get_mut(DEFAULT_GOAL) {
+                if g.parked { g.parked = false; g.tell = if other { None } else { Some(format!("{} What should I work on?", DEFAULT_TEXT)) }; changed = true; }
+                if g.status != "open" {
+                    g.status = "open".into(); g.at = now; g.max_plans = None; g.plan_calls = 1;
+                    g.plan = None; g.plan_result = None; g.plan_prompt = None; g.plan_msg = None;
+                    g.plan_asked_ts = None; g.plan_called = None; g.idled = None; g.replan = None; g.planned_replan = None;
+                    g.claim = None; g.report = None; g.reported_ts = None; g.reported_graph = None; g.report_handled_ts = None;
+                    g.tell = if other { None } else { Some(format!("{} What should I work on?", DEFAULT_TEXT)) };
+                    self.tasks.retain(|_, t| t.goal != DEFAULT_GOAL);
+                    self.waits.retain(|_, w| w.goal != DEFAULT_GOAL);
+                    self.decisions.retain(|_, d| d.goal != DEFAULT_GOAL);
+                    self.results.retain(|_, r| r.goal != goal_eid(DEFAULT_GOAL));
+                    let plan = default_self_plan();
+                    g.plan = Some(serde_json::to_value(&plan).unwrap_or(J::Null));
+                    g.plan_result = Some(json!({"ok": true}));
+                    self.apply_plan(DEFAULT_GOAL, &plan)?;
+                    return Ok(true);
+                }
+                if g.max_plans.is_some() { g.max_plans = None; changed = true; }
             }
-            if g.parked {
-                g.parked = false;
-                g.status = "open".into();
-                g.max_plans = None;
-                g.plan_calls = 1;
-                g.plan = None; g.plan_result = None; g.plan_prompt = None; g.plan_msg = None;
-                g.plan_asked_ts = None; g.plan_called = None; g.idled = None; g.replan = None; g.planned_replan = None;
-                g.claim = None; g.report = None; g.reported_ts = None; g.reported_graph = None; g.report_handled_ts = None;
-                g.tell = Some(format!("{} What should I work on?", DEFAULT_TEXT));
-                self.tasks.retain(|_, t| t.goal != DEFAULT_GOAL);
-                self.waits.retain(|_, w| w.goal != DEFAULT_GOAL);
-                self.decisions.retain(|_, d| d.goal != DEFAULT_GOAL);
-                self.results.retain(|_, r| r.goal != goal_eid(DEFAULT_GOAL));
-                let plan = default_self_plan();
-                g.plan = Some(serde_json::to_value(&plan).unwrap_or(J::Null));
-                g.plan_result = Some(json!({"ok": true}));
-                self.apply_plan(DEFAULT_GOAL, &plan)?;
-                return Ok(true);
-            }
-            if g.status != "open" { 
-                g.status = "open".into(); g.at = now;
-                self.tasks.retain(|_, t| t.goal != DEFAULT_GOAL);
-                self.waits.retain(|_, w| w.goal != DEFAULT_GOAL);
-                self.decisions.retain(|_, d| d.goal != DEFAULT_GOAL);
-                self.results.retain(|_, r| r.goal != goal_eid(DEFAULT_GOAL));
-                let plan = default_self_plan();
-                g.plan = Some(serde_json::to_value(&plan).unwrap_or(J::Null));
-                g.plan_result = Some(json!({"ok": true}));
-                g.plan_calls = 1;
-                g.max_plans = None;
-                g.tell = Some(format!("{} What should I work on?", DEFAULT_TEXT));
-                self.apply_plan(DEFAULT_GOAL, &plan)?;
-                return Ok(true);
-            }
-            if g.max_plans.is_some() { g.max_plans = None; }
             let has_default = self.tasks.values().any(|t| t.goal == DEFAULT_GOAL);
             let active = self.tasks.values().any(|t| t.goal == DEFAULT_GOAL && matches!(t.status.as_str(), "owed" | "running"));
-            // An idle background goal keeps working: when its fixed plan has ended, start the next pass.
-            if !has_default || g.plan.is_none() || !active {
+            let plan_missing = self.goals.get(DEFAULT_GOAL).map(|g| g.plan.is_none()).unwrap_or(true);
+            if !has_default || plan_missing || !active {
                 self.tasks.retain(|_, t| t.goal != DEFAULT_GOAL);
                 self.waits.retain(|_, w| w.goal != DEFAULT_GOAL);
                 self.decisions.retain(|_, d| d.goal != DEFAULT_GOAL);
                 self.results.retain(|_, r| r.goal != goal_eid(DEFAULT_GOAL));
                 let plan = default_self_plan();
-                g.plan = Some(serde_json::to_value(&plan).unwrap_or(J::Null));
-                g.plan_result = Some(json!({"ok": true}));
-                g.plan_calls = 1;
-                g.replan = None;
-                g.idled = None;
+                if let Some(g) = self.goals.get_mut(DEFAULT_GOAL) {
+                    g.plan = Some(serde_json::to_value(&plan).unwrap_or(J::Null));
+                    g.plan_result = Some(json!({"ok": true}));
+                    g.plan_calls = 1;
+                    g.replan = None;
+                    g.idled = None;
+                }
                 self.apply_plan(DEFAULT_GOAL, &plan)?;
                 return Ok(true);
             }
-            return Ok(false);
+            return Ok(changed);
         }
-        let parked = other;
         let plan = default_self_plan();
         self.ensure_project("main", None)?;
         let g = Goal {
-            project: default_project(), text: DEFAULT_TEXT.into(), status: "open".into(), parked, max_plans: None, plan_calls: 1, at: now,
+            project: default_project(), text: DEFAULT_TEXT.into(), status: "open".into(), parked: false, max_plans: None, plan_calls: 1, at: now,
             plan: Some(serde_json::to_value(&plan).unwrap_or(J::Null)), plan_result: Some(json!({"ok": true})),
-            tell: if parked { None } else { Some(format!("{} What should I work on?", DEFAULT_TEXT)) }, ..Default::default()
+            tell: if other { None } else { Some(format!("{} What should I work on?", DEFAULT_TEXT)) }, ..Default::default()
         };
         self.goals.insert(DEFAULT_GOAL.into(), g);
         self.apply_plan(DEFAULT_GOAL, &plan)?;
@@ -1213,6 +1197,7 @@ impl State {
         let t = self.tasks.get_mut(eid).ok_or_else(|| format!("{eid}: no such task"))?;
         if t.status != "owed" { return Err(format!("{eid}: only an owed task can be taken (it is {})", t.status)) }
         t.status = "running".into();
+        t.runs += 1;
         t.started_ts = Some(now());
         self.save()
     }
@@ -1256,7 +1241,7 @@ impl State {
             _ => ("stuck", detail.to_string()),
         };
         let detail = detail.as_str();
-        let n = t.runs + 1;
+        let n = t.runs.max(1);
         let res = result_eid(&t.goal, &t.key, n);
         let receipt = head(detail, 600);
         let label = if t.title.is_empty() { eid.to_string() } else { t.title.clone() };
@@ -1352,7 +1337,15 @@ impl State {
             "tasks": self.tasks.iter().filter(|(_, t)| &self.project_of_goal(&t.goal) == k && open.contains(&t.goal)).map(|(e, _)| e.clone()).collect::<Vec<_>>(),
             "decisions": self.decisions.iter().filter(|(_, d)| &self.project_of_goal(&d.goal) == k && open.contains(&d.goal)).map(|(e, _)| e.clone()).collect::<Vec<_>>()
         })).collect();
-        json!({"ids": ids, "summary": summary, "goals": goals, "tasks": tasks, "decisions": decisions, "active": active, "projects": projects})
+        let directory = json!({
+            "goals": self.goals.keys().cloned().collect::<Vec<_>>(),
+            "tasks": self.tasks.keys().cloned().collect::<Vec<_>>(),
+            "decisions": self.decisions.keys().cloned().collect::<Vec<_>>(),
+            "projects": self.projects.keys().cloned().collect::<Vec<_>>(),
+            "waits": self.waits.keys().cloned().collect::<Vec<_>>(),
+            "results": self.results.keys().cloned().collect::<Vec<_>>()
+        });
+        json!({"ids": ids, "summary": summary, "goals": goals, "tasks": tasks, "decisions": decisions, "active": active, "projects": projects, "directory": directory})
     }
 
     /// The cells to publish: one entity per goal/task/wait/decision/project, with the properties the reactor, the page and Memo read.
@@ -1450,6 +1443,10 @@ impl State {
             let mut p = Map::new();
             p.insert("ids".into(), json!(self.goals.keys().cloned().collect::<Vec<_>>()));
             p.insert("projects".into(), json!(self.projects.keys().cloned().collect::<Vec<_>>()));
+            p.insert("tasks".into(), json!(self.tasks.keys().cloned().collect::<Vec<_>>()));
+            p.insert("decisions".into(), json!(self.decisions.keys().cloned().collect::<Vec<_>>()));
+            p.insert("waits".into(), json!(self.waits.keys().cloned().collect::<Vec<_>>()));
+            p.insert("results".into(), json!(self.results.keys().cloned().collect::<Vec<_>>()));
             p.insert("summary".into(), json!(self.goals.iter().map(|(k, g)| format!("{} [{}] {}", k, g.status, head(&g.text, 80))).collect::<Vec<_>>()));
             p.insert("at".into(), json!(now));
             out.insert(format!("{NS}::Index:main"), p);
@@ -1924,18 +1921,32 @@ mod tests {
         assert_eq!(s.tasks["goals::Task:g:a"].status, "owed");
     }
     #[test]
-    fn the_default_goal_appears_when_no_other_goal_is_open_and_leaves_when_one_is() {
+    fn the_default_goal_is_a_regular_goal_worked_alongside_others() {
         let (_p, mut s) = open();
         assert!(s.sync_default(now()).unwrap());
-        assert!(s.goals.contains_key(DEFAULT_GOAL), "the solicitation is the only goal");
+        assert!(s.goals.contains_key(DEFAULT_GOAL), "the default goal exists");
         assert_eq!(s.goals[DEFAULT_GOAL].text, DEFAULT_TEXT);
         assert!(s.tasks.values().any(|t| t.goal == DEFAULT_GOAL), "the default goal carries a fixed self-improvement plan");
         s.apply("goals::Goal:real", "create", &json!({"text": "do real work"})).unwrap();
-        assert!(s.sync_default(now()).unwrap());
-        assert!(s.goals.contains_key(DEFAULT_GOAL) && s.goals[DEFAULT_GOAL].parked, "a real open goal pauses the default");
+        s.sync_default(now()).unwrap();
+        assert!(s.goals.contains_key(DEFAULT_GOAL) && !s.goals[DEFAULT_GOAL].parked, "a real open goal does not park the default");
+        let taken = s.pump(3).unwrap().expect("workers take an owed task");
+        assert!(taken.starts_with("goals::Task:default:"), "the default task is taken alongside the real goal: {taken}");
         s.apply("goals::Goal:real", "close", &json!(true)).unwrap();
-        assert!(s.sync_default(now()).unwrap());
-        assert!(s.goals.contains_key(DEFAULT_GOAL) && !s.goals[DEFAULT_GOAL].parked, "it resumes when the real goal closes");
+        s.sync_default(now()).unwrap();
+        assert!(s.goals.contains_key(DEFAULT_GOAL) && !s.goals[DEFAULT_GOAL].parked, "it stays open when the real goal closes");
+    }
+
+    #[test]
+    fn taking_a_task_counts_the_attempt_before_it_finishes() {
+        let (_p, mut s) = open();
+        s.apply("goals::Goal:g", "create", &json!({"text":"x","plan":{"tasks":[{"key":"a","text":"a"}]}})).unwrap();
+        let e=s.pump(1).unwrap().unwrap();
+        assert_eq!(s.tasks[&e].status,"running");
+        assert_eq!(s.tasks[&e].runs,1,"a running task shows its started attempt");
+        s.worker_reply(&e,"DONE did it",None).unwrap();
+        assert_eq!(s.tasks[&e].runs,1);
+        assert!(s.results.contains_key("goals::Result:g:a:1"));
     }
 
 
@@ -2050,6 +2061,8 @@ mod tests {
         assert_eq!(p["decisions"], json!(["goals::Decision:g:d1"]));
         let ds = st["decisions"].as_array().expect("goal state has decisions");
         assert_eq!(ds[0]["id"], json!("goals::Decision:g:d1"));
+        assert!(st["directory"]["tasks"].as_array().unwrap().contains(&json!("goals::Task:g:t1")));
+        assert!(st["directory"]["decisions"].as_array().unwrap().contains(&json!("goals::Decision:g:d1")));
         assert_eq!(ds[0]["project"], json!("p"));
         assert_eq!(ds[0]["question"], json!("which?"));
     }

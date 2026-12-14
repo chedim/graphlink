@@ -35,14 +35,17 @@ fn report_op(now: f64, reports: Vec<J>) -> Op {
 }
 
 /// The two reserved ids the seat reads of a peer: `<ns>::#list:<Class>.ids` and `<ns>::#meta:<Class>:<key>.meta`.
-/// The rows are the goal graph; a list is every row of that class with no further colon in its key.
+/// The rows are the goal graph; a list is every row of that class, including keys with colons (`Task:<goal>:<key>`).
+fn class_ids(rows: &std::collections::BTreeMap<String, Map<String, J>>, cls: &str) -> Vec<J> {
+    let prefix = format!("{NS}::{cls}:");
+    rows.keys().filter(|e| e.starts_with(&prefix))
+        .filter_map(|e| e.strip_prefix(&format!("{NS}::")).map(|s| J::String(s.to_string()))).collect()
+}
 fn special_body(id: &str, rows: &std::collections::BTreeMap<String, Map<String, J>>) -> Option<ValBody> {
     let list = format!("{NS}::#list:");
     if let Some(cls) = id.strip_prefix(&list) {
-        let prefix = format!("{NS}::{cls}:");
-        let ids: Vec<String> = rows.keys().filter(|e| e.starts_with(&prefix) && !e[prefix.len()..].contains(':'))
-            .filter_map(|e| e.strip_prefix(&format!("{NS}::")).map(str::to_string)).collect();
-        return Some(ValBody::Props(J::Object([("ids".to_string(), J::Array(ids.into_iter().map(J::String).collect()))].into_iter().collect())));
+        let ids = class_ids(rows, cls);
+        return Some(ValBody::Props(J::Object([("ids".to_string(), J::Array(ids))].into_iter().collect())));
     }
     let meta = format!("{NS}::#meta:");
     if let Some(rest) = id.strip_prefix(&meta) {
@@ -177,9 +180,7 @@ impl Bridge {
         // from a pushed link frame. Publish the class lists and the meta of every row so instances('<ns>::<Class>')
         // and entity_read's index are served.
         for cls in ["Goal", "Task", "Wait", "Decision", "Project", "Result"] {
-            let prefix = format!("{NS}::{cls}:");
-            let ids: Vec<J> = rows.keys().filter(|e| e.starts_with(&prefix) && !e[prefix.len()..].contains(':'))
-                .filter_map(|e| e.strip_prefix(&format!("{NS}::"))).map(|e| J::String(e.to_string())).collect();
+            let ids = class_ids(&rows, cls);
             if let Err(e) = self.peer.publish(&format!("{NS}::#list:{cls}"), "ids", &J::Array(ids)) { self.warn("list", &format!("cannot publish #list:{cls}: {e}")); }
         }
         for (eid, props) in &rows {
@@ -209,6 +210,20 @@ impl Bridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn class_lists_include_nested_keys_like_tasks_and_decisions() {
+        let mut rows: std::collections::BTreeMap<String, Map<String, J>> = Default::default();
+        rows.insert("goals::Goal:g".into(), Map::new());
+        rows.insert("goals::Task:g:memory".into(), Map::new());
+        rows.insert("goals::Decision:g:d1".into(), Map::new());
+        rows.insert("goals::Project:main".into(), Map::new());
+        rows.insert("goals::Result:g:memory:1".into(), Map::new());
+        assert_eq!(class_ids(&rows, "Task"), vec![J::String("Task:g:memory".into())]);
+        assert_eq!(class_ids(&rows, "Decision"), vec![J::String("Decision:g:d1".into())]);
+        assert_eq!(class_ids(&rows, "Result"), vec![J::String("Result:g:memory:1".into())]);
+        assert_eq!(class_ids(&rows, "Goal"), vec![J::String("Goal:g".into())]);
+    }
 
     #[test]
     fn a_goal_notice_is_a_report_mailbox_write_not_a_chat_post() {
