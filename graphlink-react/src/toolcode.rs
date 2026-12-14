@@ -89,7 +89,9 @@ pub fn code(tool: &str, args: &J) -> Result<String, String> {
             let s = spec(args)?;
             let cls = ctor_class(&s)?;
             let props = args["props"].as_object().ok_or("entity_create needs props {name: value}")?;
-            let body = props.iter().map(|(k, v)| format!("{}: {}", qs(k), lit(v))).collect::<Vec<_>>().join(", ");
+            // the engine's constructor names its properties bare (`Goal(text: 'x')`); a quoted name is a parse error
+            if let Some(bad) = props.keys().find(|k| !is_name(k)) { return Err(format!("entity_create: {bad:?} is not a property name (letters, digits and _)")); }
+            let body = props.iter().map(|(k, v)| format!("{}: {}", k, lit(v))).collect::<Vec<_>>().join(", ");
             Ok(format!("(${{{}}}) = {}({})", qs(&s), cls, body))
         }
         "entity_update" => {
@@ -113,6 +115,8 @@ pub fn code(tool: &str, args: &J) -> Result<String, String> {
     }
 }
 
+fn is_name(k: &str) -> bool { let mut c = k.chars(); c.next().is_some_and(|f| f.is_ascii_alphabetic() || f == '_') && c.all(|x| x.is_ascii_alphanumeric() || x == '_') }
+
 pub fn _text(v: &J) -> String { text(v) }
 
 #[cfg(test)]
@@ -123,10 +127,17 @@ mod tests {
     #[test]
     fn entity_create_uses_the_class_after_the_namespace() {
         let c = code("entity_create", &json!({"spec":"goals::Goal:g","props":{"text":"x"}})).unwrap();
-        assert_eq!(c, "(${'goals::Goal:g'}) = Goal('text': 'x')");
+        assert_eq!(c, "(${'goals::Goal:g'}) = Goal(text: 'x')");
         let c = code("entity_create", &json!({"spec":"Note:n1","props":{"text":"x"}})).unwrap();
-        assert_eq!(c, "(${'Note:n1'}) = Note('text': 'x')");
+        assert_eq!(c, "(${'Note:n1'}) = Note(text: 'x')");
         let c = code("entity_create", &json!({"spec":"membrane::Chat:main:message:m","props":{"text":"x"}})).unwrap();
-        assert_eq!(c, "(${'membrane::Chat:main:message:m'}) = Chat('text': 'x')");
+        assert_eq!(c, "(${'membrane::Chat:main:message:m'}) = Chat(text: 'x')");
+    }
+
+    #[test]
+    fn entity_create_names_its_properties_bare_and_refuses_a_name_that_is_not_one() {
+        let c = code("entity_create", &json!({"spec":"goals::Goal:g","props":{"text":"the user's","max_plans":6}})).unwrap();
+        assert_eq!(c, "(${'goals::Goal:g'}) = Goal(text: 'the user\\'s', max_plans: 6)");
+        assert!(code("entity_create", &json!({"spec":"Note:n","props":{"a b":"x"}})).is_err());
     }
 }
