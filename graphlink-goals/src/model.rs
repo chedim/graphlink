@@ -43,7 +43,7 @@ pub struct ToolBroker {
     next: AtomicU64,
 }
 
-struct ModelJob { id: u64, rid: String, ns: String, body: J, sent: bool, nodes: Vec<String>, at: Instant }
+struct ModelJob { id: u64, rid: String, ns: String, body: J, sent: bool, nodes: Vec<String> }
 
 /// What a model call needs of the link: send ops, read a value the seat published. `Peer` is one; a test is another.
 pub trait ModelLink {
@@ -58,7 +58,7 @@ impl ModelLink for Peer {
 /// How long a connector may take to answer a round (curl's own bound is 300 s).
 const CONNECTOR_WAIT: Duration = Duration::from_secs(330);
 
-struct Job { id: u64, code: String, query: Option<String>, sent: bool, at: Instant }
+struct Job { id: u64, code: String, query: Option<String>, sent: bool }
 
 impl ToolBroker {
     pub fn new() -> ToolBroker { let seed = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(1); ToolBroker { jobs: Mutex::new(Vec::new()), done: Mutex::new(HashMap::new()), models: Mutex::new(Vec::new()), model_done: Mutex::new(HashMap::new()), model_cv: Condvar::new(), cv: Condvar::new(), next: AtomicU64::new(seed) } }
@@ -66,7 +66,7 @@ impl ToolBroker {
     /// Run one Clifflet over GraphLink and wait for its `result` (the seat's Clifflet runner).
     pub fn call(&self, code: &str) -> Result<String, String> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        self.jobs.lock().unwrap_or_else(|e| e.into_inner()).push(Job { id, code: code.to_string(), query: None, sent: false, at: Instant::now() });
+        self.jobs.lock().unwrap_or_else(|e| e.into_inner()).push(Job { id, code: code.to_string(), query: None, sent: false });
         let deadline = Instant::now() + Duration::from_secs(120);
         let mut done = self.done.lock().unwrap_or_else(|e| e.into_inner());
         loop {
@@ -83,7 +83,7 @@ impl ToolBroker {
     /// entity_query: write the SQL to a Query node and read its getter `rows` over GraphLink.
     pub fn call_query(&self, sql: &str) -> Result<String, String> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        self.jobs.lock().unwrap_or_else(|e| e.into_inner()).push(Job { id, code: String::new(), query: Some(sql.to_string()), sent: false, at: Instant::now() });
+        self.jobs.lock().unwrap_or_else(|e| e.into_inner()).push(Job { id, code: String::new(), query: Some(sql.to_string()), sent: false });
         let deadline = Instant::now() + Duration::from_secs(120);
         let mut done = self.done.lock().unwrap_or_else(|e| e.into_inner());
         loop {
@@ -101,7 +101,7 @@ impl ToolBroker {
     /// One model call, to a connector peer: the request nodes are written over the link by the bridge (`service`), and this waits for the connector's answer (`<turn>-<round>` is `rid`).
     pub fn call_model(&self, ns: &str, rid: &str, body: &J) -> Result<Reply, String> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        self.models.lock().unwrap_or_else(|e| e.into_inner()).push(ModelJob { id, rid: rid.to_string(), ns: ns.to_string(), body: body.clone(), sent: false, nodes: Vec::new(), at: Instant::now() });
+        self.models.lock().unwrap_or_else(|e| e.into_inner()).push(ModelJob { id, rid: rid.to_string(), ns: ns.to_string(), body: body.clone(), sent: false, nodes: Vec::new() });
         let deadline = Instant::now() + CONNECTOR_WAIT;
         let mut done = self.model_done.lock().unwrap_or_else(|e| e.into_inner());
         loop {
@@ -128,7 +128,6 @@ impl ToolBroker {
                 link.send(wr(pre, "p"))?;
                 link.send(wr(trigger, "t"))?;
                 j.sent = true;
-                j.at = Instant::now();
                 continue;
             }
             let said = link.read(&graphlink_core::connector::request_node(&j.rid), "answer")?;

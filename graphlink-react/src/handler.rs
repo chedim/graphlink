@@ -1410,19 +1410,3 @@ pub fn turn_caps(woke: &str) -> (usize, f64) {
 pub fn turn_cap_hit(rounds: usize, age_s: f64, cap_rounds: usize, cap_s: f64) -> bool {
     rounds > 0 && (age_s > cap_s || rounds >= cap_rounds)
 }
-
-/// The curl deadline for one door call: the seat may HOLD the reply for up to the call's own `wait` (a read of a
-/// running Process waits that long), so the curl must outlive it; a call without a wait gets the plain 60 s.
-fn door_max_time(wait: f64) -> u64 { (wait.max(0.0).ceil() as u64 + 20).max(60) }
-
-#[cfg(test)]
-mod door_time_tests {
-    use super::door_max_time;
-    #[test]
-    fn the_door_call_outlives_a_held_read() {
-        assert_eq!(door_max_time(0.0), 60);
-        assert_eq!(door_max_time(30.0), 60);
-        assert_eq!(door_max_time(60.0), 80);
-        assert_eq!(door_max_time(300.0), 320);
-    }
-}
