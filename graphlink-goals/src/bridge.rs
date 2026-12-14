@@ -98,14 +98,32 @@ impl Bridge {
             let rows = lock(&self.state).rows();
             if let Some(idx) = rows.get("goals::Index:main") {
                 let ids = idx.get("ids").cloned().unwrap_or(J::Array(vec![]));
-                let summary = idx.get("summary").cloned().unwrap_or(J::Array(vec![]));
-                let goals: Vec<J> = lock(&self.state).goals.iter().map(|(k, g)| serde_json::json!({
-                    "id": k, "text": g.text, "status": g.status, "parked": g.parked,
-                    "plan_calls": g.plan_calls, "replan": g.replan.clone(), "report": g.report.clone()
-                })).collect();
-                let sig = (format!("{ids}{summary}"), goals.iter().map(|g| g.to_string()).collect::<Vec<_>>().join("|"));
+                let (summary, goals, tasks, active): (J, Vec<J>, Vec<J>, Vec<J>) = {
+                    let st = lock(&self.state);
+                    // Keep the snapshot small enough for a single entity_read: only the open goals and their
+                    // tasks; ids still names every goal. Closed goals are history, not current work.
+                    let open: std::collections::HashSet<&String> = st.goals.iter().filter(|(_, g)| g.status == "open").map(|(k, _)| k).collect();
+                    let summary = J::Array(st.goals.iter().filter(|(k, _)| open.contains(k)).map(|(k, g)| J::String(format!("{} [{}] {}", k, g.status, g.text.chars().take(80).collect::<String>()))).collect());
+                    let goals = st.goals.iter().filter(|(k, _)| open.contains(k)).map(|(k, g)| serde_json::json!({
+                        "id": k, "text": g.text, "status": g.status, "parked": g.parked,
+                        "has_plan": g.plan.is_some(), "max_plans": g.max_plans,
+                        "plan_calls": g.plan_calls, "replan": g.replan.clone(), "report": g.report.clone()
+                    })).collect();
+                    let tasks = st.tasks.iter().filter(|(_, t)| open.contains(&t.goal)).map(|(eid, t)| serde_json::json!({
+                        "id": eid, "goal": t.goal, "key": t.key, "title": t.title,
+                        "status": t.status, "runs": t.runs, "started_ts": t.started_ts,
+                        "ended_ts": t.ended_ts, "receipt": t.receipt
+                    })).collect();
+                    let active = st.tasks.iter().filter(|(_, t)| matches!(t.status.as_str(), "running" | "owed"))
+                        .map(|(eid, _)| J::String(eid.clone())).collect();
+                    (summary, goals, tasks, active)
+                };
+                let sig = (format!("{ids}{summary}"), format!("{}|{}|{}", goals.iter().map(|g| g.to_string()).collect::<Vec<_>>().join("|"), tasks.iter().map(|t| t.to_string()).collect::<Vec<_>>().join("|"), active.iter().map(|a| a.to_string()).collect::<Vec<_>>().join("|")));
                 if self.state_sig.as_ref() != Some(&sig) {
-                    let state = J::Object([("ids".into(), ids), ("summary".into(), summary), ("goals".into(), J::Array(goals))].into_iter().collect());
+                    let state = J::Object([
+                        ("ids".into(), ids), ("summary".into(), summary), ("goals".into(), J::Array(goals)),
+                        ("tasks".into(), J::Array(tasks)), ("active".into(), J::Array(active)),
+                    ].into_iter().collect());
                     let op = Op::Wr { wid: format!("state-{now}"), id: "membrane::GoalState:main".into(), prop: "state".into(), value: state };
                     if let Err(e) = self.peer.send_ops(vec![op]) { self.warn("state", &format!("cannot publish the goal state to the seat: {e}")); }
                     self.state_sig = Some(sig);
