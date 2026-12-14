@@ -498,29 +498,35 @@ impl State {
     /// Returns whether the goal map changed.
     pub fn sync_default(&mut self, now: f64) -> Result<bool, String> {
         let other = self.goals.iter().any(|(k, g)| k != DEFAULT_GOAL && g.status == "open" && !g.parked);
-        if other {
-            if self.goals.contains_key(DEFAULT_GOAL) { self.delete_goal(DEFAULT_GOAL)?; return Ok(true); }
-            return Ok(false);
-        }
-        let has_tasks = self.tasks.values().any(|t| t.goal == DEFAULT_GOAL);
         if let Some(g) = self.goals.get_mut(DEFAULT_GOAL) {
-            if g.status != "open" || g.parked || has_tasks {
-                self.goals.remove(DEFAULT_GOAL);
+            if other {
+                if !g.parked { g.parked = true; g.tell = None; return Ok(true); }
+                return Ok(false);
+            }
+            if g.parked {
+                // Unpause a fresh idle period: clear the old work and let the planner plan again.
+                g.parked = false;
+                g.status = "open".into();
+                g.max_plans = Some(2);
+                g.plan_calls = 0;
+                g.plan = None; g.plan_result = None; g.plan_prompt = None; g.plan_msg = None;
+                g.plan_asked_ts = None; g.plan_called = None; g.idled = None; g.replan = None; g.planned_replan = None;
+                g.claim = None; g.report = None; g.reported_ts = None; g.reported_graph = None; g.report_handled_ts = None;
+                g.tell = Some(format!("{} What should I work on?", DEFAULT_TEXT));
                 self.tasks.retain(|_, t| t.goal != DEFAULT_GOAL);
                 self.waits.retain(|_, w| w.goal != DEFAULT_GOAL);
                 self.decisions.retain(|_, d| d.goal != DEFAULT_GOAL);
                 self.results.retain(|_, r| r.goal != goal_eid(DEFAULT_GOAL));
-                self.goals.insert(DEFAULT_GOAL.into(), Goal {
-                    text: DEFAULT_TEXT.into(), status: "open".into(), parked: false, at: now,
-                    tell: Some(format!("{} What should I work on?", DEFAULT_TEXT)), ..Default::default()
-                });
                 return Ok(true);
             }
+            if g.status != "open" { g.status = "open".into(); g.at = now; return Ok(true); }
+            if g.max_plans != Some(2) { g.max_plans = Some(2); return Ok(true); }
             return Ok(false);
         }
+        let parked = other;
         self.goals.insert(DEFAULT_GOAL.into(), Goal {
-            text: DEFAULT_TEXT.into(), status: "open".into(), parked: false, at: now,
-            tell: Some(format!("{} What should I work on?", DEFAULT_TEXT)), ..Default::default()
+            text: DEFAULT_TEXT.into(), status: "open".into(), parked, max_plans: Some(2), at: now,
+            tell: if parked { None } else { Some(format!("{} What should I work on?", DEFAULT_TEXT)) }, ..Default::default()
         });
         Ok(true)
     }
@@ -539,7 +545,6 @@ impl State {
     }
 
     fn reflex(&mut self, goal: &str, now: f64) -> bool {
-        if goal == DEFAULT_GOAL { return false }
         let Some(g) = self.goals.get(goal) else { return false };
         if g.status != "open" || g.parked || g.text.trim().is_empty() { return false }
         if self.plan_pending(goal) || self.moving(goal, now) || self.capped(goal) { return false }
@@ -550,7 +555,6 @@ impl State {
     }
 
     fn call_planner(&mut self, goal: &str, now: f64) -> bool {
-        if goal == DEFAULT_GOAL { return false }
         if let Some(g) = self.goals.get(goal) { if g.status != "open" || g.parked { return false } }
         if !self.plan_pending(goal) || self.capped(goal) { return false }
         let Some(g) = self.goals.get(goal) else { return false };
@@ -785,7 +789,7 @@ impl State {
     pub fn pump(&mut self, size: u32) -> Result<Option<String>, String> {
         let busy = self.tasks.values().filter(|t| t.status == "running").count() as u32;
         if busy >= size { return Ok(None); }
-        let next = self.tasks.iter().filter(|(_, t)| t.status == "owed").map(|(e, _)| e.clone()).next();
+        let next = self.tasks.iter().filter(|(_, t)| t.status == "owed" && self.goals.get(&t.goal).map_or(true, |g| g.status == "open" && !g.parked)).map(|(e, _)| e.clone()).next();
         match next {
             Some(e) => { self.take(&e)?; Ok(Some(e)) }
             None => Ok(None),
@@ -1420,10 +1424,10 @@ mod tests {
         assert!(!s.tasks.values().any(|t| t.goal == DEFAULT_GOAL), "the default goal is a restatement, not work");
         s.apply("goals::Goal:real", "create", &json!({"text": "do real work"})).unwrap();
         assert!(s.sync_default(now()).unwrap());
-        assert!(!s.goals.contains_key(DEFAULT_GOAL), "a real open goal supersedes the default");
+        assert!(s.goals.contains_key(DEFAULT_GOAL) && s.goals[DEFAULT_GOAL].parked, "a real open goal pauses the default");
         s.apply("goals::Goal:real", "close", &json!(true)).unwrap();
         assert!(s.sync_default(now()).unwrap());
-        assert!(s.goals.contains_key(DEFAULT_GOAL), "it returns when the real goal closes");
+        assert!(s.goals.contains_key(DEFAULT_GOAL) && !s.goals[DEFAULT_GOAL].parked, "it resumes when the real goal closes");
     }
 
 }
