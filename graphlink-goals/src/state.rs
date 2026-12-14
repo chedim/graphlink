@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 pub const NS: &str = "goals";
 pub const DEFAULT_GOAL: &str = "default";
-pub const DEFAULT_TEXT: &str = "Follow the doctrine goals";
+pub const DEFAULT_TEXT: &str = "Follow the doctrine goals: maintain and improve your connection with the person; represent the person in cyberspace within the authority they give you; protect the person and their systems; maintain and preserve a model of the person; maintain and improve your system; keep your scripts, packs and banner healthy; vary how you act and answer. The person comes first in a main turn.";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct State {
@@ -254,7 +254,7 @@ impl State {
         if !other {
             if let Some(g) = state.goals.get_mut(DEFAULT_GOAL) {
                 if g.status == "open" && !g.parked && g.tell.is_none() {
-                    g.tell = Some("No active goal. What should I work on? Tell me the next goal.".into());
+                    g.tell = Some(format!("{} What should I work on?", DEFAULT_TEXT));
                     state.save()?;
                 }
             }
@@ -504,34 +504,26 @@ impl State {
         }
         let has_tasks = self.tasks.values().any(|t| t.goal == DEFAULT_GOAL);
         if let Some(g) = self.goals.get_mut(DEFAULT_GOAL) {
-            if g.status != "open" || g.parked || !has_tasks {
-                // A fresh idle period: reopen the sentinel and give it a real self-improvement plan.
+            if g.status != "open" || g.parked || has_tasks {
                 self.goals.remove(DEFAULT_GOAL);
                 self.tasks.retain(|_, t| t.goal != DEFAULT_GOAL);
                 self.waits.retain(|_, w| w.goal != DEFAULT_GOAL);
                 self.decisions.retain(|_, d| d.goal != DEFAULT_GOAL);
                 self.results.retain(|_, r| r.goal != goal_eid(DEFAULT_GOAL));
-                let plan = default_self_plan();
-                let mut g = Goal { text: DEFAULT_TEXT.into(), status: "open".into(), parked: false, at: now,
-                    plan: Some(serde_json::to_value(&plan).unwrap_or(J::Null)), plan_calls: 1,
-                    plan_result: Some(json!({"ok": true})),
-                    tell: Some("No active goal. What should I work on? Tell me the next goal.".into()), ..Default::default() };
-                self.goals.insert(DEFAULT_GOAL.into(), g);
-                self.apply_plan(DEFAULT_GOAL, &plan)?;
+                self.goals.insert(DEFAULT_GOAL.into(), Goal {
+                    text: DEFAULT_TEXT.into(), status: "open".into(), parked: false, at: now,
+                    tell: Some(format!("{} What should I work on?", DEFAULT_TEXT)), ..Default::default()
+                });
                 return Ok(true);
             }
             return Ok(false);
         }
-        let plan = default_self_plan();
-        let g = Goal { text: DEFAULT_TEXT.into(), status: "open".into(), parked: false, at: now,
-            plan: Some(serde_json::to_value(&plan).unwrap_or(J::Null)), plan_calls: 1,
-            plan_result: Some(json!({"ok": true})),
-            tell: Some("No active goal. What should I work on? Tell me the next goal.".into()), ..Default::default() };
-        self.goals.insert(DEFAULT_GOAL.into(), g);
-        self.apply_plan(DEFAULT_GOAL, &plan)?;
+        self.goals.insert(DEFAULT_GOAL.into(), Goal {
+            text: DEFAULT_TEXT.into(), status: "open".into(), parked: false, at: now,
+            tell: Some(format!("{} What should I work on?", DEFAULT_TEXT)), ..Default::default()
+        });
         Ok(true)
     }
-
     /// One beat of goalgraph's reflex and planner: an idle goal asks for a plan, and a pending reason calls the planner
     /// once (goalgraph's `reflex-plan` / `call-planner`). The model turn runs outside; `planner_reply` lands its answer.
     pub fn tick(&mut self, now: f64) -> Result<(), String> {
@@ -1006,12 +998,6 @@ impl State {
 
 fn task_eid_key(goal: &str, key: &str) -> String { format!("{NS}::Task:{goal}:{key}") }
 
-fn default_self_plan() -> Plan {
-    Plan { tasks: vec![
-        TaskSpec { key: "memory".into(), title: Some("Improve the memory".into()), detail: Some("Read `Pack:Memo.core` props [text] with entity_read, and `membrane::GoalState:main` props [state] with entity_read (do NOT use entity_query kind:GoalState: it is a root row, not a c_field class). Then write ONE concrete, true improvement to `Pack:Memo.core` text with entity_write {spec: Pack:Memo.core, prop: text, value: <the full pack text with your added getter>} without deleting the record. End DONE with the receipt.".into()), text: None, after: vec![], blocks: vec![], parent: None, redo: false },
-        TaskSpec { key: "system".into(), title: Some("Improve the system".into()), detail: Some("Read `Peers:seat` props [up, mind] with entity_read (it has NO text prop), `membrane::Banner:admin:main` props [text], and `Pack:Memo.core` props [text]. Identify ONE concrete issue in the seat/default goal/doctrine. If there is a safe fix, apply it; otherwise finish DONE with the findings and 'no safe change' — do not invent a missing text prop and do not get STUCK for lack of a record. A write to Pack:Memo.core text is optional only if you actually have a true improvement.".into()), text: None, after: vec![], blocks: vec![], parent: None, redo: false },
-    ], waits: vec![], cards: vec![], drop: vec![] }
-}
 
 fn default_plan() -> Plan {
     Plan { tasks: vec![
@@ -1431,7 +1417,7 @@ mod tests {
         assert!(s.sync_default(now()).unwrap());
         assert!(s.goals.contains_key(DEFAULT_GOAL), "the solicitation is the only goal");
         assert_eq!(s.goals[DEFAULT_GOAL].text, DEFAULT_TEXT);
-        assert!(s.tasks.values().any(|t| t.goal == DEFAULT_GOAL), "the default goal carries a self-improvement plan");
+        assert!(!s.tasks.values().any(|t| t.goal == DEFAULT_GOAL), "the default goal is a restatement, not work");
         s.apply("goals::Goal:real", "create", &json!({"text": "do real work"})).unwrap();
         assert!(s.sync_default(now()).unwrap());
         assert!(!s.goals.contains_key(DEFAULT_GOAL), "a real open goal supersedes the default");
