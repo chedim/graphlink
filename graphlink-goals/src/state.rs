@@ -528,7 +528,10 @@ impl State {
                 return Ok(true);
             }
             if g.max_plans.is_some() { g.max_plans = None; }
-            if !self.tasks.values().any(|t| t.goal == DEFAULT_GOAL) || g.plan.is_none() {
+            let has_default = self.tasks.values().any(|t| t.goal == DEFAULT_GOAL);
+            let active = self.tasks.values().any(|t| t.goal == DEFAULT_GOAL && matches!(t.status.as_str(), "owed" | "running"));
+            // An idle background goal keeps working: when its fixed plan has ended, start the next pass.
+            if !has_default || g.plan.is_none() || !active {
                 self.tasks.retain(|_, t| t.goal != DEFAULT_GOAL);
                 self.waits.retain(|_, w| w.goal != DEFAULT_GOAL);
                 self.decisions.retain(|_, d| d.goal != DEFAULT_GOAL);
@@ -537,6 +540,8 @@ impl State {
                 g.plan = Some(serde_json::to_value(&plan).unwrap_or(J::Null));
                 g.plan_result = Some(json!({"ok": true}));
                 g.plan_calls = 1;
+                g.replan = None;
+                g.idled = None;
                 self.apply_plan(DEFAULT_GOAL, &plan)?;
                 return Ok(true);
             }
