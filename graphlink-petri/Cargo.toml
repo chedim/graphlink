@@ -1,0 +1,23 @@
+[package]
+name = "graphlink-petri"
+version.workspace = true
+edition.workspace = true
+description = "graphlink-petri: a petri dish (funclets that compete for objects by their number of copies) as a GraphLink peer; funclet text is cliffhanger expressions"
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+# the expression engine only (no seat, no store): funclet guards and values are c1f expressions
+cliffvm = { version = "0.5.13", default-features = false }
+graphlink-core = { workspace = true }
+graphlink-shm = { workspace = true }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+
+[[bin]]
+name = "graphlink-petri"
+path = "src/main.rs"
