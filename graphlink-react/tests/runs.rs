@@ -11,7 +11,7 @@ fn rd(cells: &HashMap<(String, String), J>) -> impl Fn(&str, &str) -> Option<J> 
 #[test]
 fn a_run_clifflet_that_has_answered_is_retired_once() {
     let mut runs = Runs::new();
-    runs.add("membrane::Cliff:mind:1".into());
+    runs.add("membrane::Cliff:mind:1".into(), Vec::new());
     let mut cells = HashMap::new();
     assert!(runs.step(&rd(&cells)).is_empty(), "no answer yet: nothing to retire");
     assert_eq!(runs.waiting(), 1);
@@ -26,7 +26,7 @@ fn a_run_clifflet_that_has_answered_is_retired_once() {
 #[test]
 fn a_run_clifflet_that_failed_is_retired_too() {
     let mut runs = Runs::new();
-    runs.add("membrane::Cliff:mind:2".into());
+    runs.add("membrane::Cliff:mind:2".into(), Vec::new());
     let mut cells = HashMap::new();
     cells.insert(("membrane::Cliff:mind:2".to_string(), "error".to_string()), json!("refused: no code"));
     let ops = runs.step(&rd(&cells));
@@ -36,7 +36,7 @@ fn a_run_clifflet_that_failed_is_retired_too() {
 #[test]
 fn several_clifflets_are_retired_each_when_it_answers_and_in_any_order() {
     let mut runs = Runs::new();
-    for n in 1..=3 { runs.add(format!("membrane::Cliff:mind:{n}")); }
+    for n in 1..=3 { runs.add(format!("membrane::Cliff:mind:{n}"), Vec::new()); }
     let mut cells = HashMap::new();
     cells.insert(("membrane::Cliff:mind:3".to_string(), "result".to_string()), json!(1));
     let ops = runs.step(&rd(&cells));

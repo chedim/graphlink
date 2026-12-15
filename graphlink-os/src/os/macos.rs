@@ -268,7 +268,7 @@ impl Source for Manifest {
         out.push(Node::new(observe::entity_id(ns, "About", "main"))
             .set("name", "graphlink-os")
             .set("note", "this peer maps the host's OS, read-only: Host:main, Cpu:main, Memory:main, Mount:<mount point>, Net:<interface>, Process:<pid>@<start>, Processes:all (each with observed_at and source)")
-            .set("classes", json!(["Host", "Cpu", "Memory", "Mount", "Net", "Process", "Processes", "Source"]))
+            .set("classes", json!(["Host", "Cpu", "Memory", "Mount", "Net", "Process", "Processes", "File", "Dir", "Source"]))
             .set("host", hostname())
             .meta("os:manifest", now));
     }

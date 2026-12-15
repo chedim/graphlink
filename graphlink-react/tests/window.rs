@@ -1,7 +1,7 @@
 //! What the mind shows the model (#1143): the seat's changes GROUPED by entity and then by cause, with the shell's answers on top, the
 //! CONVERSATION (both sides, so the mind sees its own answers and does not forget it replied), and the chat's "waiting" line. The chat's
 //! per-prop rows are not shown as changes (the conversation is context); the mind's own clifflets are neither a fresh change nor shown.
-use graphlink_react::handler::{already_answered, conversation_from, fresh, message_run, owed_from, person_messages, take_sends, visible, window, SYS};
+use graphlink_react::handler::{tools, wrap_literal, already_answered, conversation_from, fresh, message_run, owed_from, person_messages, turn_cap_hit, turn_caps, visible, wakes, window, window_capped, SYS};
 use serde_json::json;
 
 fn row(eid: &str, prop: &str, new: serde_json::Value, by: &str) -> serde_json::Value { json!({"eid": eid, "prop": prop, "new": new, "by": by, "seq": 1}) }
@@ -64,19 +64,6 @@ fn a_reactor_message_carries_a_semtext_body_like_any_message() {
 }
 
 #[test]
-fn every_answer_is_taken_out_of_the_runs_and_the_rest_kept() {
-    let mut runs = vec![
-        "membrane::Chat:main.send = 'Madrid.'\n('Banner:admin:main').words = 'x'".to_string(),
-        "membrane::Chat:main.send = 'second'".to_string(),
-    ];
-    let sends = take_sends(&mut runs);
-    assert_eq!(sends, vec!["'Madrid.'".to_string(), "'second'".to_string()], "EVERY send expression is taken (AIAO: one line answers the whole batch)");
-    assert_eq!(runs, vec!["('Banner:admin:main').words = 'x'".to_string()], "the send lines are dropped, the other lines kept, empty blocks gone");
-    let mut none = vec!["x = 1".to_string()];
-    assert!(take_sends(&mut none).is_empty(), "no send: nothing taken");
-}
-
-#[test]
 fn a_late_reactor_line_does_not_hide_a_newer_person_message_after_boot() {
     // A(10) closed by a reactor line(30); B(20) arrived while that answer was in flight, so the flat chat's `at` rule would also "close" B.
     // The reactor answers id-by-id: `person_messages` lists both, and the boot seed only covers the ones closed at boot.
@@ -93,6 +80,24 @@ fn a_late_reactor_line_does_not_hide_a_newer_person_message_after_boot() {
 }
 
 #[test]
+fn the_contract_tells_the_model_to_run_a_process_not_a_shell() {
+    assert!(SYS.contains("THERE IS NO SHELL"), "it says there is no shell: {SYS}");
+    assert!(SYS.contains("os::Process:") && SYS.contains("spawn") && SYS.contains("argv"), "it launches a Process by argv: {SYS}");
+    assert!(SYS.contains("never `sh -c`") && SYS.contains("never a shell string"), "it forbids a shell string: {SYS}");
+    assert!(!SYS.contains("Command:shell"), "no shell port: {SYS}");
+    assert!(SYS.contains("Help:c1f"), "it points to Help:c1f: {SYS}");
+    assert!(SYS.contains("never state output you have not seen"), "it forbids guessing output: {SYS}");
+}
+
+#[test]
+fn the_contract_tells_the_model_to_remember_by_writing_a_packs_text() {
+    assert!(SYS.contains("TO REMEMBER"), "it says how to remember: {SYS}");
+    assert!(SYS.contains("pack_write") && SYS.contains("pack_read"), "the memory tools are pack_write / pack_read: {SYS}");
+    assert!(SYS.contains("DEFINITIONS"), "a pack's text is c1f definitions: {SYS}");
+    assert!(SYS.contains("state is `error`"), "it fixes an errored pack: {SYS}");
+}
+
+#[test]
 fn the_chat_is_the_priority_at_the_top_of_the_one_window() {
     let one = window(&[], None, &[("e1".to_string(), "only".to_string())], &[]);
     assert!(one.contains("PRIORITY -- THE CHAT") && one.contains("message waiting: \"only\""), "the waiting chat is the priority, at the top: {one}");
@@ -100,6 +105,17 @@ fn the_chat_is_the_priority_at_the_top_of_the_one_window() {
     let withchange = vec![row("T:a", "x", json!(1), "w")];
     let w = window(&withchange, None, &[("e1".to_string(), "hi".to_string())], &[]);
     assert!(w.find("PRIORITY -- THE CHAT").unwrap() < w.find("-- T:a").unwrap(), "the chat comes before the changes in the same window: {w}");
+}
+
+#[test]
+fn the_waiting_chat_is_answered_by_the_program_value_not_a_removed_send_line() {
+    // reply-as-program: the reply is the program's LAST LINE. The window must NOT teach the removed `Chat:main.send` setter or a `<run>` block
+    // (a program that follows those builds no message -- the reply vanished and the person got nothing).
+    let w = window(&[], None, &[("e1".to_string(), "hi".to_string())], &[]);
+    assert!(w.contains("PRIORITY -- THE CHAT") && w.contains("message waiting"), "{w}");
+    assert!(!w.contains("membrane::Chat:main.send ="), "no executable send-write in the window: {w}");
+    assert!(!w.contains("<run>\n"), "no run block in the window: {w}");
+    assert!(w.contains("FINAL assistant message"), "it says the final assistant message is the reply: {w}");
 }
 
 #[test]
@@ -111,6 +127,23 @@ fn the_minds_own_writes_do_not_wake_it_but_a_receipt_does() {
 }
 
 #[test]
+fn the_minds_own_program_result_does_not_wake_it_but_a_real_change_does() {
+    // the mind's own program result (a clifflet) and its own banner write (writer link:mind) are NOT a fresh change...
+    let own_rows = vec![
+        row("membrane::Cliff:mind:777", "result", json!("Still good -- nothing new from you."), "cliff"),
+        row("Banner:admin:main", "words", json!("memo"), "link:mind"),
+    ];
+    assert!(!fresh(&own_rows, "link:mind"), "the mind's own result/write is not a fresh change");
+    // ...so with nothing waiting, no shell answer and no beat, it does NOT wake on its own program result -- the boop that answered the same message again.
+    assert!(!wakes(false, fresh(&own_rows, "link:mind"), false, false), "no wake on its own program result: no boop");
+    // but each real reason wakes it
+    assert!(wakes(true, false, false, false), "a waiting person message wakes it");
+    assert!(wakes(false, fresh(&[row("Command:build", "run_result", json!({"rc": 0}), "host:driver:command")], "link:mind"), false, false), "a driver's receipt wakes it");
+    assert!(wakes(false, false, true, false), "a shell answer wakes it");
+    assert!(wakes(false, false, false, true), "a fresh beat wakes it");
+}
+
+#[test]
 fn the_shells_answers_come_first_and_are_kept_whole_when_the_rows_are_clipped() {
     let big: Vec<_> = (0..60).map(|i| row(&format!("X:e{i}"), "text", json!("x".repeat(190)), "w")).collect();
     let w = window(&big, Some("-- shell: $ pwd\n-- exit code 0\n-- stdout:\n-- /tmp\n"), &[], &[]);
@@ -119,21 +152,41 @@ fn the_shells_answers_come_first_and_are_kept_whole_when_the_rows_are_clipped() 
 }
 
 #[test]
-fn the_contract_tells_the_model_how_to_run_a_command_and_to_wait_for_its_answer() {
-    assert!(SYS.contains("<sh>") && SYS.contains("</sh>"), "the contract names the shell block");
-    assert!(!SYS.contains("Channel:sh") && !SYS.contains("send_result"), "the seat's shell channel is not the model's shell any more");
-    assert!(SYS.contains("next window"), "it says the answer comes in the next window");
-    assert!(SYS.to_lowercase().contains("do not answer") || SYS.to_lowercase().contains("not answer the person"), "and not to answer the person before it has the output");
+fn the_contract_says_the_reply_is_plain_text_not_a_program() {
+    assert!(!SYS.contains("membrane::Chat:main.send ="), "no send line: {SYS}");
+    assert!(!SYS.contains("WHOLE REPLY IS ONE c1f PROGRAM"), "the reply is NOT one c1f program any more: {SYS}");
+    assert!(SYS.contains("ANSWER IN PLAIN TEXT"), "it says the reply is plain text: {SYS}");
+    assert!(SYS.contains("NO tool call"), "the reply is the assistant message with no tool call: {SYS}");
 }
 
 #[test]
-fn the_contract_says_you_are_the_graph_and_to_keep_continuity() {
-    assert!(SYS.contains("You are the dynamic graph that maps onto its environment"), "the 'you are the graph' statement: {SYS}");
-    assert!(SYS.contains("requests come and go, the graph stays"), "the graph outlasts the requests");
-    assert!(SYS.contains("maintain continuity") || SYS.contains("your continuity"), "the banner is for continuity");
-    assert!(SYS.contains("Process what changes on the graph and react to it"), "it reacts to the graph's changes");
-    assert!(SYS.contains("every message continues the conversation on the graph"), "the chat is the conversation on the graph");
-    assert!(SYS.contains("SPEAK TO THE PERSON UNPROMPTED"), "the doctrine lets the mind speak out of turn (when it has something worth saying)");
+fn the_contract_states_the_scripts_goals() {
+    for g in [
+        "maintain and improve your connection with the user",
+        "represent the user in cyberspace",
+        "protect the user and their systems",
+        "maintain and preserve a model of the user",
+        "keep your scripts, packs and banner healthy",
+        "never repeat the same reply",
+    ] {
+        assert!(SYS.contains(g), "the doctrine names the goal {g:?}: {SYS}");
+    }
+    assert!(SYS.contains("YOUR PURPOSE"), "the purpose is stated as such: {SYS}");
+    assert!(SYS.contains("WORK MOSTLY AS A GOAL ORCHESTRATOR"), "the main turn is an orchestrator: {SYS}");
+    assert!(SYS.contains("Do not run a multi-step task inline"), "it does not run the work inline: {SYS}");
+    assert!(SYS.contains("SELF-MODIFYING SEMANTIC SYMBIONT"), "the identity: {SYS}");
+    assert!(SYS.contains("never exfiltrate or expose their secrets"), "the protection bound: {SYS}");
+    assert!(SYS.contains("ask before an irreversible or destructive action"), "the action bound: {SYS}");
+    assert!(SYS.contains("model of the user is a first-class memory"), "the model of the user: {SYS}");
+}
+
+#[test]
+fn the_contract_says_you_are_memo_and_the_graph_is_your_memory() {
+    assert!(SYS.contains("You are Memo"), "the identity: {SYS}");
+    assert!(SYS.to_lowercase().contains("the graph is your memory"), "the graph is the memory: {SYS}");
+    assert!(SYS.contains("ACT THROUGH TOOLS"), "it acts through tools, not code: {SYS}");
+    assert!(SYS.contains("entity_write") && SYS.contains("entity_read"), "it names the entity tools: {SYS}");
+    assert!(SYS.contains("ChatMessage"), "the chat is on the graph: {SYS}");
 }
 
 #[test]
@@ -149,4 +202,48 @@ fn a_message_nobody_has_answered_stays_in_every_window_until_a_reply_follows() {
     assert!(!window(&[], None, &answered, &[]).to_lowercase().contains("waiting"), "nothing owed, nothing said");
     let after = owed_from(&[tri("membrane::Chat:main:message:r0", "at", json!(5.0)), tri("membrane::Chat:main:message:r0", "sent_by", json!("reactor")), tri(m, "at", json!(10.0)), tri(m, "text", json!("run uname"))]);
     assert_eq!(after, vec![(m.to_string(), "run uname".to_string())], "a person's later message is still owed");
+}
+
+#[test]
+fn the_tool_set_is_the_familiar_graph_tools() {
+    let names: Vec<String> = tools().iter().filter_map(|t| t["function"]["name"].as_str().map(str::to_string)).collect();
+    for n in ["entity_query", "entity_read", "entity_write", "pack_write", "pack_read", "entity_create", "entity_update", "entity_delete", "run_cliff"] {
+        assert!(names.iter().any(|x| x == n), "has {n}: {names:?}");
+    }
+    assert_eq!(names.len(), 9, "{names:?}");
+}
+
+#[test]
+fn wrap_literal_escapes_quotes_backslashes_and_newlines() {
+    assert_eq!(wrap_literal("a'b\\c\nd"), "'a\\'b\\\\c\\nd'");
+}
+
+#[test]
+fn a_non_person_turn_gets_a_smaller_window() {
+    let rows: Vec<serde_json::Value> = (0..10).map(|i| row(&format!("T:e{i}"), "x", json!(i), "w")).collect();
+    let w = window_capped(&rows, None, &[], &[], 6, 4000);
+    assert!(w.contains("-- T:e4\n") && !w.contains("-- T:e3\n"), "the newest 6 only: {w}");
+    assert!(w.contains("and 4 earlier entities, not shown"), "{w}");
+}
+
+#[test]
+fn the_doctrine_asks_for_short_chat_replies() {
+    assert!(SYS.contains("BE BRIEF"), "{SYS}");
+    assert!(SYS.contains("two short paragraphs"), "{SYS}");
+    assert!(SYS.contains("no status or memory/pack inventories"), "{SYS}");
+    assert_eq!(SYS.matches("Do not run a multi-step task inline").count(), 1, "the line is not duplicated");
+}
+
+#[test]
+fn a_person_turn_stops_tools_at_eight_rounds_or_seventy_five_seconds() {
+    assert_eq!(turn_caps("a person's message"), (8, 75.0));
+    assert_eq!(turn_caps("a change on the graph"), (3, 30.0));
+    let (rounds, secs) = turn_caps("a person's message");
+    assert!(!turn_cap_hit(0, 1000.0, rounds, secs), "round 0 is free");
+    assert!(!turn_cap_hit(7, 10.0, rounds, secs));
+    assert!(turn_cap_hit(8, 10.0, rounds, secs), "the 8th round ends the tool loop");
+    assert!(turn_cap_hit(1, 76.0, rounds, secs), "75 s ends the tool loop");
+    let (rounds, secs) = turn_caps("a change on the graph");
+    assert!(turn_cap_hit(3, 0.0, rounds, secs), "3 rounds for a non-person turn");
+    assert!(turn_cap_hit(1, 31.0, rounds, secs), "30 s for a non-person turn");
 }

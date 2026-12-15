@@ -18,7 +18,9 @@ pub fn run(cfg: &Serve) -> Result<(), String> {
         let token = std::fs::read_to_string(path).map_err(|e| format!("cannot read the token file {path}: {e}"))?;
         peer = peer.with_token(token.trim().to_string());   // never printed
     }
-    let mut bridge = Bridge::new(peer, &cfg.ns, os::sources(cfg.max_procs)).with_shell_cap(cfg.shell_cap).with_line_timeout(Duration::from_secs_f64(cfg.line_timeout_s));
+    let mut sources = os::sources(cfg.max_procs);
+    if !cfg.fs_roots.is_empty() { sources.push(Box::new(crate::os::fs::Fs::new(cfg.fs_roots.clone()))); }
+    let mut bridge = Bridge::new(peer, &cfg.ns, sources).with_shell_cap(cfg.shell_cap).with_line_timeout(Duration::from_secs_f64(cfg.line_timeout_s));
     eprintln!("graphlink-os: serving {} as {} (host {})", cfg.peer, cfg.ns, os::hostname());
     loop {
         bridge.tick(now_s())?;

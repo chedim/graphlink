@@ -106,7 +106,7 @@ static PARENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(
 /// a pause between polls; a bridge told to die with its parent ends here, once the parent is gone (a process whose parent ends is handed to another: its parent id changes)
 fn nap() {
     let want = PARENT.load(std::sync::atomic::Ordering::Relaxed);
-    if want != 0 && std::os::unix::process::parent_id() != want { exit(0); }
+    if want != 0 && std::os::unix::process::parent_id() != want { eprintln!("graphlink-bridge: parent gone (want {want}, have {})", std::os::unix::process::parent_id()); exit(0); }
     std::thread::sleep(Duration::from_millis(5));
 }
 
@@ -345,7 +345,7 @@ pub fn run() {
             }
         };
         match verdict {
-            Ok(ns) => break (tcp, link, ns, early),
+            Ok(ns) => { eprintln!("graphlink-bridge: remote {ns} hello accepted"); break (tcp, link, ns, early) }
             Err(why) if cfg.listen => { eprintln!("graphlink-bridge: {why}"); }
             Err(why) => fail(&why),
         }
@@ -363,11 +363,13 @@ pub fn run() {
     if let Some(t) = &seat_token { seat = seat.with_token(t.clone()); }
     let _ = ctl.send(&seat.open());
     let (events, reply) = seat.receive(seat_hello);
+    eprintln!("graphlink-bridge: seat hello events: {events:?}");
     if let Some(r) = reply { let _ = ctl.send(&r); }
     let mut to_remote: Vec<Op> = vec![];
     let mut to_seat: Vec<Op> = vec![];
+    for e in &events { if let Event::Failed { why } | Event::Closed { why } = e { eprintln!("graphlink-bridge: seat hello answer: closed/failed: {why}"); } }
     let mut done = events.iter().any(|e| matches!(e, Event::Failed { .. } | Event::Closed { .. }));
-    if from_remote(early, &remote_ns, &wire, &mut table, &mut subs, &mut to_seat, &mut to_remote) { done = true; }
+    if from_remote(early, &remote_ns, &wire, &mut table, &mut subs, &mut to_seat, &mut to_remote) { eprintln!("graphlink-bridge: remote early close"); done = true; }
 
     while !done {
         // what the seat asks
@@ -382,19 +384,19 @@ pub fn run() {
                     }
                     Event::Op(Op::Res { wid, refused }) => to_remote.push(Op::Res { wid, refused }),
                     Event::Op(op @ (Op::Sub { .. } | Op::Unsub { .. } | Op::Read { .. } | Op::Query { .. } | Op::Resync { .. } | Op::Pause { .. })) => to_remote.push(op),
-                    Event::Failed { .. } | Event::Closed { .. } => done = true,
+                    Event::Failed { why } | Event::Closed { why } => { eprintln!("graphlink-bridge: seat link closed: {why}"); done = true }
                     _ => {}
                 }
             }
         }
-        if ctl.is_closed() { done = true; }
+        if ctl.is_closed() { eprintln!("graphlink-bridge: seat ctl closed"); done = true; }
         // what the remote says
         while let Ok(Some(f)) = tcp.recv() {
             let (events, reply) = remote.receive(f);
             if let Some(r) = reply { let _ = tcp.send(&r); }
-            if from_remote(events, &remote_ns, &wire, &mut table, &mut subs, &mut to_seat, &mut to_remote) { done = true; }
+            if from_remote(events, &remote_ns, &wire, &mut table, &mut subs, &mut to_seat, &mut to_remote) { eprintln!("graphlink-bridge: remote link closed"); done = true; }
         }
-        if tcp.is_closed() { done = true; }
+        if tcp.is_closed() { eprintln!("graphlink-bridge: remote tcp closed"); done = true; }
         // reclaiming slots (docs/shared-memory.md, section 4b): read the count of the seat's removals BEFORE the pass that reads what the remote subscribed to, and
         // say it has been seen after; and give this table's Gone slots the seat has acknowledged to the cells that wait for one
         let seen = Reclaim::before(&reader);
@@ -403,6 +405,7 @@ pub fn run() {
         if !table.pending.is_empty() { table.retry(); }
         if !to_remote.is_empty() { if let Ok(f) = remote.send(std::mem::take(&mut to_remote)) { let _ = tcp.send(&f); } }
         if !to_seat.is_empty() { if let Ok(f) = seat.send(std::mem::take(&mut to_seat)) { let _ = ctl.send(&f); } }
+        if done { eprintln!("graphlink-bridge: session done; sending bye and exiting"); }
         if !done { nap(); }
     }
 

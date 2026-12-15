@@ -25,6 +25,8 @@ pub fn curl_config(url: &str, key: Option<&str>, body_file: &str) -> String {
     let mut c = String::new();
     c.push_str(&format!("url = {}\nrequest = \"POST\"\n", quoted(url)));
     c.push_str("header = \"Content-Type: application/json\"\nheader = \"Accept: text/event-stream\"\nheader = \"Expect:\"\n");
+    // the endpoint's app attribution: OpenRouter (and others) read the app name from X-Title and the referer from HTTP-Referer
+    c.push_str("header = \"HTTP-Referer: https://chedim.github.io/babyseat/\"\nheader = \"X-Title: babyseat\"\n");
     if let Some(k) = key { c.push_str(&format!("header = {}\n", quoted(&format!("Authorization: Bearer {k}")))); }
     c.push_str(&format!("data-binary = {}\n", quoted(&format!("@{body_file}"))));
     // A CALL MUST NOT HANG THE MIND: connect-timeout bounds the connection, max-time the whole call (a stalled endpoint, a model that never answers). Without it one hung call froze the loop and every turn stayed "running".
@@ -53,7 +55,8 @@ fn pump<R: std::io::Read + Send + 'static>(r: R, tx: Sender<Ev>, wrap: fn(String
 
 static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-pub struct Run { pub child: Child, pub rx: Receiver<Ev>, dir: PathBuf }
+/// A call in flight: a curl (`child`), or a connector peer's answer (`child` is `None`: the handler feeds `rx` from the peer's nodes, nothing is spawned).
+pub struct Run { pub child: Option<Child>, pub rx: Receiver<Ev>, dir: Option<PathBuf> }
 
 impl Run {
     pub fn spawn(curl_bin: &str, url: &str, key: Option<&str>, body: &str) -> Result<Run, String> {
@@ -72,11 +75,29 @@ impl Run {
         let (tx, rx) = channel();
         pump(child.stdout.take().expect("piped"), tx.clone(), Ev::Out);
         pump(child.stderr.take().expect("piped"), tx, Ev::Err);
-        Ok(Run { child, rx, dir })
+        Ok(Run { child: Some(child), rx, dir: Some(dir) })
+    }
+
+    /// A call that is answered by a connector peer: no process, no folder; whoever holds the sender says what the call said (`Out` lines, then `Closed` twice).
+    pub fn detached() -> (Run, Sender<Ev>) {
+        let (tx, rx) = channel();
+        (Run { child: None, rx, dir: None }, tx)
     }
 
     /// SIGTERM, never SIGKILL.
-    pub fn term(&self) { unsafe { libc::kill(self.child.id() as i32, libc::SIGTERM); } }
+    pub fn term(&self) { if let Some(c) = &self.child { unsafe { libc::kill(c.id() as i32, libc::SIGTERM); } } }
 }
 
-impl Drop for Run { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.dir); } }
+impl Drop for Run { fn drop(&mut self) { if let Some(d) = &self.dir { let _ = std::fs::remove_dir_all(d); } } }
+
+#[cfg(test)]
+mod tests {
+    use super::curl_config;
+    #[test]
+    fn the_call_identifies_the_app_to_the_endpoint() {
+        let c = curl_config("https://openrouter.ai/api/v1/chat/completions", Some("k"), "/tmp/b");
+        assert!(c.contains("header = \"X-Title: babyseat\""), "{c}");
+        assert!(c.contains("header = \"HTTP-Referer: https://chedim.github.io/babyseat/\""), "{c}");
+        assert!(c.contains("Authorization: Bearer k"), "the key still goes in the config: {c}");
+    }
+}
