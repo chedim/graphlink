@@ -1,11 +1,11 @@
-//! The turn of the bridge: the seat's chat messages arrive in the dish whole, the dish steps, and the peer says what it made as cells. The ONE thing written TO this peer is a funclet:
+//! The turn of the bridge: the seat's chat messages (its `Vm:<ns>.unprocessed` signal, as the reactor takes them) arrive in the dish whole, the dish steps, and the peer says what it made as cells. The ONE thing written TO this peer is a funclet:
 //! `<ns>::Dish:main.funclet = {id, patterns, guard?, lines, copies?}` (the model or the operator writes it; the data being interpreted is never written by the model: the seat's chat feeds it).
 //! Published: `<ns>::Recall:main.text` (what the funclets made of the messages: the reactor adds it to its window), `<ns>::Dish:main` (counts), `<ns>::Funclet:<id>` (`copies`, `lines`) and `<ns>::Pick:<n>`
 //! (the last picks with their candidates and their draw: the dice are replayable from the seed and the arrivals).
-use crate::feed::{arrivals, funclet_from, recall_text, MESSAGES, MESSAGE_PROPS};
+use crate::feed::{arrival_from_signal, funclet_from, recall_text};
 use crate::peer::Peer;
 use crate::{Dish, PICK_LOG};
-use graphlink_core::frame::{Op, Target};
+use graphlink_core::frame::Op;
 use graphlink_core::link::Event;
 use serde_json::{json, Value as J};
 use std::collections::{HashMap, HashSet};
@@ -16,6 +16,8 @@ pub struct Bridge {
     dish: Dish,
     seen: HashSet<String>,
     subscribed: bool,
+    /// the last signal consumed (acked, so the seat stops re-sending it)
+    acked: f64,
     recall_lines: usize,
     /// the value last published per (eid, prop): a cell is rewritten only when its value moved
     shown: HashMap<String, J>,
@@ -24,7 +26,7 @@ pub struct Bridge {
 
 impl Bridge {
     pub fn new(peer: Peer, ns: &str, seed: u64, recall_lines: usize) -> Bridge {
-        Bridge { peer, ns: ns.into(), dish: Dish::new(seed), seen: HashSet::new(), subscribed: false, recall_lines, shown: HashMap::new(), published: HashSet::new() }
+        Bridge { peer, ns: ns.into(), dish: Dish::new(seed), seen: HashSet::new(), subscribed: false, acked: 0.0, recall_lines, shown: HashMap::new(), published: HashSet::new() }
     }
     fn dish_eid(&self) -> String { format!("{}::Dish:main", self.ns) }
 
@@ -35,10 +37,16 @@ impl Bridge {
         // a (re)opened link is a fresh subscription
         if events.iter().any(|e| matches!(e, Event::Opened { .. })) { self.subscribed = false; self.shown.clear(); self.published.clear(); }
         if !self.subscribed {
-            self.peer.subscribe(Target::Prefix(MESSAGES.into()), Some(MESSAGE_PROPS.iter().map(|s| s.to_string()).collect()))?;
+            self.acked = 0.0;
+            self.peer.send(vec![Op::Signals { since: 0.0 }])?;   // from 0: the seat replays its retained unacked signals (at-least-once)
             self.subscribed = true;
         }
+        let mut top = self.acked;
         for e in &events {
+            if let Event::Op(Op::Signal { seq, eid, prop, value, .. }) = e {
+                if *seq > top { top = *seq; }
+                if let Some((id, props)) = arrival_from_signal(eid, prop, value, &self.ns, &mut self.seen) { self.dish.add_object(&id, props); }
+            }
             if let Event::Op(Op::Wr { wid, id, prop, value }) = e {
                 let refused = if *id == self.dish_eid() && prop == "funclet" {
                     funclet_from(value).and_then(|f| self.dish.try_add_funclet(f)).err()
@@ -46,7 +54,7 @@ impl Bridge {
                 self.peer.reply(wid, refused)?;
             }
         }
-        for (eid, props) in arrivals(&self.peer.scan(MESSAGES)?, &mut self.seen) { self.dish.add_object(&eid, props); }
+        if top > self.acked { self.acked = top; self.peer.send(vec![Op::Ack { seq: top }])?; }
         for r in self.dish.step() { if let Some(why) = r.error { eprintln!("graphlink-petri: funclet {} on {}: {why}", r.funclet, r.object); } }
         self.publish();
         if let Err(e) = self.peer.after(seen_before) { eprintln!("graphlink-petri: reclaiming slots: {e}"); }

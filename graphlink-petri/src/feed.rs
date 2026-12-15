@@ -4,8 +4,6 @@ use serde_json::{Map, Value as J};
 use std::collections::HashSet;
 
 pub const MESSAGES: &str = "membrane::Chat:main:message:";
-/// The props of a chat message the peer subscribes to (the seat publishes ONLY these as cells).
-pub const MESSAGE_PROPS: [&str; 3] = ["text", "sent_by", "at"];
 /// The fields every message arrives with; the recall leaves them out (they are in the chat already).
 const OWN: [&str; 4] = ["kind", "text", "by", "at"];
 
@@ -26,23 +24,19 @@ pub fn funclet_from(v: &J) -> Result<Funclet, String> {
     Ok(f)
 }
 
-/// The chat's cells (`(eid, prop, value)`) as the messages that have not arrived yet and have a text: `(eid, {kind: 'message', text, by, at})`. A message is a leaf under the prefix (its body has a colon).
-pub fn arrivals(scan: &[(String, String, J)], seen: &mut HashSet<String>) -> Vec<(String, Map<String, J>)> {
-    let mut msgs: std::collections::BTreeMap<&str, Map<String, J>> = Default::default();
-    for (eid, prop, val) in scan {
-        let Some(id) = eid.strip_prefix(MESSAGES) else { continue };
-        if id.is_empty() || id.contains(':') || seen.contains(eid) { continue; }
-        let m = msgs.entry(eid.as_str()).or_default();
-        match prop.as_str() { "text" => { m.insert("text".into(), val.clone()); } "sent_by" => { m.insert("by".into(), val.clone()); } "at" => { m.insert("at".into(), val.clone()); } _ => {} }
-    }
-    let mut out = Vec::new();
-    for (eid, mut m) in msgs {
-        if m.get("text").and_then(J::as_str).map_or(true, str::is_empty) { continue; }
-        m.insert("kind".into(), J::String("message".into()));
-        seen.insert(eid.to_string());
-        out.push((eid.to_string(), m));
-    }
-    out
+/// The seat's signal `Vm:<ns>.unprocessed` (the last PERSON message while it is unanswered, `{eid, text, sent_by, at}`: the chat is not a set of cells the seat can publish) as an arrival:
+/// `(eid, {kind: 'message', text, by, at})`. A signal is delivered at least once, so a message arrives once (`seen`). Anything else, an answered (null) value and a message without text are not arrivals.
+pub fn arrival_from_signal(eid: &str, prop: &str, value: &J, ns: &str, seen: &mut HashSet<String>) -> Option<(String, Map<String, J>)> {
+    if eid != format!("Vm:{ns}") || prop != "unprocessed" { return None; }
+    let id = value["eid"].as_str().filter(|s| !s.is_empty())?;
+    let text = value["text"].as_str().filter(|s| !s.is_empty())?;
+    if !seen.insert(id.to_string()) { return None; }
+    let mut m = Map::new();
+    m.insert("kind".into(), J::String("message".into()));
+    m.insert("text".into(), J::String(text.into()));
+    if let Some(by) = value["sent_by"].as_str() { m.insert("by".into(), J::String(by.into())); }
+    if let Some(at) = value.get("at").filter(|a| a.is_number()) { m.insert("at".into(), at.clone()); }
+    Some((id.to_string(), m))
 }
 
 /// What the funclets made of the arrivals, as lines for the reactor's window: each object that has a field of its own beyond what a message arrives with, `<id tail>: k: v, k: v`.

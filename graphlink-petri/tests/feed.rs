@@ -1,9 +1,7 @@
 //! The peer's pure edges: a funclet written as a dict, the chat's cells as arrivals, and the dish's result as the recall text.
-use graphlink_petri::feed::{arrivals, funclet_from, recall_text};
+use graphlink_petri::feed::{arrival_from_signal, funclet_from, recall_text};
 use graphlink_petri::{Dish, Funclet, Pattern};
-use serde_json::{json, Value as J};
-
-fn cell(eid: &str, prop: &str, v: J) -> (String, String, J) { (eid.into(), prop.into(), v) }
+use serde_json::json;
 
 #[test]
 fn a_funclet_is_one_dict_with_its_patterns_guard_lines_and_copies() {
@@ -19,29 +17,33 @@ fn a_funclet_is_one_dict_with_its_patterns_guard_lines_and_copies() {
 }
 
 #[test]
-fn whole_chat_messages_arrive_once_each_and_only_leaves_count() {
-    let scan = vec![
-        cell("membrane::Chat:main:message:100-a", "text", json!("hello Brenna")), cell("membrane::Chat:main:message:100-a", "sent_by", json!("person")), cell("membrane::Chat:main:message:100-a", "at", json!(100.0)),
-        cell("membrane::Chat:main:message:100-a:body", "text", json!("a body, not a message")),
-        cell("membrane::Chat:main:message:101-b", "text", json!("")),
-    ];
+fn a_person_message_arrives_from_the_seats_unprocessed_signal_once_however_often_it_is_sent() {
+    let v = json!({"eid": "membrane::Chat:main:message:100-a", "text": "hello Brenna", "sent_by": "person", "at": 100.0});
     let mut seen = std::collections::HashSet::new();
-    let got = arrivals(&scan, &mut seen);
-    assert_eq!(got.len(), 1, "the body is not a message and an empty text is not an arrival yet: {got:?}");
-    assert_eq!(got[0].0, "membrane::Chat:main:message:100-a");
-    assert_eq!(got[0].1["kind"], json!("message"));
-    assert_eq!(got[0].1["text"], json!("hello Brenna"));
-    assert_eq!(got[0].1["by"], json!("person"));
-    assert!(arrivals(&scan, &mut seen).is_empty(), "each message arrives once");
-    let later = vec![cell("membrane::Chat:main:message:101-b", "text", json!("now it has text"))];
-    assert_eq!(arrivals(&later, &mut seen).len(), 1, "the empty one arrives when its text does");
+    let (eid, props) = arrival_from_signal("Vm:petri", "unprocessed", &v, "petri", &mut seen).expect("an arrival");
+    assert_eq!(eid, "membrane::Chat:main:message:100-a");
+    assert_eq!(props["kind"], json!("message"));
+    assert_eq!(props["text"], json!("hello Brenna"));
+    assert_eq!(props["by"], json!("person"));
+    assert!(arrival_from_signal("Vm:petri", "unprocessed", &v, "petri", &mut seen).is_none(), "the signal is at-least-once: a message arrives once");
+}
+
+#[test]
+fn other_signals_other_peers_and_empty_values_are_not_arrivals() {
+    let v = json!({"eid": "membrane::Chat:main:message:1-x", "text": "hi", "sent_by": "person", "at": 1.0});
+    let mut seen = std::collections::HashSet::new();
+    assert!(arrival_from_signal("Vm:react", "unprocessed", &v, "petri", &mut seen).is_none(), "another peer's Vm");
+    assert!(arrival_from_signal("Vm:petri", "beat", &v, "petri", &mut seen).is_none(), "another getter");
+    assert!(arrival_from_signal("Vm:petri", "unprocessed", &json!(null), "petri", &mut seen).is_none(), "answered: the getter is null");
+    assert!(arrival_from_signal("Vm:petri", "unprocessed", &json!({"eid": "m:1", "text": ""}), "petri", &mut seen).is_none(), "no text yet");
+    assert!(arrival_from_signal("Vm:petri", "unprocessed", &json!({"eid": "", "text": "x"}), "petri", &mut seen).is_none(), "no id");
 }
 
 #[test]
 fn the_recall_is_what_funclets_made_of_the_messages_not_the_messages_again() {
     let mut d = Dish::new(1);
     d.add_funclet(Funclet::new("who", vec![Pattern { name: "m".into(), fields: vec!["text".into()] }], &["m.topic = 'greeting'", "m.heard = 1", "this"], 1));
-    let (_, props) = arrivals(&[cell("membrane::Chat:main:message:1-x", "text", json!("hi"))], &mut Default::default()).remove(0);
+    let (_, props) = arrival_from_signal("Vm:petri", "unprocessed", &json!({"eid": "membrane::Chat:main:message:1-x", "text": "hi", "sent_by": "person", "at": 1.0}), "petri", &mut Default::default()).unwrap();
     d.add_object("membrane::Chat:main:message:1-x", props);
     d.step();
     let r = recall_text(&d, 20);
