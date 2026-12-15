@@ -37,6 +37,16 @@ const DEFAULT_NAME: &str = "Bob";
 /// The subscriptions of the mind, each a prefix and the props it names (the seat publishes ONLY those as cells, and the feed shows only those): the chat's messages by the props the window needs
 /// and the owed check (a message is never retired, so every cell of it keeps its slot for ever), its own clifflets by the two cells it reads (they are retired once answered), the two the mind's
 /// name comes from (the setting a person writes and the seat's `seat_name` fact), its banner's `words` (the note it left for itself), and the ports' entities (their receipts wake it).
+pub const PETRI_RECALL_ID: &str = "petri::Recall:main";
+
+/// The window with the petri dish's recall in front of it (what the funclets made of the messages: the peer's `petri::Recall:main.text`), when there is some.
+pub fn with_petri(window: &str, petri: Option<&str>) -> String {
+    match petri.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) => format!("-- PETRI RECALL (what the dish made of the messages):\n{}\n{window}", clip(p, 1500)),
+        None => window.to_string(),
+    }
+}
+
 pub fn subscriptions(ns: &str) -> Vec<(String, Option<Vec<String>>)> {
     let names = |v: &[&str]| Some(v.iter().map(|x| x.to_string()).collect::<Vec<_>>());
     let mut s = vec![(format!("membrane::Cliff:{ns}:"), names(&["result", "error"])),
@@ -44,7 +54,8 @@ pub fn subscriptions(ns: &str) -> Vec<(String, Option<Vec<String>>)> {
          (SEAT_ID.to_string(), names(&["seat_name", "seat_backend", "cloud_models", "seat_default"])),
          (MINDS_ID.to_string(), names(&["loops"])),
          (BANNER_ID.to_string(), names(&["words"])),
-         (WINDOW_ID.to_string(), names(&["summary", "recent", "at"]))];
+         (WINDOW_ID.to_string(), names(&["summary", "recent", "at"])),
+         (PETRI_RECALL_ID.to_string(), names(&["text"]))];
     for p in RECEIPTS { s.push((p.to_string(), None)); }
     s
 }
@@ -787,6 +798,8 @@ impl Handler {
         let window = window_capped(&rows, if notes.is_empty() { None } else { Some(&notes) }, &owed, &self.chat, cap_n, cap_c);
         // THE RECALL (the mind's memory): the uncovered getter `Vm:<ns>.recall` (the SemText.recall of the last message), shown FIRST as the context.
         let window = match &self.recall { Some(r) => format!("-- RECALL (what the graph remembers related to the last message, best first):\n{}\n{window}", clip(&r.to_string(), 1500)), None => window };
+        // THE DISH'S RECALL (the petri peer, when there is one): what its funclets made of the messages, in front of the graph's own recall
+        let window = with_petri(&window, peer.read(PETRI_RECALL_ID, "text").ok().flatten().as_ref().and_then(|v| v.as_str()));
         if window.trim().is_empty() { self.advance(); return Ok(()); }
         // the time, so the model knows when it is and how long it has been: since its last turn, and since the person's last message
         let wall = now_epoch();
