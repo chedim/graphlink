@@ -1,4 +1,4 @@
-//! The petri peer's recall (`petri::Recall:main.text`: what the dish made of the messages) reaches the model's window by itself, FIRST in it after the graph's own recall.
+//! The petri peer's recall (`membrane::PetriRecall:main.text`, the seat's entity the peer writes: peers cannot read each other's cells; what the dish made of the messages) reaches the model's window by itself, FIRST in it after the graph's own recall.
 use graphlink_react::handler::{subscriptions, with_petri};
 
 #[test]
@@ -12,6 +12,6 @@ fn the_window_carries_the_dishs_recall_when_it_has_one_and_is_unchanged_when_it_
 #[test]
 fn the_mind_subscribes_to_the_recall_cell_and_only_its_text() {
     let s = subscriptions("react");
-    let r = s.iter().find(|(p, _)| p == "petri::Recall:main").expect("a subscription to the dish's recall");
+    let r = s.iter().find(|(p, _)| p == "membrane::PetriRecall:main").expect("a subscription to the dish's recall");
     assert_eq!(r.1.as_deref(), Some(&["text".to_string()][..]));
 }

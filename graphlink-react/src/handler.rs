@@ -37,7 +37,7 @@ const DEFAULT_NAME: &str = "Bob";
 /// The subscriptions of the mind, each a prefix and the props it names (the seat publishes ONLY those as cells, and the feed shows only those): the chat's messages by the props the window needs
 /// and the owed check (a message is never retired, so every cell of it keeps its slot for ever), its own clifflets by the two cells it reads (they are retired once answered), the two the mind's
 /// name comes from (the setting a person writes and the seat's `seat_name` fact), its banner's `words` (the note it left for itself), and the ports' entities (their receipts wake it).
-pub const PETRI_RECALL_ID: &str = "petri::Recall:main";
+pub const PETRI_RECALL_ID: &str = "membrane::PetriRecall:main";
 
 /// The window with the petri dish's recall in front of it (what the funclets made of the messages: the peer's `petri::Recall:main.text`), when there is some.
 pub fn with_petri(window: &str, petri: Option<&str>) -> String {
