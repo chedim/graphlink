@@ -51,3 +51,12 @@ fn the_recall_is_what_funclets_made_of_the_messages_not_the_messages_again() {
     assert!(!r.contains("hi") && !r.contains("kind"), "the message's own fields are in the chat already: {r}");
     assert_eq!(recall_text(&Dish::new(1), 20), "", "an empty dish says nothing");
 }
+
+#[test]
+fn the_recall_goes_to_the_seat_as_one_write_on_its_own_entity() {
+    use graphlink_core::frame::Op;
+    let Op::Wr { wid, id, prop, value } = graphlink_petri::feed::recall_write("a: words: 3", 7) else { panic!("a write") };
+    assert_eq!((id.as_str(), prop.as_str()), ("membrane::PetriRecall:main", "text"), "a seat entity: the seat publishes it to the reactor, which cannot read another peer's cells");
+    assert_eq!(value, json!("a: words: 3"));
+    assert!(wid.contains('7'), "{wid}");
+}

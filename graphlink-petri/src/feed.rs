@@ -3,6 +3,12 @@ use crate::{Dish, Funclet, Pattern};
 use serde_json::{Map, Value as J};
 use std::collections::HashSet;
 
+/// The seat's entity the recall is written to: peers cannot read each other's cells (the seat publishes only its own `membrane::` entities to a peer), so the reactor reads the recall here
+/// (the peer's declaration grants it this one prefix: `grants: ["membrane::PetriRecall:"]`).
+pub const RECALL_ID: &str = "membrane::PetriRecall:main";
+pub fn recall_write(text: &str, n: u64) -> graphlink_core::frame::Op {
+    graphlink_core::frame::Op::Wr { wid: format!("recall-{n}"), id: RECALL_ID.into(), prop: "text".into(), value: J::String(text.into()) }
+}
 pub const MESSAGES: &str = "membrane::Chat:main:message:";
 /// The fields every message arrives with; the recall leaves them out (they are in the chat already).
 const OWN: [&str; 4] = ["kind", "text", "by", "at"];
