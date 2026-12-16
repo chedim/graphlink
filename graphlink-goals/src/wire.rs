@@ -86,20 +86,33 @@ impl Stream {
         Ok(grew)
     }
 
-    /// The calls as `[{name, arguments}]` with the arguments as a JSON value; arguments that are not JSON are an error.
+    /// The calls as `[{name, arguments}]` with the arguments as a JSON value; arguments that are not JSON stay a call with `bad` set (the reason).
     pub fn calls(&self) -> Result<Vec<J>, String> {
-        self.calls.values().map(|(name, args)| {
-            let arguments = if args.trim().is_empty() { json!({}) } else {
-                serde_json::from_str::<J>(args).map_err(|_| format!("the arguments of the call to {name} are not JSON: {}", args.chars().take(200).collect::<String>()))?
-            };
-            Ok(json!({"name": name, "arguments": arguments}))
-        }).collect()
+        Ok(self.calls.values().map(|(name, args)| {
+            if args.trim().is_empty() { return json!({"name": name, "arguments": {}}); }
+            match serde_json::from_str::<J>(args) {
+                Ok(arguments) => json!({"name": name, "arguments": arguments}),
+                // a cut or malformed call is still a call: it says what was wrong (`bad`), so the model is told and sends it again
+                Err(_) => json!({"name": name, "arguments": {}, "bad": format!("the arguments of the call to {name} are not JSON (the output was cut or malformed): {}", args.chars().take(200).collect::<String>())}),
+            }
+        }).collect())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_call_whose_arguments_are_cut_is_still_a_call_that_says_so() {
+        // 2026-12-16: a long write cut mid-argument failed the whole model call and the task with it; now the call is kept with the reason and the model is told, so it can send it again
+        let mut s = Stream::default();
+        s.feed(r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"entity_write","arguments":"{\"spec\":\"Pack:X\",\"value\":\"PACK x\nab"}}]},"finish_reason":"length"}]}"#).unwrap();
+        let calls = s.calls().expect("a cut call is not an error of the whole call");
+        assert_eq!(calls[0]["name"], "entity_write");
+        assert!(calls[0]["bad"].as_str().unwrap().contains("not JSON"), "{}", calls[0]);
+        assert_eq!(calls[0]["arguments"], json!({}));
+    }
 
     #[test]
     fn a_stream_accumulates_text_and_a_call() {

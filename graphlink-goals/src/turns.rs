@@ -108,12 +108,15 @@ impl Runner {
         let Some(broker) = &self.broker else { return };
         let text = match worker_turn(&self.provider, broker, &prompt) {
             Ok(t) => t,
-            Err(e) => { eprintln!("graphlink-goals: worker {task}: {e}"); format!("STUCK the worker call failed: {e}") }
+            Err(e) => { eprintln!("graphlink-goals: worker {task}: {e}"); call_failed_text(&e) }
         };
         let mut st = lock(state);
         if let Err(e) = st.worker_reply(&task, &text, None) { eprintln!("graphlink-goals: worker {task}: {e}"); }
     }
 }
+
+/// What a worker call that failed (the endpoint, the network) says to the task: no verdict, so the task is put back and tried again by itself, with this as what its last step said.
+pub fn call_failed_text(e: &str) -> String { format!("the model call failed ({e}); trying again") }
 
 #[cfg(test)]
 mod tests {
@@ -127,6 +130,19 @@ mod tests {
     fn tmp() -> PathBuf {
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
         std::env::temp_dir().join(format!("goals-turns-{}-{}-{}", std::process::id(), n, now()))
+    }
+
+    #[test]
+    fn a_failed_model_call_puts_the_task_back_instead_of_marking_it_stuck() {
+        let text = call_failed_text("the model endpoint answered HTTP 500: busy");
+        for verdict in ["DONE", "FAILED", "STUCK", "ESCALATE", "SPLIT"] { assert!(!text.starts_with(verdict), "no verdict: {text}"); }
+        let p = tmp();
+        let mut s = State::open(&p).unwrap();
+        s.apply("goals::Goal:g", "create", &json!({"text": "x"})).unwrap();
+        let e = s.pump(1).unwrap().unwrap();
+        s.worker_reply(&e, &text, None).unwrap();
+        assert_eq!(s.tasks[&e].status, "owed", "it is tried again by itself");
+        let _ = std::fs::remove_dir_all(p);
     }
 
     #[test]

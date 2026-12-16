@@ -257,6 +257,11 @@ pub fn worker_tools() -> Vec<J> {
     ]
 }
 
+/// A call whose arguments were cut or malformed is not run: the model is told what was wrong and sends it again (a long write needs smaller pieces).
+pub fn bad_call_note(c: &J) -> Option<String> {
+    c["bad"].as_str().map(|b| format!("error: {b}. Send the call again with valid JSON arguments; a large text goes in smaller pieces."))
+}
+
 /// One worker turn: a tool loop on the door; the last text (no tool call) is the verdict.
 pub fn worker_turn(provider: &Provider, broker: &ToolBroker, prompt: &str) -> Result<String, String> {
     let mut msgs = vec![
@@ -271,7 +276,9 @@ pub fn worker_turn(provider: &Provider, broker: &ToolBroker, prompt: &str) -> Re
         let mut results = Vec::new();
         for c in &reply.calls {
             let name = c["name"].as_str().unwrap_or("");
-            let mut result = if name == "entity_query" {
+            let mut result = if let Some(note) = bad_call_note(c) {
+                note
+            } else if name == "entity_query" {
                 crate::toolcode::query_sql(&c["arguments"]).map(|sql| broker.call_query(&sql)).unwrap_or_else(|e| Err(e)).unwrap_or_else(|e| format!("error: {e}"))
             } else {
                 crate::toolcode::code(name, &c["arguments"]).map(|code| broker.call(&code)).unwrap_or_else(|e| Err(e)).unwrap_or_else(|e| format!("error: {e}"))
@@ -327,6 +334,14 @@ pub fn json_in(text: &str) -> Option<J> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_call_with_bad_arguments_is_answered_with_what_was_wrong_and_is_not_run() {
+        let bad = json!({"name": "entity_write", "arguments": {}, "bad": "the arguments of the call to entity_write are not JSON: {\"spec\":"});
+        let note = bad_call_note(&bad).expect("a bad call is answered");
+        assert!(note.starts_with("error:") && note.contains("not JSON") && note.contains("again"), "{note}");
+        assert!(bad_call_note(&json!({"name": "entity_read", "arguments": {"spec": "X:1"}})).is_none(), "a good call is run");
+    }
+
     use super::*;
 
     /// A seat that is not there: it takes what the bridge sends and answers a request's `answer` when told to.
