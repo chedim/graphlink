@@ -1,0 +1,22 @@
+[package]
+name = "graphlink-agent"
+version.workspace = true
+edition.workspace = true
+description = "graphlink-agent: coding agents (Claude Code, opencode) as entities of a GraphLink seat: the agents that run, their chats and their messages, joined over shared memory"
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "graphlink-agent"
+path = "src/main.rs"
+
+[dependencies]
+graphlink-core = { workspace = true }
+graphlink-shm = { workspace = true }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+libc = "0.2"
