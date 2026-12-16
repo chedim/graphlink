@@ -506,6 +506,7 @@ impl State {
             "text" => { let t = value.as_str().ok_or_else(|| format!("{id}.text: text is required"))?.trim().to_string(); if t.is_empty() { return Err(format!("{id}.text: text is required")) } let mut g = g; g.text = t; self.goals.insert(key.into(), g); }
             "project" => { let p = value.as_str().ok_or_else(|| format!("{id}.project: text is required"))?.trim().to_string(); if p.is_empty() { return Err(format!("{id}.project: text is required")) } self.ensure_project(&p, None)?; let mut g = g; g.project = p; self.goals.insert(key.into(), g); }
             "max_plans" => { let n = value.as_u64().ok_or_else(|| format!("{id}.max_plans: a whole number is required"))?; let mut g = g; g.max_plans = Some(n as u32); self.goals.insert(key.into(), g); }
+            "park" | "parked" | "close" if key == DEFAULT_GOAL && value.as_bool() == Some(true) => return Err(format!("{id}: the permanent goal is always open and never parked")),
             "park" | "parked" => { let b = value.as_bool().ok_or_else(|| format!("{id}.{prop}: true or false"))?; let mut g = g; g.parked = b; self.goals.insert(key.into(), g); }
             "close" => { let b = value.as_bool().ok_or_else(|| format!("{id}.{prop}: true or false"))?; let mut g = g; g.status = if b { "closed".into() } else { "open".into() }; self.goals.insert(key.into(), g); }
             "plan" => {
@@ -1596,6 +1597,19 @@ mod tests {
     }
 
     fn open() -> (PathBuf, State) { let p = tmp(); let s = State::open(&p).unwrap(); (p, s) }
+
+    #[test]
+    fn the_permanent_goal_cannot_be_closed_or_parked() {
+        // the default goal is the permanent one (operator 2026-12-15): it is always there, always open, always worked
+        let (p, mut s) = open();
+        s.sync_default(1.0).unwrap();
+        assert!(s.apply("goals::Goal:default", "close", &json!(true)).is_err(), "closing it is refused, with a reason");
+        assert!(s.apply("goals::Goal:default", "park", &json!(true)).is_err(), "parking it is refused");
+        assert_eq!(s.goals[DEFAULT_GOAL].status, "open");
+        assert!(!s.goals[DEFAULT_GOAL].parked);
+        assert!(s.apply("goals::Goal:default", "close", &json!(false)).is_ok(), "reopening is harmless");
+        let _ = std::fs::remove_dir_all(p);
+    }
 
     #[test]
     fn a_stuck_task_is_published_as_an_issue_with_a_retry_and_a_skip() {
