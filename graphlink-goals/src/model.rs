@@ -265,6 +265,26 @@ pub fn worker_tools() -> Vec<J> {
 
 pub const MAX_TOOL_ROUNDS: u32 = 8;
 
+/// THE PROMPT STAYS SMALL (operator 2026-12-15: "make prompts as small as possible"; a worker request had grown to 48,873 tokens against a 32,768 window): a tool result is kept to `RESULT_CLIP` characters, and the
+/// results of the rounds before the last are cut to `OLD_CLIP` (the model has acted on them; what it still needs it reads again, narrower). Both numbers are tried, not decided.
+pub const RESULT_CLIP: usize = 1500;
+pub const OLD_CLIP: usize = 160;
+
+/// `s` cut to `n` characters (on a character boundary), with a note of how much was cut.
+pub fn clip(s: &str, n: usize) -> String {
+    let total = s.chars().count();
+    if total <= n { return s.to_string(); }
+    let head: String = s.chars().take(n).collect();
+    format!("{head}\n[... {} more chars cut: read less (fewer props, a narrower query)]", total - n)
+}
+
+/// The tool results before index `keep_from` (the earlier rounds') shrink to `OLD_CLIP` characters; every other message stays as it is.
+pub fn shrink_old_results(msgs: &mut [Msg], keep_from: usize) {
+    for m in msgs.iter_mut().take(keep_from) {
+        if m.role == "tool" { m.content = clip(&m.content, OLD_CLIP); }
+    }
+}
+
 /// One worker turn: a tool loop on the door; the last text (no tool call) is the verdict.
 pub fn worker_turn(provider: &Provider, broker: &ToolBroker, prompt: &str, max_rounds: u32) -> Result<String, String> {
     let mut msgs = vec![
@@ -293,11 +313,13 @@ pub fn worker_turn(provider: &Provider, broker: &ToolBroker, prompt: &str, max_r
                     tries += 1;
                 }
             }
-            results.push(result);
+            results.push(clip(&result, RESULT_CLIP));
         }
         let calls: Vec<J> = reply.calls.iter().map(|c| json!({"function": {"name": c["name"], "arguments": c["arguments"]}})).collect();
         msgs.push(Msg { role: "assistant".into(), content: reply.text, tool_calls: Some(J::Array(calls)) });
+        let last_batch = msgs.len();
         for result in results { msgs.push(Msg { role: "tool".into(), content: result, tool_calls: None }); }
+        shrink_old_results(&mut msgs, last_batch);
     }
     msgs.push(Msg { role: "user".into(), content: "Stop calling tools. Finish with ONE line: DONE <the receipt that proves it> / FAILED <what went wrong> / STUCK <what you need: a decision or other work> / SPLIT <the parts it needs>.".into(), tool_calls: None });
     match provider.complete_in(&turn, &msgs, &[]) {
@@ -341,6 +363,28 @@ pub fn json_in(text: &str) -> Option<J> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_tool_result_is_clipped_and_says_how_much_was_cut() {
+        let long = "é".repeat(RESULT_CLIP + 500);
+        let c = clip(&long, RESULT_CLIP);
+        assert!(c.chars().count() < RESULT_CLIP + 120, "the clip is the cap plus one short note");
+        assert!(c.starts_with(&"é".repeat(RESULT_CLIP)), "the head is kept whole, on a character boundary");
+        assert!(c.contains("500 more chars"), "{c}");
+        assert_eq!(clip("short", RESULT_CLIP), "short", "a short result is untouched");
+    }
+
+    #[test]
+    fn the_results_of_earlier_rounds_shrink_to_a_stub_but_the_last_batch_stays() {
+        let m = |role: &str, c: &str| Msg { role: role.into(), content: c.to_string(), tool_calls: None };
+        let big = "x".repeat(1000);
+        let mut msgs = vec![m("system", &big), m("user", &big), m("assistant", ""), m("tool", &big), m("tool", &big), m("assistant", ""), m("tool", &big)];
+        shrink_old_results(&mut msgs, 6);
+        assert_eq!(msgs[0].content.len(), 1000, "the system and user messages are never touched");
+        assert_eq!(msgs[1].content.len(), 1000);
+        assert!(msgs[3].content.len() < 300 && msgs[4].content.len() < 300, "an earlier round's results are a stub");
+        assert_eq!(msgs[6].content.len(), 1000, "the last batch is whole: the model is reading it now");
+    }
     use super::*;
 
     /// A seat that is not there: it takes what the bridge sends and answers a request's `answer` when told to.
