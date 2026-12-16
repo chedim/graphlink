@@ -2,7 +2,7 @@
 name = "graphlink-os"
 version.workspace = true
 edition.workspace = true
-description = "graphlink-os: a read-only, reactive window of a host's OS (host, CPU, memory, mounts, network, processes) onto a GraphLink seat, joined over shared memory"
+description = "graphlink-os: a reactive window of a host's OS (host, CPU, memory, mounts, network, processes) onto a GraphLink seat over shared memory; Process entities are writable (argv only, no shell)"
 license.workspace = true
 repository.workspace = true
 keywords.workspace = true

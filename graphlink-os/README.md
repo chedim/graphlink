@@ -1,18 +1,19 @@
 # graphlink-os
 
-A reactive window of a host's OS (read-only, except its one open shell) onto a GraphLink seat, joined over shared memory.
+A reactive window of a host's OS onto a GraphLink seat, joined over shared memory: `Host`, `Cpu`, `Memory`, `Mount`, `Net` and `Process`, one entity per observed thing, published as it changes and retired when it is gone.
 
 `graphlink-os serve` attaches the regions a seat made (the same rig as `graphlink-claude`, `graphlink-openai` and `graphlink-store-bridge`) and owns a namespace
-(`os` by default). It maps what the host is now — the host itself, its CPUs, memory, mounts (filesystems), network interfaces and processes — into one entity per
-observed thing, and publishes only what changed (an unchanged cell keeps its revision); a thing that is gone is retired. It never reads the seat and refuses its
-writes, except `Shell:main.cmd`: the host's ONE long-lived `bash` (state kept between lines, opened again by the next write if it died), whose answers are published as `Shell:main.done` (one cell: `{id, seq, out, err, rc}` of the line that last finished), mirrored for a reader's eye on `.out/.err/.rc`, and `.alive`.
-`.cmd` is a text, or `{id, text}`: the `id` comes back on `done`, so a writer finds ITS line's answer. Each line is followed by markers the shell prints itself, so what is between two markers is that line's output and nothing else;
-the line runs in a brace group with its input from `/dev/null` (state stays; a `cat` cannot eat the next line), and a line that does not `bash -n` parse is answered (rc 2, the parser's words) and never sent. A shell that ends answers the line that was running (its output so far, the shell's exit code) and is opened again by the next write.
-`seq` starts at the wall clock in milliseconds, so it keeps growing across a restart of the peer. A writer sends its next line after it has seen its last answer (the cell holds the latest only). `--shell-cap <bytes>` (the owner's number, no default) is the most one line's stdout, and its stderr, may publish: longer is cut in the middle and says so. A line's background jobs (`cmd &`) are WAITED FOR before the line is answered, so a line cannot leave a process running untracked. `--line-timeout-s <seconds>` (60 by default) is how long one line may run: a line past it has its processes signalled (never the shell itself), so it ends and is answered with what it said, instead of the seat waiting for ever.
-Not built: partial output of a line that is still running.
+(`os` by default). The observed entities are read-only. A `Process:<name>` is **writable**: the seat launches a program with
+`Process:<name>.spawn = {id, argv, cwd?, env_from?, stdin?, stdin_from?, stdout_to?, timeout_s?}` (argv only -- there is no shell), monitors it through
+`pid`, `status`, `running`, `rc`, `started`, `finished`, `output`, `errors`, and controls it with `.stop`, `.signal = {id, sig}` and `.stdin = {id, text}`. Each
+write's receipt lands as `<verb>_result` on the same entity. A process may pipe: `stdin_from = {process: <a finished Process's key>}` feeds its collected stdout,
+or `{file: path}` feeds a file; `stdout_to: path` sends the output to a file. `env_from: {CHILD_VAR: ENV_VAR}` hands environment secrets to the program (read when
+it starts, masked as `***` wherever they appear in the published output). `--out-cap <bytes>` (the owner's number, no default) is the most of one process's stdout
+and stderr published (a longer output is cut in the middle and says so); `--max-jobs <n>` (32) bounds the managed processes; `--run-timeout-s <seconds>` (120)
+SIGKILLs a process group past its time. Nothing else is writable: every other write is refused.
 
 ```
-graphlink-os serve --peer os --ns os.laptop \
+graphlink-os serve --peer os --ns os.laptop --out-cap 1500 \
   --slots 8192 --key-cap 128 --val-cap 4096 --epoch 1 --spins 1000000 --depth 32 --nap-ms 1000
 ```
 

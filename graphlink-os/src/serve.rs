@@ -1,9 +1,11 @@
 //! The loop of graphlink-os: attach the regions the seat made, then turn until the seat's end of the rings is gone (or the process that started it is). One turn
-//! is: take the seat's frames, and once open observe the host and publish what changed (the peer skips what did not).
+//! is: take the seat's frames, run the Process verbs it wrote, reap/check the processes, and once open observe the host and publish what changed (the peer skips
+//! what did not).
 use crate::bridge::Bridge;
 use crate::cli::Serve;
 use crate::os;
 use crate::peer::Peer;
+use crate::proc::Jobs;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The wall clock in seconds (the `observed_at` every reading carries): the peer's own clock, not the seat's round time.
@@ -18,7 +20,8 @@ pub fn run(cfg: &Serve) -> Result<(), String> {
         let token = std::fs::read_to_string(path).map_err(|e| format!("cannot read the token file {path}: {e}"))?;
         peer = peer.with_token(token.trim().to_string());   // never printed
     }
-    let mut bridge = Bridge::new(peer, &cfg.ns, os::sources(cfg.max_procs)).with_shell_cap(cfg.shell_cap).with_line_timeout(Duration::from_secs_f64(cfg.line_timeout_s));
+    let jobs = Jobs::new(cfg.max_jobs, cfg.out_cap, cfg.run_timeout_s);
+    let mut bridge = Bridge::new(peer, &cfg.ns, os::sources(cfg.max_procs), jobs);
     eprintln!("graphlink-os: serving {} as {} (host {})", cfg.peer, cfg.ns, os::hostname());
     loop {
         bridge.tick(now_s())?;

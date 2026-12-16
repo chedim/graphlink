@@ -30,7 +30,7 @@ fn eid(n: u64) -> String { entity_id(NS, "Process", &n.to_string()) }
 fn short_lived_nodes_far_beyond_the_table_never_fill_it() {
     let nodes = Arc::new(Mutex::new(Vec::new()));
     let mut seat = FakeSeat::start_with("reclaim", &SMALL);
-    let mut bridge = Bridge::new(seat.peer_with(&SMALL), NS, vec![Box::new(Fake(nodes.clone()))]);
+    let mut bridge = Bridge::new(seat.peer_with(&SMALL), NS, vec![Box::new(Fake(nodes.clone()))], graphlink_os::proc::Jobs::new(8, 1500, 30.0));
     let mut rec = Reclaim::new();
     let step = |bridge: &mut Bridge, seat: &mut FakeSeat, rec: &mut Reclaim| {
         bridge.tick(100.0).unwrap();
