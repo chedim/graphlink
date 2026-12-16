@@ -265,9 +265,10 @@ pub fn worker_tools() -> Vec<J> {
 
 pub const MAX_TOOL_ROUNDS: u32 = 8;
 
-/// THE PROMPT STAYS SMALL (operator 2026-12-15: "make prompts as small as possible"; a worker request had grown to 48,873 tokens against a 32,768 window): a tool result is kept to `RESULT_CLIP` characters, and the
-/// results of the rounds before the last are cut to `OLD_CLIP` (the model has acted on them; what it still needs it reads again, narrower). Both numbers are tried, not decided.
-pub const RESULT_CLIP: usize = 1500;
+/// THE PROMPT STAYS SMALL (operator 2026-12-15: "make prompts as small as possible"; a worker request had grown to 48,873 tokens against a 32,768 window): a tool result is kept whole up to `RESULT_CLIP` (the link's value cap, 65,536: nothing larger is ever sent, so in
+/// practice a result is never cut; a cap of 1,500 cut a pack's text, the worker read it again and again and never finished, Memo 2026-12-15), and the
+/// results of the rounds before the last are cut to `OLD_CLIP` (the model has acted on them; what it still needs it reads again, whole). `OLD_CLIP` is tried, not decided.
+pub const RESULT_CLIP: usize = 65_536;
 pub const OLD_CLIP: usize = 160;
 
 /// `s` cut to `n` characters (on a character boundary), with a note of how much was cut.
@@ -363,6 +364,15 @@ pub fn json_in(text: &str) -> Option<J> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_pack_sized_result_comes_through_whole() {
+        // the worker read a pack's text (several thousand characters) and got it cut, read it again and again, and never finished (Memo, 2026-12-15): what the link can carry arrives whole
+        let pack = "MemoCore.line getter: 'a line of a pack'\n".repeat(400);                  // about 16,000 characters
+        assert!(pack.chars().count() > 15_000);
+        assert_eq!(clip(&pack, RESULT_CLIP), pack, "not cut");
+        assert!(RESULT_CLIP >= 65_536, "the cap is the link's value cap: nothing larger is ever sent");
+    }
 
     #[test]
     fn a_tool_result_is_clipped_and_says_how_much_was_cut() {
