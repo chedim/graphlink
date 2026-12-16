@@ -843,6 +843,20 @@ impl Handler {
     fn complete(&mut self, peer: &mut Peer) -> Result<(), String> {
         let c = self.call.take().expect("call");
         if let Some(s) = c.status { if !(200..300).contains(&s) { eprintln!("graphlink-react: {}", self.mask(&http_error(s, &c.body))); } }
+        // THE TURN OUTGREW THE CONTEXT (a long run of tool rounds): leave the oldest tool results out and ask again, once there is something to leave out
+        if c.status == Some(400) {
+            if let Some((req, ctx)) = parse_overflow(&c.body) {
+                if compact_to_fit(&mut self.turn_msgs, req, ctx) {
+                    eprintln!("graphlink-react: the turn outgrew the context ({req} of {ctx} tokens): the oldest tool results are left out and the call is made again");
+                    let (model, url, key_env, reasoning) = self.main_backend(peer);
+                    let specs = if self.reactor_tool_loop { tools() } else { Vec::new() };
+                    let body = build_body(&model, &self.turn_msgs, &specs, None, reasoning.as_ref())?;
+                    let run = self.open(peer, &url, key_env.as_deref(), &body, Turn::Next("main"))?;
+                    self.call = Some(Call { run, stream: Stream::default(), status: None, body: String::new(), tail: String::new(), closed: 0 });
+                    return Ok(());
+                }
+            }
+        }
         // THE TOOL LOOP: the tool calls the model made this round, run against the door, then another call with the results.
         // The calls are the stream's OpenAI `tool_calls` PLUS any DSML block the backend left in the text (DeepSeek's native dialect); the text is
         // taken clean, so a block never leaks into the reply.
@@ -1392,4 +1406,36 @@ pub fn reply_text(text: &str, status: Option<u16>, body: &str) -> String {
 fn http_error(status: u16, body: &str) -> String {
     let said = serde_json::from_str::<J>(body.trim()).ok().and_then(|v| v["error"]["message"].as_str().map(String::from)).unwrap_or_else(|| body.trim().to_string());
     format!("the server answered HTTP {status}{}", if said.is_empty() { String::new() } else { format!(": {}", tail_of(&said, TAIL)) })
+}
+
+/// The two numbers of a server's "request (N tokens) exceeds the available context size (C tokens)" answer: (N, C). Anything else is not an overflow.
+pub fn parse_overflow(body: &str) -> Option<(u64, u64)> {
+    let at = body.find("request (")? + "request (".len();
+    let (req, rest) = body[at..].split_once(" tokens)")?;
+    let rest = rest.trim_start().strip_prefix("exceeds the available context size (")?;
+    let (ctx, _) = rest.split_once(" tokens)")?;
+    Some((req.trim().parse().ok()?, ctx.trim().parse().ok()?))
+}
+
+const LEFT_OUT: &str = "an earlier tool result of ";
+
+/// A turn outgrew the model's context: the OLDEST tool results are replaced by a note (what was there is gone from the prompt, and the model may run the tool again) until the rest is estimated to fit with room to
+/// answer. The estimate is the server's own count: `req` tokens were the characters of the messages now, so what is left costs left/now of `req`. The room (half of the context) is tried, not decided. System and
+/// person messages are never touched. False when nothing could be left out (no tool result that is longer than its note), so the caller shows the failure instead of asking again.
+pub fn compact_to_fit(msgs: &mut [Msg], req: u64, ctx: u64) -> bool {
+    let size = |m: &Msg| m.content.len() + m.tool_calls.as_ref().map(|t| t.to_string().len()).unwrap_or(0);
+    let total: usize = msgs.iter().map(size).sum();
+    if total == 0 || req == 0 { return false; }
+    let per_char = req as f64 / total as f64;
+    let mut left = total;
+    let mut any = false;
+    for m in msgs.iter_mut() {
+        if (left as f64) * per_char <= ctx as f64 / 2.0 { break; }
+        if m.role != "tool" || m.content.starts_with(&format!("[{LEFT_OUT}")) { continue; }
+        let note = format!("[{LEFT_OUT}{} characters was left out to fit the model's context; run the tool again if it is needed]", m.content.len());
+        if note.len() >= m.content.len() { continue; }
+        left -= m.content.len() - note.len();
+        m.content = note; any = true;
+    }
+    any
 }
