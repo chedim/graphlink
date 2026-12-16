@@ -1,7 +1,7 @@
 //! What the mind shows the model (#1143): the seat's changes GROUPED by entity and then by cause, with the shell's answers on top, the
 //! CONVERSATION (both sides, so the mind sees its own answers and does not forget it replied), and the chat's "waiting" line. The chat's
 //! per-prop rows are not shown as changes (the conversation is context); the mind's own clifflets are neither a fresh change nor shown.
-use graphlink_react::handler::{tools, wrap_literal, already_answered, conversation_from, fresh, message_run, owed_from, person_messages, turn_cap_hit, turn_caps, visible, wakes, window, window_capped, SYS};
+use graphlink_react::handler::{tools, wrap_literal, already_answered, conversation_from, fresh, message_run, owed_from, person_messages, visible, wakes, window, window_capped, SYS};
 use serde_json::json;
 
 fn row(eid: &str, prop: &str, new: serde_json::Value, by: &str) -> serde_json::Value { json!({"eid": eid, "prop": prop, "new": new, "by": by, "seq": 1}) }
@@ -234,16 +234,3 @@ fn the_doctrine_asks_for_short_chat_replies() {
     assert_eq!(SYS.matches("Do not run a multi-step task inline").count(), 1, "the line is not duplicated");
 }
 
-#[test]
-fn a_person_turn_stops_tools_at_eight_rounds_or_seventy_five_seconds() {
-    assert_eq!(turn_caps("a person's message"), (8, 75.0));
-    assert_eq!(turn_caps("a change on the graph"), (3, 30.0));
-    let (rounds, secs) = turn_caps("a person's message");
-    assert!(!turn_cap_hit(0, 1000.0, rounds, secs), "round 0 is free");
-    assert!(!turn_cap_hit(7, 10.0, rounds, secs));
-    assert!(turn_cap_hit(8, 10.0, rounds, secs), "the 8th round ends the tool loop");
-    assert!(turn_cap_hit(1, 76.0, rounds, secs), "75 s ends the tool loop");
-    let (rounds, secs) = turn_caps("a change on the graph");
-    assert!(turn_cap_hit(3, 0.0, rounds, secs), "3 rounds for a non-person turn");
-    assert!(turn_cap_hit(1, 31.0, rounds, secs), "30 s for a non-person turn");
-}

@@ -80,3 +80,11 @@ fn the_clock_is_a_utc_hhmmss() {
     assert_eq!(clock(3661.0), "01:01:01");
     assert_eq!(clock(86399.0), "23:59:59");
 }
+
+#[test]
+fn the_banner_is_read_from_its_text_prop() {
+    // the seat's banner pack (`Banner.text`, `RecallBanner.text`) serves `text`; the mind read `words`, a prop nothing writes, so every turn started with an empty banner (2026-12-16)
+    let subs = subscriptions("react");
+    let banner = subs.iter().find(|(p, _)| p == "Banner:admin:main").expect("subscribed");
+    assert_eq!(banner.1.as_deref(), Some(&["text".to_string()][..]), "the banner's text is what the mind is woken by and reads");
+}

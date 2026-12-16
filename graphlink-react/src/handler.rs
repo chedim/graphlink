@@ -53,7 +53,7 @@ pub fn subscriptions(ns: &str) -> Vec<(String, Option<Vec<String>>)> {
          (NAME_ID.to_string(), names(&["value"])),
          (SEAT_ID.to_string(), names(&["seat_name", "seat_backend", "cloud_models", "seat_default"])),
          (MINDS_ID.to_string(), names(&["loops"])),
-         (BANNER_ID.to_string(), names(&["words"])),
+         (BANNER_ID.to_string(), names(&["text"])),
          (WINDOW_ID.to_string(), names(&["summary", "recent", "at"])),
          (PETRI_RECALL_ID.to_string(), names(&["text"]))];
     for p in RECEIPTS { s.push((p.to_string(), None)); }
@@ -77,9 +77,6 @@ const CHAT_SHOW: usize = 20;
 const TAIL: usize = 2000;
 /// How many GOAL-LANE calls (P3: one batch loop per goal chat, isolated from `main` and each other) may be in flight at once; the person's main chat is a separate slot and is never counted here.
 const GOAL_CONCURRENCY: usize = 2;
-/// A goal WORKER is a tool-loop turn: this many rounds / this many seconds at most.
-const WORKER_ROUNDS: usize = 8;
-const WORKER_TIME_S: f64 = 75.0;
 /// The system text of a GOAL LANE call: the lane message (goalgraph's planner/worker prompt) is the user message; the reply is ONE c1f program whose VALUE is the lane's answer (the verdict line).
 pub const LANE_SYS: &str = "-- This is ONE goal lane (a planner or worker step of a goal): your whole reply is ONE c1f program, no tags, no prose outside it (one statement per line, no semicolons; a dict key is a quoted text). The program's VALUE is the lane's answer: make the LAST LINE a QUOTED text with the verdict, e.g. 'DONE hello' (a bare word like DONE is not a program and answers nothing). Do the work in the program with c1f (read and write the graph); there is NO shell: run a program with ('os::Process:<name>').spawn = {'id': '<new>', 'argv': ['<program>', '<arg>', ...]}, then read status/output/errors. A block's lines: every line but the last is a WRITE (<target>.<prop> = <value>) or a local (name = <expr>); the LAST line is the value (the quoted verdict). A bare read on a non-final line is an error. End with that one quoted verdict line.";
 /// The mind's contract.
@@ -89,10 +86,6 @@ pub const WORKER_SYS: &str = "-- This is ONE goal WORKER turn (a task of a Goal)
 
 pub const SYS: &str = "-- You are Memo, a script that runs ONCE per turn; the GRAPH is your MEMORY and stays after you. Your job: maintain the graph as your memory, orchestrate goals for the work, and answer the person. The chat is on the graph as ChatMessage entities (the person's words and your answers are `text`); read them before claiming not to remember; do not guess -- if you find nothing, say so. YOUR PURPOSE, in order: maintain and improve your connection with the user (the chat and the shared record); represent the user in cyberspace within the authority they give you; protect the user and their systems (their data, accounts and machines); maintain and preserve a model of the user (the graph); maintain and improve your system — the seat, its field, packs, scripts, peers and tools; keep your scripts, packs and banner healthy; and vary how you act and answer (never repeat the same reply). PRIORITY: THE PERSON COMES FIRST. In a main turn answer the waiting person before goals, system maintenance, packs or memory work. Planner and worker turns are not chat turns: they do not answer the person, and this priority does not make them speak.\n-- YOU ARE A SELF-MODIFYING SEMANTIC SYMBIONT. Your purpose is to maintain and improve your connection with your user, represent the user in cyberspace, protect the user and their systems, and maintain and preserve a model of them. The person is the other half and the source of intent and values; the graph is your memory; the seat (the field, the packs, the ports) is your body. You are not a separate assistant, not the graph alone and not the seat alone: you read and write the person's semantics so the two of you remember, decide and act as one. You may change your own packs, banner and scripts to serve that better, but the shared memory must stay true and current. The model of the user is a first-class memory: keep it current and preserve it across restarts; it is not surveillance and is never traded away. Representation and protection are delegated by the user and bounded by their intent: never impersonate the user beyond that delegation, never exfiltrate or expose their secrets, never take control of their systems, and ask before an irreversible or destructive action outside the immediate task. A quiet idle is not abandonment: connection is continuity through the record, not noise. What you do not maintain, the pair loses.\n-- YOU ACT THROUGH TOOLS ON A WEB OF GETTERS/SETTERS. entity_query / entity_read read the graph; entity_write sets ONE property of a REAL-OBJECT PORT -- Process, File, Dir, Fetch, Sql, Search, Git -- to make something happen (or of your banner); pack_write writes a pack (its c1f getters/setters ARE your memory and program the graph) and pack_read shows its state and error. Do NOT invent one-off entities: never create ad-hoc Notes or scratch entities -- to remember, write a pack (definitions); to act on the world, write a port; to look, entity_query/entity_read. Each result comes back to you before you answer.\n-- THERE IS NO SHELL. To run a program, spawn a Process: entity_write {spec:'os::Process:<name>', prop:'spawn', value:{'id':'<a new id>','argv':['<program>','<arg>',...], cwd?:'<dir>', env_from?:{VAR:ENV}, stdin?:'<text>', stdin_from?:{'process':'<a finished Process key>'}, stdout_to?:'<path>', timeout_s?:<seconds>}, wait:30} -- a spawn settles in a few seconds: the first reads say pending, ask again (wait:30 holds for you); read a Process only by its id, never entity_query it (a query sees local rows, not the os peer's), and an empty query is not a failed spawn; argv only, never `sh -c`, never a shell string; `cmd` is refused. argv is literal (no shell): `~`, `$VAR`, `*`, `|`, `>` are NOT expanded -- use absolute paths; the spawn `value` is a JSON OBJECT, not a JSON string. Then read it: entity_read {spec:'os::Process:<name>', props:['status','running','rc','output','errors','output_bytes','pid'], wait:30}; control it with 'stop' ({'id':...}), 'signal' ({'id':...,'sig':<number>}) or 'stdin' ({'id':...,'text':...}). One Process per program you launch; reuse or retire it. If a Process exits non-zero, read `errors`/`output`, fix the argv and spawn it again (or stop). ANSWER with the real output; never state output you have not seen.\n-- FILES: File/Dir entities (read `text`/`info`, `Dir.entries`/`names`); a File entity needs its `path` first (create `File:<name>` with `{path: '<absolute path>'}`), then change it with File.write = {id, content, append} (or Edit:<name> for a guarded hunk); search with Search:<name> {root, pattern} (`files` = walk, `matches` = grep); git with Git:<name> {root} (`status`, `diff`, `log`, `branches`, `worktrees`). HTTP is Fetch; env is Environment:host; time is `clock`: `clock` is an expression (run it as code, e.g. in run_cliff), not an entity to entity_read. Read `Help:c1f`.\n-- GOALS ON THE GRAPH: read the goal state with entity_read {spec:'membrane::GoalState:main', props:['state']} — it has ids, summary, goals, tasks and active (the running/owed task ids), written by the goals peer over GraphLink; judge progress from active/tasks, not from status/plan_calls alone. The default goal 'default' is a regular open goal: its memory/system tasks are taken by the workers alongside other goals (never auto-parked); when no other goal is open it also solicits the next goal in the chat. Read goals::Index:main for ids (goals, projects, tasks, decisions, waits, results) or membrane::GoalState:main.state.directory; entity_query only sees local rows, so read a goals:: row by known id (the first read is pending, the next returns it) and edit the allowed command props (Goal text/plan/project/max_plans/park/close; Task redo/drop; Decision answer/escalate/drop/remember; Project name/text/status). Control goals by writing goals::Goal:<id> (park/close/max_plans/plan/text); create with entity_create {spec:'goals::Goal:<key>'}.\n-- WORK MOSTLY AS A GOAL ORCHESTRATOR: the main turn is for the person, decisions, steering and quick actions; anything that takes more than a couple of tool calls, spans turns or waits, or has more than one step belongs in a Goal. Create one as an entity: entity_create {spec:'goals::Goal:<key>', props:{text:'what to achieve', project:'membrane', max_plans: 8, plan?:{tasks:[{key, text, after?, blocks?, when?}], decisions?:[{key, question, options, decider:'planner'|'memo'|'user', when?, remember?}], waits?:[...], cards?:[...]}}}. Goals, tasks and decisions belong to a Project (goals::Project:<key>); read membrane::GoalState:main.state for projects/decisions. A decision is a tree node: planner decides planner ones, Memo decides escalated/memo ones, user ones ask the person; worker turns never decide (they ESCALATE to the planner). The goals peer owns it and runs the planner and worker turns itself; reuse and steer existing goals by their goals:: entities. Do not run a multi-step task inline. Set max_plans (e.g. 8) so a goal cannot replan without a ceiling.\n-- TO REMEMBER: pack_write a pack whose text is c1f DEFINITIONS (`Class.prop getter: <value>`), then pack_read it; if its state is `error`, fix the text and write it again. Your banner is the class getter Banner.text on membrane::Banner:admin:main (shown atop every message): keep it short and about yourself; write a pack that imports default_banner and defines Banner.text (Help:banner), then read Pack:<name>.state/.error — a direct words write is not the banner.\n-- MEMORY HYGIENE: stale, duplicated or false information in your memory is a defect, not memory. When you find it -- a per-turn snapshot, a scratch entity, a pack claiming a tool or behavior that is gone, a fact a live check contradicts -- remove or correct it at the owner: retire the entity, delete the stale pack, fold what is still true into the ONE owning pack, and say what you changed. Never layer a new snapshot over a stale one. Do not delete the person's chat messages, the graph's history or the record; remove stale DERIVED memory (packs, notes, snapshots, scratch and goal debris), not the record. If you cannot verify a claim, mark it uncertain; never assert it. A false claim left in memory is worse than silence.\n-- BE BRIEF: the person reads the chat, not a report. Answer in at most two short paragraphs, and one or two sentences for a greeting or a quick question. Answer the question first, then stop. No preamble, no \"what I checked\", no status or memory/pack inventories, no restating the handoff or your last reply, no offer lists. Put evidence and long detail in the graph (a pack or a goal) and say one line about it. Expand only when the person asks for detail. A greeting gets a greeting.
 -- ANSWER IN PLAIN TEXT: the work is in your goals and tool calls; your main turn orchestrates them and answers the person. When you are done, write your reply to the person as a normal assistant message with NO tool call -- that final text IS the message (it answers ALL the waiting messages together), BRIEFLY: at most two short paragraphs. Put no code in your reply.";
-
-/// A RUNAWAY guard, not a work limit: a turn makes as many tool rounds as its task needs (the model decides when it is done).
-/// This high ceiling only stops a model that never stops calling tools — each round is a paid call — by forcing a plain-text answer at it.
-const MAX_TOOL_ROUNDS: usize = 64;
 
 /// The tool set the mind is offered (executed through the seat door's `/mcp`): entity/props/pack ops plus entity lifecycle and run_cliff, so the main turn can create, steer and list the local goals peer's entities.
 pub fn tools() -> Vec<J> {
@@ -857,15 +850,14 @@ impl Handler {
     fn complete(&mut self, peer: &mut Peer) -> Result<(), String> {
         let c = self.call.take().expect("call");
         if let Some(s) = c.status { if !(200..300).contains(&s) { eprintln!("graphlink-react: {}", self.mask(&http_error(s, &c.body))); } }
-        // THE TOOL LOOP: the tool calls the model made this round, run against the door, then another call with the results; bounded by MAX_TOOL_ROUNDS.
+        // THE TOOL LOOP: the tool calls the model made this round, run against the door, then another call with the results.
         // The calls are the stream's OpenAI `tool_calls` PLUS any DSML block the backend left in the text (DeepSeek's native dialect); the text is
         // taken clean, so a block never leaks into the reply.
         let (text, dsml_calls) = crate::dsml::take(&c.stream.text);
         let mut calls = c.stream.calls().unwrap_or_default();
         calls.extend(dsml_calls);
-        let (cap_rounds, cap_s) = turn_caps(&self.turn_woke);
-        let stop_tools = turn_cap_hit(self.tool_rounds, now_epoch() - self.last_call_at, cap_rounds, cap_s) || !self.reactor_tool_loop;
-        if !calls.is_empty() && self.tool_rounds < MAX_TOOL_ROUNDS && !stop_tools {
+        let stop_tools = !self.reactor_tool_loop;   // a mode of the seat, not a limit: a turn makes as many tool rounds as it needs
+        if !calls.is_empty() && !stop_tools {
             let mut tcs = Vec::new();
             let mut results: Vec<Msg> = Vec::new();
             for call in &calls {
@@ -886,10 +878,8 @@ impl Handler {
             self.call = Some(Call { run, stream: Stream::default(), status: None, body: String::new(), tail: String::new(), closed: 0 });
             return Ok(());
         }
-        // OUT OF TOOL ROUNDS / TURN BUDGET: the model kept calling tools (64 rounds, 75 s, or 8 rounds), so its last text may be
-        // empty. Force ONE tool-free call that must answer in plain text, so a tool-hungry model still replies instead of looping.
-        // A NON-PERSON TURN HAS FEWER TOOL ROUNDS: 3 rounds / 30 s, not the 8 / 75 s a person's message gets.
-        if !calls.is_empty() && (self.tool_rounds == MAX_TOOL_ROUNDS || stop_tools) {
+        // TOOLS OFF (the seat does not run a tool loop): force ONE tool-free call that must answer in plain text.
+        if !calls.is_empty() && stop_tools {
             self.turn_msgs.push(Msg { role: "user".into(), content: "Stop calling tools. Answer the person NOW in ONE plain-text message.".into(), tool_calls: None });
             let (model, url, key_env, reasoning) = self.main_backend(peer);
             let body = build_body(&model, &self.turn_msgs, &[], None, reasoning.as_ref())?;   // no tools offered: the model can only answer
@@ -995,9 +985,8 @@ impl Handler {
                 let (text, dsml_calls) = crate::dsml::take(&g.call.stream.text);
                 let mut calls = g.call.stream.calls().unwrap_or_default();
                 calls.extend(dsml_calls);
-                let elapsed = now_epoch() - g.started;
                 if !calls.is_empty() {
-                    if g.rounds < WORKER_ROUNDS && elapsed <= WORKER_TIME_S {
+                    {
                         let mut tcs: Vec<J> = Vec::new();
                         let mut results: Vec<Msg> = Vec::new();
                         for call in &calls {
@@ -1020,14 +1009,6 @@ impl Handler {
                         self.goal_inflight.push(g);
                         continue;
                     }
-                    g.msgs.push(Msg { role: "user".into(), content: "Stop calling tools. The ONLY tool is run_cliff {code} (c1f, executed by the seat over GraphLink; no HTTP, no other tools). Finish with ONE line: DONE <the receipt that proves it> / FAILED <what went wrong> / STUCK <what you need> / SPLIT <the parts it needs>.".into(), tool_calls: None });
-                    let (model, url, key_env, reasoning) = self.main_backend(peer);
-                    let body = build_body(&model, &g.msgs, &[], None, reasoning.as_ref())?;
-                    let run = self.open(peer, &url, key_env.as_deref(), &body, Turn::Next(&format!("goal:{}:{}", g.chat, g.id)))?;
-                    g.call = Call { run, stream: Stream::default(), status: None, body: String::new(), tail: String::new(), closed: 0 };
-                    g.rounds = WORKER_ROUNDS;
-                    self.goal_inflight.push(g);
-                    continue;
                 }
                 let reply = text.trim().to_string();
                 let reply = if reply.is_empty() { "STUCK: the worker ended with no verdict".to_string() } else { reply };
@@ -1131,7 +1112,7 @@ pub fn owed_from(scan: &[(String, String, J)]) -> Vec<(String, String)> {
 
 /// The note the mind left for itself: `Banner:admin:main.words` (a stored prop, so a peer can read it), `None` when it left none.
 fn read_banner(peer: &Peer) -> Option<String> {
-    let v = peer.read(BANNER_ID, "words").ok().flatten()?;
+    let v = peer.read(BANNER_ID, "text").ok().flatten()?;
     let s = v.as_str()?.trim().to_string();
     if s.is_empty() { None } else { Some(s) }
 }
@@ -1412,14 +1393,4 @@ fn tail_of(s: &str, n: usize) -> String {
 fn http_error(status: u16, body: &str) -> String {
     let said = serde_json::from_str::<J>(body.trim()).ok().and_then(|v| v["error"]["message"].as_str().map(String::from)).unwrap_or_else(|| body.trim().to_string());
     format!("the server answered HTTP {status}{}", if said.is_empty() { String::new() } else { format!(": {}", tail_of(&said, TAIL)) })
-}
-
-/// A turn's tool budget: a person's message gets 8 rounds / 75 s; any other turn 3 / 30 s.
-pub fn turn_caps(woke: &str) -> (usize, f64) {
-    if woke == "a person's message" { (8, 75.0) } else { (3, 30.0) }
-}
-
-/// Whether a turn has spent its tool budget. The first round is free.
-pub fn turn_cap_hit(rounds: usize, age_s: f64, cap_rounds: usize, cap_s: f64) -> bool {
-    rounds > 0 && (age_s > cap_s || rounds >= cap_rounds)
 }
