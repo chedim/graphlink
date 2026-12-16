@@ -56,7 +56,6 @@ impl ModelLink for Peer {
 }
 
 /// How long a connector may take to answer a round (curl's own bound is 300 s).
-const CONNECTOR_WAIT: Duration = Duration::from_secs(330);
 
 struct Job { id: u64, code: String, query: Option<String>, sent: bool }
 
@@ -102,16 +101,11 @@ impl ToolBroker {
     pub fn call_model(&self, ns: &str, rid: &str, body: &J) -> Result<Reply, String> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         self.models.lock().unwrap_or_else(|e| e.into_inner()).push(ModelJob { id, rid: rid.to_string(), ns: ns.to_string(), body: body.clone(), sent: false, nodes: Vec::new() });
-        let deadline = Instant::now() + CONNECTOR_WAIT;
         let mut done = self.model_done.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             if let Some(r) = done.remove(&id) { return r; }
-            let Some(left) = deadline.checked_duration_since(Instant::now()) else { break };
-            let (g, _) = self.model_cv.wait_timeout(done, left).unwrap_or_else(|e| e.into_inner());
-            done = g;
+            done = self.model_cv.wait(done).unwrap_or_else(|e| e.into_inner());
         }
-        self.models.lock().unwrap_or_else(|e| e.into_inner()).retain(|j| j.id != id);
-        Err(format!("the connector peer did not answer in {} s", CONNECTOR_WAIT.as_secs()))
     }
 
     /// One bridge turn for the model calls: write the request of a call not sent yet (the subscription to its `answer` first, then the message and tool nodes, then the request: one frame
@@ -224,7 +218,7 @@ impl Provider {
         let mut closed = 0;
         let mut tail = String::new();
         loop {
-            match run.rx.recv_timeout(Duration::from_secs(320)) {
+            match run.rx.recv() {
                 Ok(Ev::Out(line)) => {
                     if let Some(data) = line.strip_prefix("data:") {
                         if stream.feed(data)? && stream.done { break; }
@@ -236,7 +230,7 @@ impl Provider {
                 }
                 Ok(Ev::Err(line)) => { if !line.trim().is_empty() { tail.push_str(&line); tail.push('\n'); } }
                 Ok(Ev::Closed) => { closed += 1; if closed >= 2 { break; } }
-                Err(_) => { run.term(); return Err("the model call timed out".into()); }
+                Err(_) => { run.term(); return Err("the model call ended without an answer".into()); }
             }
         }
         let _ = run.child.wait();

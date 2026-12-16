@@ -24,7 +24,7 @@ pub fn curl_config(url: &str, key: Option<&str>, body_file: &str) -> String {
     c.push_str("header = \"HTTP-Referer: https://chedim.github.io/babyseat/\"\nheader = \"X-Title: babyseat\"\n");
     if let Some(k) = key { c.push_str(&format!("header = {}\n", quoted(&format!("Authorization: Bearer {k}")))); }
     c.push_str(&format!("data-binary = {}\n", quoted(&format!("@{body_file}"))));
-    c.push_str("connect-timeout = 15\nmax-time = 300\n");
+    c.push_str("connect-timeout = 15\n");
     c.push_str(&format!("write-out = {}\n", quoted(&format!("\n{STATUS_MARK}%{{http_code}}\n"))));
     c
 }
@@ -77,6 +77,13 @@ impl Drop for Run { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.d
 #[cfg(test)]
 mod tests {
     use super::curl_config;
+    #[test]
+    fn a_call_has_no_total_time_limit_only_a_connect_limit() {
+        // a long answer (a 16 KB pack written back) takes minutes on a busy machine; `max-time = 300` cut the stream mid-argument and the write arrived as truncated JSON (2026-12-16)
+        let c = curl_config("http://127.0.0.1:8089/v1/chat/completions", None, "/tmp/b");
+        assert!(!c.contains("max-time"), "{c}");
+        assert!(c.contains("connect-timeout"), "a connection that never opens still fails: {c}");
+    }
     #[test]
     fn the_call_identifies_the_app_to_the_endpoint() {
         let c = curl_config("https://openrouter.ai/api/v1/chat/completions", Some("k"), "/tmp/b");

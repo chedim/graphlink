@@ -154,10 +154,8 @@ struct Call {
 enum Turn<'a> { New(&'a str), Next(&'a str) }
 
 /// A request sent to a connector peer, waiting for its answer: the call's `tx` is fed the lines of the stream when `<ns>::Reply:<rid>` says it is over.
-struct PeerCall { rid: String, ns: String, tx: std::sync::mpsc::Sender<Ev>, nodes: Vec<String>, since: Instant }
+struct PeerCall { rid: String, tx: std::sync::mpsc::Sender<Ev>, nodes: Vec<String> }
 
-/// How long a connector may take to answer before the call fails (the same bound `curl` has: `max-time`).
-const CONNECTOR_WAIT: Duration = Duration::from_secs(300);
 
 /// A goal lane in flight. The planner lane is one c1f program (the seat runs it); the worker lane is a real tool-loop turn
 /// (the same door tools as the main turn), and its final text is the verdict written onto the lane message.
@@ -168,7 +166,6 @@ struct GoalCall {
     call: Call,
     msgs: Vec<Msg>,
     rounds: usize,
-    started: f64,
 }
 
 pub struct Handler {
@@ -317,7 +314,7 @@ impl Handler {
         peer.send(ops)?;   // then the request (messages + tools together): the connector acts on it
         eprintln!("graphlink-react: connector {ns} request {rid}");
         let (run, tx) = Run::detached();
-        self.peer_calls.push(PeerCall { rid, ns, tx, nodes, since: Instant::now() });
+        self.peer_calls.push(PeerCall { rid, tx, nodes });
         Ok(run)
     }
 
@@ -327,10 +324,6 @@ impl Handler {
         while i < self.peer_calls.len() {
             let pc = &self.peer_calls[i];
             let ans = crate::node::answer(peer.read(&format!("membrane::LlmRequest:{}", pc.rid), "answer").ok().flatten().as_ref());
-            let ans = match ans {
-                crate::node::Answer::Running if pc.since.elapsed() > CONNECTOR_WAIT => crate::node::Answer::Failed(format!("the connector peer {} did not answer in {} s", pc.ns, CONNECTOR_WAIT.as_secs())),
-                other => other,
-            };
             let lines: Vec<Ev> = match ans {
                 crate::node::Answer::Running => { i += 1; continue; }
                 crate::node::Answer::Done(ls) => ls.into_iter().map(Ev::Out).collect(),
@@ -950,7 +943,7 @@ impl Handler {
             let body = build_body(&model, &msgs, &specs, None, reasoning.as_ref())?;
             let run = self.open(peer, &url, key_env.as_deref(), &body, Turn::New(&format!("goal:{chat}:{id}")))?;
             eprintln!("graphlink-react: goal {role} {chat} [{id}] calling {model} on: {}", clip(&text, 200));
-            self.goal_inflight.push(GoalCall { chat: chat.clone(), id, role, call: Call { run, stream: Stream::default(), status: None, body: String::new(), tail: String::new(), closed: 0 }, msgs, rounds: 0, started: now_epoch() });
+            self.goal_inflight.push(GoalCall { chat: chat.clone(), id, role, call: Call { run, stream: Stream::default(), status: None, body: String::new(), tail: String::new(), closed: 0 }, msgs, rounds: 0 });
         }
         Ok(())
     }
