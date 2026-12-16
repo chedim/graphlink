@@ -267,7 +267,7 @@ impl Source for Manifest {
     fn observe(&mut self, ns: &str, now: f64, out: &mut Vec<Node>) {
         out.push(Node::new(observe::entity_id(ns, "About", "main"))
             .set("name", "graphlink-os")
-            .set("note", "this peer maps the host's OS, read-only: Host:main, Cpu:main, Memory:main, Mount:<mount point>, Net:<interface>, Process:<pid>@<start>, Processes:all (each with observed_at and source)")
+            .set("note", "this peer maps the host's OS: Host:main, Cpu:main, Memory:main, Mount:<mount point>, Net:<interface>, Process:<pid>@<start>, Processes:all (observed); a Process:<name> is writable to spawn/stop/signal/stdin a program (argv only, no shell)")
             .set("classes", json!(["Host", "Cpu", "Memory", "Mount", "Net", "Process", "Processes", "Source"]))
             .set("host", hostname())
             .meta("os:manifest", now));

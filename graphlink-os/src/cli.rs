@@ -16,18 +16,20 @@ pub struct Serve {
     pub nap_ms: u64,
     /// The most processes mapped in one turn (a bounded collection): a host with more is capped, and the cap is reported.
     pub max_procs: usize,
-    /// The most bytes of one shell line's stdout (and of its stderr) that are published: a longer output is cut in the middle and says so. The owner's number, no default.
-    pub shell_cap: usize,
+    /// The most managed processes at once (a bounded collection): a spawn over it is refused.
+    pub max_jobs: usize,
+    /// The most bytes of one process's stdout (and of its stderr) that are published: a longer output is cut in the middle and says so. The owner's number, no default.
+    pub out_cap: usize,
     pub die_with_parent: bool,
     /// The file holding the token the seat made for this peer (`<data dir>/peers/<name>.token`).
     pub token_file: Option<String>,
     /// the four numbers of protocol v2 (docs/events-v2.md), all or none: with them this peer lists version 2 in its hello; none given, it speaks version 1 only
     pub v2: Option<graphlink_shm::v2::V2Params>,
-    /// how long one shell line may run before its processes are signalled (so a line that never ends does not leave the seat waiting for ever). The owner's number; 60 when not given.
-    pub line_timeout_s: f64,
+    /// how long one process may run before its group is SIGKILLed (so a program that never ends does not leave the seat waiting for ever). The owner's number; 120 when not given.
+    pub run_timeout_s: f64,
 }
 
-const VALUED: [&str; 17] = ["--shell-cap", "--peer", "--ns", "--slots", "--key-cap", "--val-cap", "--epoch", "--spins", "--depth", "--nap-ms", "--max-procs", "--token-file", "--queue-bytes", "--window", "--stall-s", "--reassembly-bytes", "--line-timeout-s"];
+const VALUED: [&str; 18] = ["--out-cap", "--peer", "--ns", "--slots", "--key-cap", "--val-cap", "--epoch", "--spins", "--depth", "--nap-ms", "--max-procs", "--max-jobs", "--token-file", "--queue-bytes", "--window", "--stall-s", "--reassembly-bytes", "--run-timeout-s"];
 
 /// The namespace an instance owns when `--ns` is not given: `os.<host>`, so that two machines (or two instances) are told apart by their ids alone.
 pub fn default_ns() -> String { format!("os.{}", os::hostname()) }
@@ -52,10 +54,11 @@ pub fn parse(args: &[String]) -> Result<Serve, String> {
     let ns = got.get("--ns").filter(|v| !v.is_empty()).map(|v| v.to_string()).unwrap_or_else(default_ns);
     let max_procs = match got.get("--max-procs").filter(|v| !v.is_empty()) { Some(v) => v.parse::<usize>().map_err(|_| format!("--max-procs: {v:?} is not a number"))?, None => 512 };
     let v2 = graphlink_shm::v2::V2Params::parse(&|o| got.get(o).map(|v| v.to_string()))?;
-    let line_timeout_s = match got.get("--line-timeout-s").filter(|v| !v.is_empty()) { Some(v) => v.parse::<f64>().ok().filter(|n| *n > 0.0).ok_or_else(|| format!("--line-timeout-s: {v:?} must be a number of seconds above zero"))?, None => 60.0 };
+    let run_timeout_s = match got.get("--run-timeout-s").filter(|v| !v.is_empty()) { Some(v) => v.parse::<f64>().ok().filter(|n| *n > 0.0).ok_or_else(|| format!("--run-timeout-s: {v:?} must be a number of seconds above zero"))?, None => 120.0 };
+    let max_jobs = match got.get("--max-jobs").filter(|v| !v.is_empty()) { Some(v) => v.parse::<usize>().map_err(|_| format!("--max-jobs: {v:?} is not a number"))?, None => 32 };
     Ok(Serve {
-        v2, line_timeout_s,
-        peer: text("--peer")?, ns, shell_cap: num(&got, "--shell-cap")?,
+        v2, run_timeout_s,
+        peer: text("--peer")?, ns, out_cap: num(&got, "--out-cap")?, max_jobs,
         numbers: Numbers { slots: num(&got, "--slots")?, key_cap: num(&got, "--key-cap")?, val_cap: num(&got, "--val-cap")?, epoch: num(&got, "--epoch")?, spins: num(&got, "--spins")?, depth: num(&got, "--depth")? },
         nap_ms: num(&got, "--nap-ms")?, max_procs, die_with_parent, token_file: got.get("--token-file").map(|v| v.to_string()),
     })
@@ -65,7 +68,7 @@ pub fn parse(args: &[String]) -> Result<Serve, String> {
 mod tests {
     use super::*;
 
-    fn base() -> Vec<String> { ["--peer", "os", "--slots", "4096", "--key-cap", "128", "--val-cap", "4096", "--epoch", "1", "--spins", "1000000", "--depth", "32", "--nap-ms", "1000", "--shell-cap", "1500"].iter().map(|s| s.to_string()).collect() }
+    fn base() -> Vec<String> { ["--peer", "os", "--slots", "4096", "--key-cap", "128", "--val-cap", "4096", "--epoch", "1", "--spins", "1000000", "--depth", "32", "--nap-ms", "1000", "--out-cap", "1500"].iter().map(|s| s.to_string()).collect() }
 
     #[test]
     fn the_namespace_defaults_to_a_per_host_one() {
@@ -84,19 +87,22 @@ mod tests {
     }
 
     #[test]
-    fn the_line_timeout_defaults_to_a_minute_and_takes_a_number() {
-        assert_eq!(parse(&base()).unwrap().line_timeout_s, 60.0);
-        let mut a = base(); a.extend(["--line-timeout-s", "12.5"].iter().map(|s| s.to_string()));
-        assert_eq!(parse(&a).unwrap().line_timeout_s, 12.5);
-        let mut b = base(); b.extend(["--line-timeout-s", "0"].iter().map(|s| s.to_string()));
+    fn the_run_timeout_defaults_to_two_minutes_and_takes_a_number() {
+        assert_eq!(parse(&base()).unwrap().run_timeout_s, 120.0);
+        let mut a = base(); a.extend(["--run-timeout-s", "12.5"].iter().map(|s| s.to_string()));
+        assert_eq!(parse(&a).unwrap().run_timeout_s, 12.5);
+        let mut b = base(); b.extend(["--run-timeout-s", "0"].iter().map(|s| s.to_string()));
         assert!(parse(&b).is_err(), "zero is not a timeout");
     }
 
     #[test]
-    fn the_shell_cap_has_no_default() {
-        let mut a = base(); a.retain(|x| x != "--shell-cap" && x != "1500");
-        assert!(parse(&a).is_err(), "the cap on a line's published output is the owner's number");
-        assert_eq!(parse(&base()).unwrap().shell_cap, 1500);
+    fn the_out_cap_has_no_default_and_max_jobs_has_one() {
+        let mut a = base(); a.retain(|x| x != "--out-cap" && x != "1500");
+        assert!(parse(&a).is_err(), "the cap on a process's published output is the owner's number");
+        assert_eq!(parse(&base()).unwrap().out_cap, 1500);
+        assert_eq!(parse(&base()).unwrap().max_jobs, 32);
+        let mut b = base(); b.extend(["--max-jobs", "4"].iter().map(|s| s.to_string()));
+        assert_eq!(parse(&b).unwrap().max_jobs, 4);
     }
 
     #[test]

@@ -123,7 +123,7 @@ fn a_seat_that_stops_acknowledging_ends_the_loop_as_overloaded() {
 
 #[test]
 fn the_four_options_are_all_or_none_and_a_missing_one_is_named() {
-    let base = "--shell-cap 1500 --peer p --ns os --slots 64 --key-cap 128 --val-cap 4096 --epoch 1 --spins 1000 --depth 32 --nap-ms 5 --max-procs 10";
+    let base = "--out-cap 1500 --peer p --ns os --slots 64 --key-cap 128 --val-cap 4096 --epoch 1 --spins 1000 --depth 32 --nap-ms 5 --max-procs 10";
     let args = |s: &str| -> Vec<String> { s.split_whitespace().map(String::from).collect() };
     assert!(graphlink_os::cli::parse(&args(base)).unwrap().v2.is_none(), "none given: version 1 only");
     let all = "--queue-bytes 4096 --window 64 --stall-s 60 --reassembly-bytes 100000";
