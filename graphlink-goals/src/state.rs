@@ -873,6 +873,13 @@ impl State {
             let has_default = self.tasks.values().any(|t| t.goal == DEFAULT_GOAL);
             let active = self.tasks.values().any(|t| t.goal == DEFAULT_GOAL && matches!(t.status.as_str(), "owed" | "running"));
             let plan_missing = self.goals.get(DEFAULT_GOAL).map(|g| g.plan.is_none()).unwrap_or(true);
+            if has_default && active && !plan_missing {
+                let missing: Vec<TaskSpec> = default_self_plan().tasks.into_iter().filter(|t| !self.tasks.contains_key(&task_eid(DEFAULT_GOAL, &t.key))).collect();
+                if !missing.is_empty() {
+                    self.apply_plan(DEFAULT_GOAL, &Plan { tasks: missing, waits: vec![], cards: vec![], decisions: vec![], drop: vec![] })?;
+                    return Ok(true);
+                }
+            }
             if !has_default || plan_missing || !active {
                 self.tasks.retain(|_, t| t.goal != DEFAULT_GOAL);
                 self.waits.retain(|_, w| w.goal != DEFAULT_GOAL);
@@ -1609,6 +1616,20 @@ mod tests {
         let d = snap.detail.as_deref().unwrap();
         for need in ["File:", "write", "Pack:Memo.memory", "path", "End DONE with the receipt"] { assert!(d.contains(need), "the task says {need:?}: {d}"); }
         assert!(!d.contains("Pack:Memo.core"), "it never touches the pack the memory pass edits (two passes would overwrite each other)");
+    }
+
+    #[test]
+    fn a_pass_the_permanent_goal_lacks_is_added_while_the_others_keep_running() {
+        // Memo (2026-12-15): "my default goal doesn't have the snapshot instructions": it re-planned only when its passes ended, and two were still active
+        let (p, mut s) = open();
+        s.sync_default(1.0).unwrap();
+        s.tasks.remove("goals::Task:default:snapshot");
+        s.tasks.get_mut("goals::Task:default:memory").unwrap().status = "running".into();
+        assert!(s.sync_default(2.0).unwrap(), "something was added");
+        assert!(s.tasks.contains_key("goals::Task:default:snapshot"), "the missing pass is there");
+        assert_eq!(s.tasks["goals::Task:default:memory"].status, "running", "a running pass is not touched");
+        assert!(!s.sync_default(3.0).unwrap(), "and nothing more is added the next beat");
+        let _ = std::fs::remove_dir_all(p);
     }
 
     #[test]
