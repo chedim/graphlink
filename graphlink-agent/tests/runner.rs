@@ -58,3 +58,13 @@ fn claude_lines_become_a_session_messages_and_a_result() {
 fn a_line_that_is_not_an_event_says_nothing_and_never_fails() {
     for l in ["", "   ", "not json at all", "{\"type\":\"unheard-of\"}", "[1,2]", "{\"type\":\"assistant\"}"] { assert!(parse_line(Runner::Claude, l).is_empty(), "{l:?}"); }
 }
+
+#[test]
+fn a_real_claude_run_reads_as_one_session_one_message_and_a_good_result() {
+    // tests/fixtures/claude_ok.jsonl: the lines `claude -p "reply with the word ok" --output-format stream-json --verbose` printed (2.1.347), trimmed to the lines that carry the chat
+    let all: Vec<Event> = include_str!("fixtures/claude_ok.jsonl").lines().flat_map(|l| parse_line(Runner::Claude, l)).collect();
+    assert!(matches!(&all[0], Event::Session(s) if s.len() > 8));
+    assert_eq!(all[1], Event::Message { role: "assistant".into(), kind: "text".into(), text: "ok".into() });
+    assert_eq!(all[2], Event::Result { ok: true, text: "ok".into() });
+    assert_eq!(all.len(), 3);
+}

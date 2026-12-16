@@ -1,0 +1,3 @@
+{"type": "system", "subtype": "init", "session_id": "a8742ced-f4dc-448d-afbd-7692ba128708"}
+{"type": "assistant", "message": {"content": [{"type": "text", "text": "ok"}]}, "session_id": "a8742ced-f4dc-448d-afbd-7692ba128708"}
+{"type": "result", "subtype": "success", "is_error": false, "result": "ok", "session_id": "a8742ced-f4dc-448d-afbd-7692ba128708"}
