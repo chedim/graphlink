@@ -239,6 +239,22 @@ fn default_project() -> String { "main".into() }
 fn default_decider() -> String { "user".into() }
 fn goal_eid(k: &str) -> String { format!("{NS}::Goal:{k}") }
 fn project_eid(k: &str) -> String { format!("{NS}::Project:{k}") }
+/// A task that stopped has an ISSUE: what is wrong, in words, and the two things a person can do, each a write of the task's own `redo` / `drop` (the page draws these as buttons and makes the one call).
+fn issue_of(e: &str, t: &Task) -> Option<Map<String, J>> {
+    if !matches!(t.status.as_str(), "stuck" | "failed") { return None; }
+    let name = if t.title.is_empty() { &t.key } else { &t.title };
+    let why = match &t.finish { Some(J::String(x)) => x.clone(), Some(f) => f.get("detail").and_then(|d| d.as_str()).unwrap_or("").to_string(), None => String::new() };
+    let mut i = Map::new();
+    i.insert("id".into(), json!(format!("{NS}::Issue:{}:{}", t.goal, t.key)));
+    i.insert("peer".into(), json!(NS)); i.insert("status".into(), json!("open"));
+    i.insert("title".into(), json!(format!("{} {}", name, if t.status == "failed" { "failed" } else { "is stuck" })));
+    i.insert("text".into(), json!(if why.is_empty() { "It stopped and did not say why.".to_string() } else { head(&why, 600) }));
+    i.insert("actions".into(), json!([
+        {"label": "Try it again", "write": {"spec": e, "prop": "redo", "value": true}},
+        {"label": "Skip it", "write": {"spec": e, "prop": "drop", "value": true}}]));
+    Some(i)
+}
+
 fn task_eid(g: &str, k: &str) -> String { format!("{NS}::Task:{g}:{k}") }
 fn wait_eid(g: &str, k: &str) -> String { format!("{NS}::Wait:{g}:{k}") }
 fn card_eid(g: &str, k: &str) -> String { format!("{NS}::Decision:{g}:{k}") }
@@ -1345,7 +1361,8 @@ impl State {
             "waits": self.waits.keys().cloned().collect::<Vec<_>>(),
             "results": self.results.keys().cloned().collect::<Vec<_>>()
         });
-        json!({"ids": ids, "summary": summary, "goals": goals, "tasks": tasks, "decisions": decisions, "active": active, "projects": projects, "directory": directory})
+        let issues: Vec<J> = self.tasks.iter().filter(|(_, t)| open.contains(&t.goal)).filter_map(|(e, t)| issue_of(e, t)).map(J::Object).collect();
+        json!({"ids": ids, "summary": summary, "goals": goals, "tasks": tasks, "decisions": decisions, "active": active, "projects": projects, "directory": directory, "issues": issues})
     }
 
     /// The cells to publish: one entity per goal/task/wait/decision/project, with the properties the reactor, the page and Memo read.
@@ -1395,6 +1412,7 @@ impl State {
             if let Some(v) = t.ended_ts { p.insert("ended_ts".into(), json!(v)); }
             if let Some(v) = &t.carry { p.insert("carry".into(), json!(v)); }
             out.insert(e.clone(), p);
+            if let Some(i) = issue_of(e, t) { out.insert(format!("{NS}::Issue:{}:{}", t.goal, t.key), i); }
         }
         for (e, w) in &self.waits {
             let mut p = Map::new();
@@ -1578,6 +1596,33 @@ mod tests {
     }
 
     fn open() -> (PathBuf, State) { let p = tmp(); let s = State::open(&p).unwrap(); (p, s) }
+
+    #[test]
+    fn a_stuck_task_is_published_as_an_issue_with_a_retry_and_a_skip() {
+        // the operator clicked a stalled worker and the panel had nothing to offer (2026-12-15): the peer says what is wrong and what can be done, as an `Issue` row whose buttons are writes of its own task
+        let (p, mut s) = open();
+        s.apply("goals::Goal:g", "create", &json!({"text": "ship it"})).unwrap();
+        s.tasks.get_mut("goals::Task:g:plan").unwrap().status = "stuck".into();
+        s.tasks.get_mut("goals::Task:g:plan").unwrap().title = "Plan the work".into();
+        s.tasks.get_mut("goals::Task:g:plan").unwrap().finish = Some(json!({"detail": "the pack read came back cut"}));
+        let rows = s.rows();
+        let i = rows.get("goals::Issue:g:plan").expect("a stuck task has an issue");
+        assert_eq!(i["peer"], "goals");
+        assert!(i["title"].as_str().unwrap().contains("Plan the work"), "{:?}", i["title"]);
+        assert!(i["text"].as_str().unwrap().contains("the pack read came back cut"), "the reason is said: {:?}", i["text"]);
+        let acts = i["actions"].as_array().unwrap();
+        assert_eq!(acts[0]["write"], json!({"spec": "goals::Task:g:plan", "prop": "redo", "value": true}), "retry is the task's own redo");
+        assert_eq!(acts[1]["write"], json!({"spec": "goals::Task:g:plan", "prop": "drop", "value": true}), "skip is the task's own drop");
+        assert!(acts.iter().all(|a| a["label"].as_str().map_or(false, |l| !l.is_empty())));
+        assert!(rows.get("goals::Issue:g:implement").is_none(), "a task that is not stuck has none");
+        let gs = s.goal_state();
+        assert_eq!(gs["issues"][0]["title"], i["title"], "the compact state the page reads carries the same issue");
+        assert_eq!(gs["issues"].as_array().unwrap().len(), 1);
+        s.tasks.get_mut("goals::Task:g:plan").unwrap().status = "done".into();
+        assert!(s.goal_state()["issues"].as_array().unwrap().is_empty());
+        assert!(s.rows().get("goals::Issue:g:plan").is_none(), "it goes when the task is no longer stuck");
+        let _ = std::fs::remove_dir_all(p);
+    }
 
     #[test]
     fn a_goal_without_a_plan_gets_the_default_three_tasks_and_survives_a_reload() {

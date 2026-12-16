@@ -179,7 +179,7 @@ impl Bridge {
         // The reserved peer reads are cells too: a v1 seat's `follow` reads what it asked for from this table, not
         // from a pushed link frame. Publish the class lists and the meta of every row so instances('<ns>::<Class>')
         // and entity_read's index are served.
-        for cls in ["Goal", "Task", "Wait", "Decision", "Project", "Result"] {
+        for cls in ["Goal", "Task", "Wait", "Decision", "Project", "Result", "Issue"] {
             let ids = class_ids(&rows, cls);
             if let Err(e) = self.peer.publish(&format!("{NS}::#list:{cls}"), "ids", &J::Array(ids)) { self.warn("list", &format!("cannot publish #list:{cls}: {e}")); }
         }
