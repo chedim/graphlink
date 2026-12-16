@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-pub const WORKER_SYS: &str = "-- This is ONE goal WORKER turn (a task of a Goal), not a chat: do the task with the tools, to the end of this turn; several tool calls are fine. Do not plan other work and do not speak to the chat. There is no shell: the Process port is an ENTITY: entity_write {spec:'os::Process:<key>', prop:'spawn', value:{'id':'<new>','argv':['<program>','<arg>',...],'cwd':...,'timeout_s':...}}, then entity_read {spec:'os::Process:<key>', props:['status','running','rc','output','errors'], wait:30}; NEVER call os::Process(...) in run_cliff and never use sh -c/bash -lc (argv is literal). If a process is still running, end STUCK (a later task/read collects it), never a false DONE. Finish with ONE line: DONE <the receipt that proves it> / FAILED <what went wrong> / STUCK <what you need: a decision or other work> / SPLIT <the parts it needs>. A DONE without a receipt is not done.";
+pub const WORKER_SYS: &str = "One goal task, not a chat: do it with the tools, then end with ONE line: DONE <receipt> / FAILED <why> / STUCK <what you need> / SPLIT <parts>. No receipt, not done. A process is an entity: entity_write {spec:'os::Process:<key>', prop:'spawn', value:{id, argv:[..], cwd, timeout_s}}, then entity_read props [status, rc, output, errors] wait:30; argv is literal, no sh -c. Still running: STUCK, never a false DONE.";
 
 pub struct Provider {
     pub curl_bin: String,
@@ -252,14 +252,14 @@ pub fn worker_tools() -> Vec<J> {
     let f = |name: &str, desc: &str, params: J| json!({"type": "function", "function": {"name": name, "description": desc, "parameters": params}});
     vec![
         f("entity_query", "List entities. q: kind:<Class>, kind!:<Class>, name~:<eid prefix>, last text~:<words> (joined with &); or a Cypher-shaped match. k = rows (default 20, max 100), offset = skip, count = only the number.", json!({"type": "object", "properties": {"q": {"type": "string"}, "k": {"type": "integer"}, "offset": {"type": "integer"}, "count": {"type": "boolean"}}})),
-        f("entity_read", "Read an entity: no props = its index (class, properties, getters, setters); props = those values, one line each. wait (s) holds while a value is pending.", json!({"type": "object", "properties": {"spec": {"type": "string"}, "props": {"type": "array", "items": {"type": "string"}}, "max": {"type": "integer"}, "wait": {"type": "number"}}, "required": ["spec"]})),
-        f("entity_write", "Set one property of an entity; what reacts runs (pack setters, or a port verb: Process spawn, File write, Fetch request, Sql run). wait (s) holds for the receipt; else read <prop>_result.", json!({"type": "object", "properties": {"spec": {"type": "string"}, "prop": {"type": "string"}, "value": {}, "wait": {"type": "number"}}, "required": ["spec", "prop"]})),
-        f("pack_write", "Write a pack: name + its c1f text (getters/setters = your lasting memory). Read the result's state/error; fix it if it did not load.", json!({"type": "object", "properties": {"name": {"type": "string"}, "text": {"type": "string"}}, "required": ["name", "text"]})),
+        f("entity_read", "Read an entity: no props = its index; props = those values. wait (s) holds while pending.", json!({"type": "object", "properties": {"spec": {"type": "string"}, "props": {"type": "array", "items": {"type": "string"}}, "max": {"type": "integer"}, "wait": {"type": "number"}}, "required": ["spec"]})),
+        f("entity_write", "Set one property; what reacts runs. wait (s) holds for the receipt; else read <prop>_result.", json!({"type": "object", "properties": {"spec": {"type": "string"}, "prop": {"type": "string"}, "value": {}, "wait": {"type": "number"}}, "required": ["spec", "prop"]})),
+        f("pack_write", "Write a pack (name + c1f text). Read the result's state/error; fix it if it did not load.", json!({"type": "object", "properties": {"name": {"type": "string"}, "text": {"type": "string"}}, "required": ["name", "text"]})),
         f("pack_read", "Read a pack's load state and error.", json!({"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]})),
-        f("entity_create", "Create an entity: spec + its properties (refused when it exists).", json!({"type": "object", "properties": {"spec": {"type": "string"}, "props": {"type": "object"}}, "required": ["spec", "props"]})),
-        f("entity_update", "Set several properties of an existing entity; the others stay.", json!({"type": "object", "properties": {"spec": {"type": "string"}, "props": {"type": "object"}}, "required": ["spec", "props"]})),
+        f("entity_create", "Create an entity (refused if it exists).", json!({"type": "object", "properties": {"spec": {"type": "string"}, "props": {"type": "object"}}, "required": ["spec", "props"]})),
+        f("entity_update", "Set several properties; the others stay.", json!({"type": "object", "properties": {"spec": {"type": "string"}, "props": {"type": "object"}}, "required": ["spec", "props"]})),
         f("entity_delete", "Remove an entity.", json!({"type": "object", "properties": {"spec": {"type": "string"}}, "required": ["spec"]})),
-        f("run_cliff", "Run a c1f block: its last line is the value (or its writes).", json!({"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]})),
+        f("run_cliff", "Run a c1f block; its last line is the value.", json!({"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]})),
     ]
 }
 

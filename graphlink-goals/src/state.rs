@@ -1004,14 +1004,14 @@ impl State {
             Some(v) if v.get("ok") == Some(&J::Bool(false)) => format!("Your last plan was refused: {} Nothing it said was applied.\n\n", text_of(v.get("error").unwrap_or(&J::Null))),
             _ => String::new(),
         };
-        let p1 = "Reply with ONE JSON object and NOTHING else: {\"plan\": {\"tasks\": [{\"key\": \"k1\", \"text\": \"what to do and the receipt that proves it\", \"after\": [\"<an earlier key>\"], \"parent\": \"<a split task key, for its sub-task>\", \"when\": {\"decision\": \"<decision key>\", \"equals\": \"<option>\"}}], \"decisions\": [{\"key\": \"d1\", \"question\": \"...\", \"options\": [\"a\", \"b\"], \"decider\": \"planner\", \"remember\": false, \"after\": [], \"blocks\": [], \"when\": null}], \"cards\": [], \"waits\": [], \"drop\": []}, \"decisions\": [{\"key\": \"d1\", \"choice\": \"a\", \"rationale\": \"why\"}], \"escalate\": [{\"key\": \"d2\", \"why\": \"needs Memo\"}], \"verdict\": \"PLANNED <what changed>\"}. Omit null fields. Add a card ONLY for a real user decision (decider user); a wait ONLY for time outside a turn.";
-        let p2 = "A task is one worker turn: one task for the whole job, not read/write/check steps. A task that ended split was too big: give it sub-tasks whose parent is its key. Listing a stuck or failed task key again runs it again; a done one runs it again with redo: true; drop frees a task. Keep existing keys to update the graph; a running or done task keeps its state. A wait is {key, title, condition: {field, prop, equals}, every_s (at least 10), deadline_min, after?, blocks?}; a decision is {key, question, options, decider: planner|memo|user, after?, blocks?, when?, remember?}. Decisions are a tree: when {decision, equals} selects a branch; child decisions/tasks on the untaken branch are skipped. A planner decision is answered in your JSON decisions list; a memo decision is escalated to Memo through the report; a user decision asks the person. remember: true keeps the decided value for future planner passes in the same project. A worker that needs a choice ends ESCALATE <question>; that comes back to you.";
-        let p3 = "When every task is done and the receipts prove the goal, reply {\"verdict\": \"FULFILLED <receipt>\"} and no plan. When the graph needs nothing new, reply {\"verdict\": \"UNCHANGED <why>\"}. You never close a goal; the receipts and the report do.";
-        let p4 = "The verdict is one line, quoted in the JSON string: PLANNED <what changed> / FULFILLED <receipt> / UNCHANGED <why>. Answer only planner decisions (not memo or user decisions) in \"decisions\"; use \"escalate\" to hand an open decision to Memo.";
+        let p1 = "Reply with ONE JSON object only: {\"plan\": {\"tasks\": [{\"key\", \"text\": \"what to do and its receipt\", \"after\": [keys], \"parent\": \"<split task key>\", \"when\": {\"decision\", \"equals\"}}], \"decisions\": [{\"key\", \"question\", \"options\": [], \"decider\": \"planner|memo|user\", \"remember\": false, \"after\": [], \"blocks\": [], \"when\": null}], \"cards\": [], \"waits\": [], \"drop\": []}, \"decisions\": [{\"key\", \"choice\", \"rationale\"}], \"escalate\": [{\"key\", \"why\"}], \"verdict\": \"PLANNED <what changed>\"}. Omit null fields. A card only for a real user decision; a wait only for time outside a turn.";
+        let p2 = "A task is one worker turn: one task per job, not per step. A split task was too big: add sub-tasks with parent = its key. Listing a stuck or failed key runs it again; a done one with redo: true; drop frees it. Keep existing keys; running and done tasks keep their state. A wait is {key, title, condition: {field, prop, equals}, every_s (min 10), deadline_min, after?, blocks?}. Decisions form a tree: when {decision, equals} picks a branch, the other branch is skipped. Answer planner decisions in \"decisions\"; a memo decision goes to Memo, a user decision to the person. remember: true keeps the value for the project. A worker ending ESCALATE <question> comes back to you.";
+        let p3 = "All tasks done and the receipts prove the goal: {\"verdict\": \"FULFILLED <receipt>\"}, no plan. Nothing new needed: {\"verdict\": \"UNCHANGED <why>\"}. You never close a goal.";
+        let p4 = "The verdict is one line: PLANNED / FULFILLED / UNCHANGED.";
         let project = self.goals.get(goal).map(|g| g.project.clone()).unwrap_or_default();
         let recorded = self.recorded_decisions_lines(goal);
         let recorded_block = if recorded.is_empty() { String::new() } else { format!("\n\nRecorded decisions for project {project}:\n{}", recorded.join("\n")) };
-        format!("You are the PLANNER for goal {} (project {}): {}\nWhy you were called: {}\n\nThe goal graph now:\n{}{}\n\n{}{}\n{}\n{}\n{}",
+        format!("PLANNER for goal {} (project {}): {}\nCalled because: {}\n\nGraph:\n{}{}\n\n{}{}\n{}\n{}\n{}",
             goal_eid(goal), project, g.text, head(g.replan.as_deref().unwrap_or("no reason given"), 400),
             self.graph_lines(goal), recorded_block, refused, p1, p2, p3, p4)
     }
@@ -1053,8 +1053,8 @@ impl State {
             else if let Some(w) = self.waits.get(d) { if w.status == "done" { done.push(format!("{d}: {}", w.receipt.clone().unwrap_or_default())); } }
             else if let Some(c) = self.decisions.get(d) { if c.status == "decided" { done.push(format!("{d}: {}{}", c.choice.clone().unwrap_or_else(|| c.summary.clone()), c.rationale.as_ref().map(|r| format!(" ({r})")).unwrap_or_default())); } }
         }
-        let carry = t.carry.as_ref().map(|c| format!("\n\nYour last step ended without a verdict. It said: {c}\nContinue from there.")).unwrap_or_default();
-        Ok(format!("You are a WORKER on task {eid} of goal {}.\nTask: {}\n{}{}\n\nWhat it waited on is done: {}\n\nDo this task now with your tools. End with one line: DONE <the receipt that proves it> / FAILED <what went wrong> / STUCK <what you need> / ESCALATE <a choice the planner must decide> / SPLIT <the parts it needs>. You never decide a decision node yourself.",
+        let carry = t.carry.as_ref().map(|c| format!("\n\nYour last step said: {c}\nContinue.")).unwrap_or_default();
+        Ok(format!("Task {eid} (goal {}): {}\n{}{}\nDone before it: {}\nEnd with DONE <receipt> / FAILED <why> / STUCK <need> / ESCALATE <a choice for the planner> / SPLIT <parts>.",
             goal_eid(&t.goal), t.title, t.text, carry, if done.is_empty() { "nothing".to_string() } else { done.join("; ") }))
     }
 
@@ -1529,7 +1529,7 @@ fn default_self_plan() -> Plan {
     Plan { tasks: vec![
         TaskSpec { key: "memory".into(), title: Some("Improve the memory".into()), detail: Some("Read `Pack:Memo.core` props [text] with entity_read and `membrane::GoalState:main` props [state]; write ONE concrete, true improvement to `Pack:Memo.core` text with entity_write {spec: Pack:Memo.core, prop: text, value: <the full pack text>} without deleting the record. End DONE with the receipt.".into()), text: None, after: vec![], blocks: vec![], parent: None, when: None, redo: false },
         TaskSpec { key: "system".into(), title: Some("Improve the system".into()), detail: Some("Read `Peers:seat` props [up, mind] with entity_read (NO text prop), `membrane::Banner:admin:main` props [text], and `Pack:Memo.core` props [text]. Fix ONE concrete issue if safe; otherwise finish DONE with findings and 'no safe change'. Do not invent a missing text prop. End DONE with the receipt.".into()), text: None, after: vec![], blocks: vec![], parent: None, when: None, redo: false },
-        TaskSpec { key: "snapshot".into(), title: Some("Write snapshots of what the graph learned".into()), detail: Some("Your durable notes live in the SQLite file of `SqlSource:memory`; the seat makes its queries at every start, so write none of them. Read `SqlQuery:mem_notes` props [rows] with entity_read (the newest 50 notes: id, topic, text, at; each is also the entity `SqlRow:row:mem_notes:<id>`, its `cells`) and `membrane::GoalState:main` props [state]. Find ONE piece of knowledge worth keeping that is on the graph and not yet a note: a fact, a decision and its reason, what a finished task learned. Add it: write `SqlQuery:mem_add`.run = {id: <a new id>, args: [<a short topic>, <the text>, <the time>]}, then read `SqlQuery:mem_add` props [changes] (it must be 1). End DONE with the receipt.".into()), text: None, after: vec![], blocks: vec![], parent: None, when: None, redo: false },
+        TaskSpec { key: "snapshot".into(), title: Some("Write snapshots of what the graph learned".into()), detail: Some("Notes live in `SqlSource:memory`. Read `SqlQuery:mem_notes` [rows] (newest notes; each is `SqlRow:row:mem_notes:<id>`) and `membrane::GoalState:main` [state]. Pick ONE fact or decision (with its reason) on the graph that is not yet a note and add it: write `SqlQuery:mem_add`.run = {id: <new id>, args: [<topic>, <text>, <time>]}, then read `SqlQuery:mem_add` [changes] (must be 1). End DONE with the receipt.".into()), text: None, after: vec![], blocks: vec![], parent: None, when: None, redo: false },
     ], waits: vec![], cards: vec![], decisions: vec![], drop: vec![] }
 }
 
@@ -1996,7 +1996,7 @@ mod tests {
         assert!(reason.starts_with("idle "), "{reason}");
         assert_eq!(s.goals["g"].plan_calls, 2, "the supplied plan was pass 1, the reflex pass 2");
         assert_eq!(s.goals["g"].plan_called.as_deref(), Some(reason.as_str()));
-        assert!(s.goals["g"].plan_prompt.as_deref().unwrap().contains("You are the PLANNER for goal"));
+        assert!(s.goals["g"].plan_prompt.as_deref().unwrap().contains("PLANNER for goal"));
         assert!(s.plan_due("g").is_some());
         let calls = s.goals["g"].plan_calls;
         s.tick(2.0).unwrap();
@@ -2050,7 +2050,7 @@ mod tests {
         w.apply("goals::Goal:h", "create", &json!({"text":"x"})).unwrap();
         let t = w.pump(1).unwrap().unwrap();
         let text = w.worker_text(&t).unwrap();
-        assert!(text.contains(&t) && text.contains("You are a WORKER"), "{text}");
+        assert!(text.contains(&t) && text.contains("Task goals::Task"), "{text}");
         assert!(text.contains("DONE"), "the verdict format is in the prompt");
     }
 
