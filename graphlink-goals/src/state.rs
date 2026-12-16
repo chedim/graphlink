@@ -248,7 +248,7 @@ fn project_eid(k: &str) -> String { format!("{NS}::Project:{k}") }
 fn issue_of(e: &str, t: &Task) -> Option<Map<String, J>> {
     if !matches!(t.status.as_str(), "stuck" | "failed") { return None; }
     let name = if t.title.is_empty() { &t.key } else { &t.title };
-    let why = match &t.finish { Some(J::String(x)) => x.clone(), Some(f) => f.get("detail").and_then(|d| d.as_str()).unwrap_or("").to_string(), None => String::new() };
+    let why = t.receipt.clone().unwrap_or_default();
     let mut i = Map::new();
     i.insert("id".into(), json!(format!("{NS}::Issue:{}:{}", t.goal, t.key)));
     i.insert("peer".into(), json!(NS)); i.insert("status".into(), json!("open"));
@@ -1667,7 +1667,7 @@ mod tests {
         s.apply("goals::Goal:g", "create", &json!({"text": "ship it"})).unwrap();
         s.tasks.get_mut("goals::Task:g:plan").unwrap().status = "stuck".into();
         s.tasks.get_mut("goals::Task:g:plan").unwrap().title = "Plan the work".into();
-        s.tasks.get_mut("goals::Task:g:plan").unwrap().finish = Some(json!({"detail": "the pack read came back cut"}));
+        s.tasks.get_mut("goals::Task:g:plan").unwrap().receipt = Some("the pack read came back cut".into());
         let rows = s.rows();
         let i = rows.get("goals::Issue:g:plan").expect("a stuck task has an issue");
         assert_eq!(i["peer"], "goals");
