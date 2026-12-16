@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 
 pub const NS: &str = "goals";
 pub const DEFAULT_GOAL: &str = "default";
+/// How many times a task that ended with no verdict at all (no DONE / FAILED / STUCK, after its continues) is put back to be tried again, before it is stuck for a person. Tried, not decided.
+pub const AUTO_RETRIES: u32 = 2;
 pub const DEFAULT_TEXT: &str = "Follow the doctrine goals: maintain and improve your connection with the person; represent the person in cyberspace within the authority they give you; protect the person and their systems; maintain and preserve a model of the person; maintain and improve your system; keep your scripts, packs and banner healthy; vary how you act and answer. The person comes first in a main turn.";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -89,6 +91,9 @@ pub struct Task {
     pub worker_msg: Option<String>,
     pub runs: u32,
     pub continues: u32,
+    /// times the task ended with no verdict and was put back to be tried again by itself (`AUTO_RETRIES` at most)
+    #[serde(default)]
+    pub retries: u32,
     pub carry: Option<String>,
     pub started_ts: Option<f64>,
     pub ended_ts: Option<f64>,
@@ -1249,6 +1254,15 @@ impl State {
                 self.tasks.insert(eid.into(), t);
                 self.save()
             }
+            None if t.retries < AUTO_RETRIES => {
+                let mut t = t;
+                t.retries += 1;
+                t.continues = 0;
+                t.carry = None;
+                t.status = "owed".into();
+                self.tasks.insert(eid.into(), t);
+                self.save()
+            }
             None => {
                 let detail = format!("the worker ended without DONE / FAILED / STUCK: {}", head(text, 200));
                 self.finish(eid, "stuck", &detail, session)
@@ -1274,6 +1288,7 @@ impl State {
         let mut t = t;
         t.runs = n;
         t.continues = 0;
+        t.retries = 0;
         t.result = Some(res);
         t.receipt = Some(receipt);
         t.ended_ts = Some(now());
@@ -1764,12 +1779,35 @@ mod tests {
         s.take(&e).unwrap();
         s.worker_reply(&e, "still working again", None).unwrap();
         assert_eq!(s.tasks[&e].continues, 2);
+        for round in 1..=AUTO_RETRIES {
+            s.take(&e).unwrap();
+            s.worker_reply(&e, "no verdict at all", None).unwrap();
+            assert_eq!(s.tasks[&e].status, "owed", "a task that ended with no verdict is tried again by itself (retry {round})");
+            assert_eq!(s.tasks[&e].retries, round);
+            assert_eq!(s.tasks[&e].continues, 0, "with a fresh set of continues");
+            s.take(&e).unwrap();
+            s.worker_reply(&e, "still going", None).unwrap(); s.take(&e).unwrap(); s.worker_reply(&e, "still going", None).unwrap();
+        }
         s.take(&e).unwrap();
         s.worker_reply(&e, "no verdict at all", None).unwrap();
-        assert_eq!(s.tasks[&e].status, "stuck");
+        assert_eq!(s.tasks[&e].status, "stuck", "after the retries it is stuck, and says so");
         assert!(s.tasks[&e].receipt.as_deref().unwrap().contains("without DONE"));
         let res = s.results.values().next().unwrap();
         assert_eq!(res.outcome, "stuck");
+        assert_eq!(s.tasks[&e].retries, 0, "a manual redo starts with a fresh count");
+    }
+
+    #[test]
+    fn an_empty_reply_is_retried_and_a_verdict_ends_the_task_after_a_retry() {
+        let (_p, mut s) = open();
+        s.apply("goals::Goal:g", "create", &json!({"text": "x"})).unwrap();
+        let e = s.pump(1).unwrap().unwrap();
+        s.worker_reply(&e, "", None).unwrap();                       // an empty reply says nothing: a retry, not a stuck
+        assert_eq!(s.tasks[&e].status, "owed"); assert_eq!(s.tasks[&e].retries, 1);
+        s.take(&e).unwrap();
+        s.worker_reply(&e, "DONE the receipt", None).unwrap();
+        assert_eq!(s.tasks[&e].status, "done", "a verdict after a retry ends it as the verdict says");
+        assert_eq!(s.tasks[&e].retries, 0);
     }
 
     #[test]
