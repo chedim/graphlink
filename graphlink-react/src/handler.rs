@@ -882,7 +882,7 @@ impl Handler {
             return Ok(());
         }
         // FINAL: the assistant's text is the reply.
-        let text = text.trim().to_string();
+        let text = self.mask(&reply_text(&text, c.status, &c.body));
         eprintln!("graphlink-react: reply:\n{}\n──", clip(&text, 1200));
         self.turns.push(json!({"at": now_epoch(), "woke": self.turn_woke.clone(), "in": self.turn_in.clone(), "reply": clip(&text, 600)}));
         if self.turns.len() > 5 { let n = self.turns.len(); self.turns.drain(0..n - 5); }
@@ -1380,6 +1380,12 @@ fn tail_of(s: &str, n: usize) -> String {
     let mut from = s.len() - n;
     while !s.is_char_boundary(from) { from += 1; }
     s[from..].to_string()
+}
+
+/// The text of a turn's reply: what the model said; when it said nothing because its call FAILED, the failure in words (a refused call must never post an empty message: the person saw a finished turn and no reason).
+pub fn reply_text(text: &str, status: Option<u16>, body: &str) -> String {
+    let t = text.trim();
+    match status { Some(s) if t.is_empty() && !(200..300).contains(&s) => format!("I could not answer: {}", http_error(s, body)), _ => t.to_string() }
 }
 
 /// What a server's error body says: its `error.message` when it is the usual JSON, else the body itself (the end of it).
