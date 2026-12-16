@@ -1498,6 +1498,7 @@ fn default_self_plan() -> Plan {
     Plan { tasks: vec![
         TaskSpec { key: "memory".into(), title: Some("Improve the memory".into()), detail: Some("Read `Pack:Memo.core` props [text] with entity_read and `membrane::GoalState:main` props [state]; write ONE concrete, true improvement to `Pack:Memo.core` text with entity_write {spec: Pack:Memo.core, prop: text, value: <the full pack text>} without deleting the record. End DONE with the receipt.".into()), text: None, after: vec![], blocks: vec![], parent: None, when: None, redo: false },
         TaskSpec { key: "system".into(), title: Some("Improve the system".into()), detail: Some("Read `Peers:seat` props [up, mind] with entity_read (NO text prop), `membrane::Banner:admin:main` props [text], and `Pack:Memo.core` props [text]. Fix ONE concrete issue if safe; otherwise finish DONE with findings and 'no safe change'. Do not invent a missing text prop. End DONE with the receipt.".into()), text: None, after: vec![], blocks: vec![], parent: None, when: None, redo: false },
+        TaskSpec { key: "snapshot".into(), title: Some("Write snapshots of what the graph learned".into()), detail: Some("Read `Pack:Memo.memory` props [text] with entity_read (it may not exist yet) and `membrane::GoalState:main` props [state]. Find ONE piece of knowledge worth keeping that is on the graph and not yet in a file: a fact, a decision and its reason, what a finished task learned. Write it as a file: entity_write {spec: File:snap-<short-name>, prop: path, value: <a path under the seat's data folder, in a snapshots folder>} then entity_write {spec: File:snap-<short-name>, prop: write, value: {id: <a new id>, content: <the text>}}, and read the receipt back. Then add ONE line to `Pack:Memo.memory` text (create the pack when it is missing; keep every earlier line) that points at the file: its path and, in a few words, what it holds, so a cold start can reload it from the pack. End DONE with the receipt.".into()), text: None, after: vec![], blocks: vec![], parent: None, when: None, redo: false },
     ], waits: vec![], cards: vec![], decisions: vec![], drop: vec![] }
 }
 
@@ -1597,6 +1598,18 @@ mod tests {
     }
 
     fn open() -> (PathBuf, State) { let p = tmp(); let s = State::open(&p).unwrap(); (p, s) }
+
+    #[test]
+    fn the_permanent_goal_has_three_passes_improve_the_system_maintain_the_memory_and_write_snapshots() {
+        let plan = default_self_plan();
+        let keys: Vec<&str> = plan.tasks.iter().map(|t| t.key.as_str()).collect();
+        assert_eq!(keys, ["memory", "system", "snapshot"]);
+        let snap = plan.tasks.iter().find(|t| t.key == "snapshot").unwrap();
+        assert_eq!(snap.title.as_deref(), Some("Write snapshots of what the graph learned"));
+        let d = snap.detail.as_deref().unwrap();
+        for need in ["File:", "write", "Pack:Memo.memory", "path", "End DONE with the receipt"] { assert!(d.contains(need), "the task says {need:?}: {d}"); }
+        assert!(!d.contains("Pack:Memo.core"), "it never touches the pack the memory pass edits (two passes would overwrite each other)");
+    }
 
     #[test]
     fn the_permanent_goal_cannot_be_closed_or_parked() {
