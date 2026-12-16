@@ -266,10 +266,9 @@ pub fn worker_tools() -> Vec<J> {
 pub const MAX_TOOL_ROUNDS: u32 = 8;
 
 /// THE PROMPT STAYS SMALL (operator 2026-12-15: "make prompts as small as possible"; a worker request had grown to 48,873 tokens against a 32,768 window): a tool result is kept whole up to `RESULT_CLIP` (the link's value cap, 65,536: nothing larger is ever sent, so in
-/// practice a result is never cut; a cap of 1,500 cut a pack's text, the worker read it again and again and never finished, Memo 2026-12-15), and the
-/// results of the rounds before the last are cut to `OLD_CLIP` (the model has acted on them; what it still needs it reads again, whole). `OLD_CLIP` is tried, not decided.
+/// practice a result is never cut; a cap of 1,500 cut a pack's text, the worker read it again and again and never finished, Memo 2026-12-15), and
+/// every result of every round stays whole (a result cut in the next round is read again, round after round, until the rounds run out and the task ends stuck: the default goal's workers, 2026-12-15).
 pub const RESULT_CLIP: usize = 65_536;
-pub const OLD_CLIP: usize = 160;
 
 /// `s` cut to `n` characters (on a character boundary), with a note of how much was cut.
 pub fn clip(s: &str, n: usize) -> String {
@@ -277,13 +276,6 @@ pub fn clip(s: &str, n: usize) -> String {
     if total <= n { return s.to_string(); }
     let head: String = s.chars().take(n).collect();
     format!("{head}\n[... {} more chars cut: read less (fewer props, a narrower query)]", total - n)
-}
-
-/// The tool results before index `keep_from` (the earlier rounds') shrink to `OLD_CLIP` characters; every other message stays as it is.
-pub fn shrink_old_results(msgs: &mut [Msg], keep_from: usize) {
-    for m in msgs.iter_mut().take(keep_from) {
-        if m.role == "tool" { m.content = clip(&m.content, OLD_CLIP); }
-    }
 }
 
 /// One worker turn: a tool loop on the door; the last text (no tool call) is the verdict.
@@ -318,9 +310,7 @@ pub fn worker_turn(provider: &Provider, broker: &ToolBroker, prompt: &str, max_r
         }
         let calls: Vec<J> = reply.calls.iter().map(|c| json!({"function": {"name": c["name"], "arguments": c["arguments"]}})).collect();
         msgs.push(Msg { role: "assistant".into(), content: reply.text, tool_calls: Some(J::Array(calls)) });
-        let last_batch = msgs.len();
         for result in results { msgs.push(Msg { role: "tool".into(), content: result, tool_calls: None }); }
-        shrink_old_results(&mut msgs, last_batch);
     }
     msgs.push(Msg { role: "user".into(), content: "Stop calling tools. Finish with ONE line: DONE <the receipt that proves it> / FAILED <what went wrong> / STUCK <what you need: a decision or other work> / SPLIT <the parts it needs>.".into(), tool_calls: None });
     match provider.complete_in(&turn, &msgs, &[]) {
@@ -384,17 +374,6 @@ mod tests {
         assert_eq!(clip("short", RESULT_CLIP), "short", "a short result is untouched");
     }
 
-    #[test]
-    fn the_results_of_earlier_rounds_shrink_to_a_stub_but_the_last_batch_stays() {
-        let m = |role: &str, c: &str| Msg { role: role.into(), content: c.to_string(), tool_calls: None };
-        let big = "x".repeat(1000);
-        let mut msgs = vec![m("system", &big), m("user", &big), m("assistant", ""), m("tool", &big), m("tool", &big), m("assistant", ""), m("tool", &big)];
-        shrink_old_results(&mut msgs, 6);
-        assert_eq!(msgs[0].content.len(), 1000, "the system and user messages are never touched");
-        assert_eq!(msgs[1].content.len(), 1000);
-        assert!(msgs[3].content.len() < 300 && msgs[4].content.len() < 300, "an earlier round's results are a stub");
-        assert_eq!(msgs[6].content.len(), 1000, "the last batch is whole: the model is reading it now");
-    }
     use super::*;
 
     /// A seat that is not there: it takes what the bridge sends and answers a request's `answer` when told to.
