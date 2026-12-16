@@ -110,6 +110,9 @@ impl Agents {
     /// The entities now, in namespace `ns`.
     pub fn nodes(&self, ns: &str) -> Vec<Node> {
         let mut out = vec![];
+        for (name, path) in [("claude", &self.bins.claude), ("opencode", &self.bins.opencode)] {
+            out.push(Node { eid: format!("{ns}::Runner:{name}"), props: vec![("found".into(), json!(found(path))), ("path".into(), json!(path))] });
+        }
         for (name, a) in &self.agents {
             let running = a.chats.values().any(|c| c.run.is_some());
             out.push(Node { eid: format!("{ns}::Agent:{name}"), props: vec![("runner".into(), json!(a.opts.runner.name())), ("repo".into(), json!(a.repo)), ("status".into(), json!(if running { "running" } else { "idle" })), ("chats".into(), json!(a.chats.len()))] });
@@ -143,4 +146,10 @@ fn turn(bins: &Bins, o: &Opts, repo: &str, chat: &mut Chat, text: &str) -> Resul
     chat.turns += 1; chat.status = "running"; chat.error = None;
     chat.run = Some(Running { child, rx, err, eof: false, stopped: false, result: None });
     Ok(())
+}
+
+/// Whether a runner's program is there: a path is a file that exists, a bare name is looked up on PATH.
+fn found(program: &str) -> bool {
+    if program.contains('/') { return std::path::Path::new(program).is_file(); }
+    std::env::var_os("PATH").map(|p| std::env::split_paths(&p).any(|d| d.join(program).is_file())).unwrap_or(false)
 }

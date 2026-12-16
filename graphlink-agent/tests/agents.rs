@@ -90,8 +90,19 @@ fn what_cannot_be_done_is_refused_in_words_and_nothing_starts() {
     assert!(why(a.exec("coder", "start", &json!({"runner": "claude", "repo": d.to_string_lossy(), "text": "  "}), 1.0)).contains("text"));
     assert!(why(a.exec("coder", "send", &json!({"chat": 1, "text": "x"}), 1.0)).contains("no chat 1"), "a follow-up to a chat that is not there");
     assert!(why(a.exec("coder", "frobnicate", &json!(1), 1.0)).contains("start"), "an unknown verb names the known ones");
-    assert!(a.nodes("agent").is_empty(), "a refused write made nothing");
+    assert!(a.nodes("agent").iter().all(|n| n.eid.contains("::Runner:")), "a refused write made no agent, chat or message");
     start(&mut a, &d, "coder", "slow");
     assert!(why(a.exec("coder", "send", &json!({"chat": 1, "text": "again"}), 1.0)).contains("running"), "one turn at a time in a chat");
     a.exec("coder", "stop", &json!({"chat": 1}), 1.0);
+}
+
+#[test]
+fn the_peer_says_which_runners_it_can_start_even_before_any_agent_exists() {
+    let d = dir("r1");
+    let a = Agents::new(Bins { claude: fake(&d), opencode: "/no/such/opencode".into() });
+    let n = a.nodes("agent");
+    assert_eq!(prop(&n, "agent::Runner:claude", "found"), Some(&json!(true)));
+    assert_eq!(prop(&n, "agent::Runner:opencode", "found"), Some(&json!(false)), "a program that is not there says so");
+    assert_eq!(prop(&n, "agent::Runner:claude", "path").and_then(J::as_str), Some(fake(&d).as_str()));
+    assert!(n.iter().all(|x| !x.eid.contains("::Agent:")), "no agent until one is started");
 }
