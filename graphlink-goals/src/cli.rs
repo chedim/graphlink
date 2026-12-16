@@ -32,7 +32,6 @@ pub struct Serve {
     /// How many worker tasks may run at once.
     pub pool: u32,
     /// The most tool rounds one worker turn may use.
-    pub max_rounds: u32,
     /// The namespace of a connector peer (graphlink-claude, -anthropic, -openai): with it every model call goes to that peer as nodes over the link (`membrane::LlmRequest`), and
     /// `--base-url` / `--model` are not needed. Absent: the calls go to `--base-url` by curl.
     pub connector_ns: Option<String>,
@@ -92,7 +91,6 @@ pub fn parse(args: &[String]) -> Result<Serve, String> {
         door_url: got.get("--door-url").filter(|v| !v.is_empty()).map(|v| v.to_string()),
         door_token_file: got.get("--door-token-file").filter(|v| !v.is_empty()).map(|v| v.to_string()),
         pool: optnum(&got, "--pool", 3)?,
-        max_rounds: optnum(&got, "--max-rounds", 8)?,
         connector_ns: got.get("--connector-ns").filter(|v| !v.is_empty()).map(|v| v.to_string()),
     })
 }

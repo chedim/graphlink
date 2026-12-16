@@ -12,7 +12,6 @@ pub struct Runner {
     pub provider: Provider,
     pub broker: Option<Arc<ToolBroker>>,
     pub pool: u32,
-    pub max_rounds: u32,
 }
 
 enum Work {
@@ -107,7 +106,7 @@ impl Runner {
 
     fn run_worker(&self, state: &Arc<Mutex<State>>, task: String, prompt: String) {
         let Some(broker) = &self.broker else { return };
-        let text = match worker_turn(&self.provider, broker, &prompt, self.max_rounds) {
+        let text = match worker_turn(&self.provider, broker, &prompt) {
             Ok(t) => t,
             Err(e) => { eprintln!("graphlink-goals: worker {task}: {e}"); format!("STUCK the worker call failed: {e}") }
         };
@@ -139,7 +138,6 @@ mod tests {
             provider: Provider { curl_bin: "curl".into(), base_url: "http://127.0.0.1:1".into(), model: "m".into(), key: None, reasoning: None, connector: None },
             broker: Some(Arc::new(ToolBroker::new())),
             pool: 1,
-            max_rounds: 1,
         };
         let work = runner.claim(&state, 1.0).unwrap().expect("the default plan task is owed");
         match work {

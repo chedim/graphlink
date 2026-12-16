@@ -1,5 +1,5 @@
 //! The model and the door. A planner turn is one completion whose JSON reply the module applies; a worker turn is a
-//! tool loop against the seat door's `/mcp` (entity/pack ops and `run_cliff`), up to `max_rounds`, whose last text is the
+//! tool loop against the seat door's `/mcp` (entity/pack ops and `run_cliff`), for as long as the model calls tools, whose last text is the
 //! task's verdict. Both run inside the peer, on the OpenAI-compatible endpoint the owner names.
 use crate::dsml;
 use crate::http::{Ev, Run, STATUS_MARK};
@@ -263,30 +263,15 @@ pub fn worker_tools() -> Vec<J> {
     ]
 }
 
-pub const MAX_TOOL_ROUNDS: u32 = 8;
-
-/// THE PROMPT STAYS SMALL (operator 2026-12-15: "make prompts as small as possible"; a worker request had grown to 48,873 tokens against a 32,768 window): a tool result is kept whole up to `RESULT_CLIP` (the link's value cap, 65,536: nothing larger is ever sent, so in
-/// practice a result is never cut; a cap of 1,500 cut a pack's text, the worker read it again and again and never finished, Memo 2026-12-15), and
-/// every result of every round stays whole (a result cut in the next round is read again, round after round, until the rounds run out and the task ends stuck: the default goal's workers, 2026-12-15).
-pub const RESULT_CLIP: usize = 65_536;
-
-/// `s` cut to `n` characters (on a character boundary), with a note of how much was cut.
-pub fn clip(s: &str, n: usize) -> String {
-    let total = s.chars().count();
-    if total <= n { return s.to_string(); }
-    let head: String = s.chars().take(n).collect();
-    format!("{head}\n[... {} more chars cut: read less (fewer props, a narrower query)]", total - n)
-}
-
 /// One worker turn: a tool loop on the door; the last text (no tool call) is the verdict.
-pub fn worker_turn(provider: &Provider, broker: &ToolBroker, prompt: &str, max_rounds: u32) -> Result<String, String> {
+pub fn worker_turn(provider: &Provider, broker: &ToolBroker, prompt: &str) -> Result<String, String> {
     let mut msgs = vec![
         Msg { role: "system".into(), content: WORKER_SYS.to_string(), tool_calls: None },
         Msg { role: "user".into(), content: prompt.to_string(), tool_calls: None },
     ];
     let specs = worker_tools();
     let turn = provider.turn();
-    for _ in 0..max_rounds.max(1) {
+    loop {
         let reply = provider.complete_in(&turn, &msgs, &specs)?;
         if reply.calls.is_empty() { return Ok(reply.text); }
         let mut results = Vec::new();
@@ -306,17 +291,11 @@ pub fn worker_turn(provider: &Provider, broker: &ToolBroker, prompt: &str, max_r
                     tries += 1;
                 }
             }
-            results.push(clip(&result, RESULT_CLIP));
+            results.push(result);
         }
         let calls: Vec<J> = reply.calls.iter().map(|c| json!({"function": {"name": c["name"], "arguments": c["arguments"]}})).collect();
         msgs.push(Msg { role: "assistant".into(), content: reply.text, tool_calls: Some(J::Array(calls)) });
         for result in results { msgs.push(Msg { role: "tool".into(), content: result, tool_calls: None }); }
-    }
-    msgs.push(Msg { role: "user".into(), content: "Stop calling tools. Finish with ONE line: DONE <the receipt that proves it> / FAILED <what went wrong> / STUCK <what you need: a decision or other work> / SPLIT <the parts it needs>.".into(), tool_calls: None });
-    match provider.complete_in(&turn, &msgs, &[]) {
-        Ok(reply) if !reply.text.trim().is_empty() => Ok(reply.text),
-        Ok(_) => Ok("STUCK the worker ended without a verdict".into()),
-        Err(e) => Ok(format!("STUCK the worker could not finish: {e}")),
     }
 }
 
@@ -354,26 +333,6 @@ pub fn json_in(text: &str) -> Option<J> {
 
 #[cfg(test)]
 mod tests {
-
-    #[test]
-    fn a_pack_sized_result_comes_through_whole() {
-        // the worker read a pack's text (several thousand characters) and got it cut, read it again and again, and never finished (Memo, 2026-12-15): what the link can carry arrives whole
-        let pack = "MemoCore.line getter: 'a line of a pack'\n".repeat(400);                  // about 16,000 characters
-        assert!(pack.chars().count() > 15_000);
-        assert_eq!(clip(&pack, RESULT_CLIP), pack, "not cut");
-        assert!(RESULT_CLIP >= 65_536, "the cap is the link's value cap: nothing larger is ever sent");
-    }
-
-    #[test]
-    fn a_tool_result_is_clipped_and_says_how_much_was_cut() {
-        let long = "é".repeat(RESULT_CLIP + 500);
-        let c = clip(&long, RESULT_CLIP);
-        assert!(c.chars().count() < RESULT_CLIP + 120, "the clip is the cap plus one short note");
-        assert!(c.starts_with(&"é".repeat(RESULT_CLIP)), "the head is kept whole, on a character boundary");
-        assert!(c.contains("500 more chars"), "{c}");
-        assert_eq!(clip("short", RESULT_CLIP), "short", "a short result is untouched");
-    }
-
     use super::*;
 
     /// A seat that is not there: it takes what the bridge sends and answers a request's `answer` when told to.
@@ -383,6 +342,7 @@ mod tests {
         fn send(&mut self, ops: Vec<Op>) -> Result<(), String> { self.sent.extend(ops); Ok(()) }
         fn read(&self, _eid: &str, prop: &str) -> Result<Option<J>, String> { assert_eq!(prop, "answer"); Ok(self.answer.clone()) }
     }
+
 
     #[test]
     fn a_model_call_is_sent_to_the_connector_as_nodes_and_answered_from_the_requests_answer() {

@@ -15,8 +15,6 @@ use std::path::{Path, PathBuf};
 
 pub const NS: &str = "goals";
 pub const DEFAULT_GOAL: &str = "default";
-/// How many times a task that ended with no verdict at all (no DONE / FAILED / STUCK, after its continues) is put back to be tried again, before it is stuck for a person. Tried, not decided.
-pub const AUTO_RETRIES: u32 = 2;
 pub const DEFAULT_TEXT: &str = "Follow the doctrine goals: maintain and improve your connection with the person; represent the person in cyberspace within the authority they give you; protect the person and their systems; maintain and preserve a model of the person; maintain and improve your system; keep your scripts, packs and banner healthy; vary how you act and answer. The person comes first in a main turn.";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -91,7 +89,7 @@ pub struct Task {
     pub worker_msg: Option<String>,
     pub runs: u32,
     pub continues: u32,
-    /// times the task ended with no verdict and was put back to be tried again by itself (`AUTO_RETRIES` at most)
+    /// times the task ended with no verdict and was put back to be tried again by itself
     #[serde(default)]
     pub retries: u32,
     pub carry: Option<String>,
@@ -878,6 +876,21 @@ impl State {
             let has_default = self.tasks.values().any(|t| t.goal == DEFAULT_GOAL);
             let active = self.tasks.values().any(|t| t.goal == DEFAULT_GOAL && matches!(t.status.as_str(), "owed" | "running"));
             let plan_missing = self.goals.get(DEFAULT_GOAL).map(|g| g.plan.is_none()).unwrap_or(true);
+            if has_default && !plan_missing {
+                // a pass that is not running takes the plan's current text (a stuck one is tried again with it); a running one is left alone
+                let mut refreshed = false;
+                for spec in default_self_plan().tasks {
+                    let want = spec.detail.clone().or(spec.text.clone()).unwrap_or_default();
+                    if let Some(t) = self.tasks.get_mut(&task_eid(DEFAULT_GOAL, &spec.key)) {
+                        if t.status != "running" && t.text != want {
+                            t.text = want;
+                            if t.status == "stuck" { t.status = "owed".into(); t.receipt = None; t.continues = 0; t.retries = 0; t.carry = None; }
+                            refreshed = true;
+                        }
+                    }
+                }
+                if refreshed { return Ok(true); }
+            }
             if has_default && active && !plan_missing {
                 let missing: Vec<TaskSpec> = default_self_plan().tasks.into_iter().filter(|t| !self.tasks.contains_key(&task_eid(DEFAULT_GOAL, &t.key))).collect();
                 if !missing.is_empty() {
@@ -1254,7 +1267,7 @@ impl State {
                 self.tasks.insert(eid.into(), t);
                 self.save()
             }
-            None if t.retries < AUTO_RETRIES => {
+            None => {
                 let mut t = t;
                 t.retries += 1;
                 t.continues = 0;
@@ -1262,10 +1275,6 @@ impl State {
                 t.status = "owed".into();
                 self.tasks.insert(eid.into(), t);
                 self.save()
-            }
-            None => {
-                let detail = format!("the worker ended without DONE / FAILED / STUCK: {}", head(text, 200));
-                self.finish(eid, "stuck", &detail, session)
             }
         }
     }
@@ -1520,7 +1529,7 @@ fn default_self_plan() -> Plan {
     Plan { tasks: vec![
         TaskSpec { key: "memory".into(), title: Some("Improve the memory".into()), detail: Some("Read `Pack:Memo.core` props [text] with entity_read and `membrane::GoalState:main` props [state]; write ONE concrete, true improvement to `Pack:Memo.core` text with entity_write {spec: Pack:Memo.core, prop: text, value: <the full pack text>} without deleting the record. End DONE with the receipt.".into()), text: None, after: vec![], blocks: vec![], parent: None, when: None, redo: false },
         TaskSpec { key: "system".into(), title: Some("Improve the system".into()), detail: Some("Read `Peers:seat` props [up, mind] with entity_read (NO text prop), `membrane::Banner:admin:main` props [text], and `Pack:Memo.core` props [text]. Fix ONE concrete issue if safe; otherwise finish DONE with findings and 'no safe change'. Do not invent a missing text prop. End DONE with the receipt.".into()), text: None, after: vec![], blocks: vec![], parent: None, when: None, redo: false },
-        TaskSpec { key: "snapshot".into(), title: Some("Write snapshots of what the graph learned".into()), detail: Some("Your durable notes live in the SQLite file of `SqlSource:memory` (read-write; the seat declares it at launch, never write its path). Read `Pack:Memo.memory` props [text] with entity_read (it may not exist yet) and `membrane::GoalState:main` props [state]. Find ONE piece of knowledge worth keeping that is on the graph and not yet in a note: a fact, a decision and its reason, what a finished task learned. Make sure the table exists: write `SqlQuery:mem_init` source = memory and sql = `CREATE TABLE IF NOT EXISTS note (id INTEGER PRIMARY KEY, topic TEXT, text TEXT, at REAL)`, then write `SqlQuery:mem_init`.run = {id: <a new id>, args: []}. Add the note: write `SqlQuery:mem_add` source = memory and sql = `INSERT INTO note (topic, text, at) VALUES (?, ?, ?)`, then `SqlQuery:mem_add`.run = {id: <a new id>, args: [<topic>, <the text>, <the time>]}, and read the receipt back (changes = 1). Then make sure `SqlQuery:mem_notes` exists with source = memory, sql = `SELECT id, topic, text, at FROM note ORDER BY id DESC LIMIT 50`, rows_table = note and rows_key = id, run it (a new id each time), and the notes are the entities `SqlRow:row:mem_notes:<id>` (their `cells`). Last, add ONE line to `Pack:Memo.memory` text (create the pack when it is missing; keep every earlier line) that says where the notes are: the query `mem_notes` on the source `memory`, and what the topic of this note is, so a cold start can read them back. End DONE with the receipt.".into()), text: None, after: vec![], blocks: vec![], parent: None, when: None, redo: false },
+        TaskSpec { key: "snapshot".into(), title: Some("Write snapshots of what the graph learned".into()), detail: Some("Your durable notes live in the SQLite file of `SqlSource:memory`; the seat makes its queries at every start, so write none of them. Read `SqlQuery:mem_notes` props [rows] with entity_read (the newest 50 notes: id, topic, text, at; each is also the entity `SqlRow:row:mem_notes:<id>`, its `cells`) and `membrane::GoalState:main` props [state]. Find ONE piece of knowledge worth keeping that is on the graph and not yet a note: a fact, a decision and its reason, what a finished task learned. Add it: write `SqlQuery:mem_add`.run = {id: <a new id>, args: [<a short topic>, <the text>, <the time>]}, then read `SqlQuery:mem_add` props [changes] (it must be 1). End DONE with the receipt.".into()), text: None, after: vec![], blocks: vec![], parent: None, when: None, redo: false },
     ], waits: vec![], cards: vec![], decisions: vec![], drop: vec![] }
 }
 
@@ -1629,8 +1638,9 @@ mod tests {
         let snap = plan.tasks.iter().find(|t| t.key == "snapshot").unwrap();
         assert_eq!(snap.title.as_deref(), Some("Write snapshots of what the graph learned"));
         let d = snap.detail.as_deref().unwrap();
-        for need in ["SqlSource:memory", "SqlQuery:", "rows_table", "rows_key", "SqlRow:row:", "Pack:Memo.memory", "End DONE with the receipt"] { assert!(d.contains(need), "the task says {need:?}: {d}"); }
+        for need in ["SqlSource:memory", "SqlQuery:mem_add", "SqlQuery:mem_notes", "SqlRow:row:mem_notes", "End DONE with the receipt"] { assert!(d.contains(need), "the task says {need:?}: {d}"); }
         assert!(!d.contains("File:") && !d.contains("data folder"), "it names no path it cannot know: the memory source is declared by the launcher");
+        assert!(!d.contains("CREATE TABLE") && !d.contains("rows_table"), "the queries are seeded by the seat's memory pack at every start (nothing written by hand survives a restart): the task only adds a note and reads the list");
         assert!(!d.contains("Pack:Memo.core"), "it never touches the pack the memory pass edits (two passes would overwrite each other)");
     }
 
@@ -1645,6 +1655,25 @@ mod tests {
         assert!(s.tasks.contains_key("goals::Task:default:snapshot"), "the missing pass is there");
         assert_eq!(s.tasks["goals::Task:default:memory"].status, "running", "a running pass is not touched");
         assert!(!s.sync_default(3.0).unwrap(), "and nothing more is added the next beat");
+        let _ = std::fs::remove_dir_all(p);
+    }
+
+    #[test]
+    fn a_default_pass_whose_text_changed_is_refreshed_unless_it_is_running_and_a_stuck_one_is_tried_again() {
+        // the snapshot pass was rewritten while the live one sat stuck on the old text (2026-12-16): a pass that is not running takes the plan's current text
+        let (p, mut s) = open();
+        s.sync_default(1.0).unwrap();
+        let snap = "goals::Task:default:snapshot";
+        s.tasks.get_mut(snap).unwrap().text = "OLD TEXT".into();
+        s.tasks.get_mut(snap).unwrap().status = "stuck".into();
+        s.tasks.get_mut(snap).unwrap().receipt = Some("it needed a path".into());
+        s.tasks.get_mut("goals::Task:default:memory").unwrap().status = "running".into();
+        s.tasks.get_mut("goals::Task:default:memory").unwrap().text = "OLD MEMORY TEXT".into();
+        assert!(s.sync_default(2.0).unwrap(), "something was refreshed");
+        assert_ne!(s.tasks[snap].text, "OLD TEXT", "the stuck pass has the plan's text");
+        assert_eq!(s.tasks[snap].status, "owed", "and is tried again");
+        assert_eq!(s.tasks["goals::Task:default:memory"].text, "OLD MEMORY TEXT", "a running pass is not touched");
+        assert!(!s.sync_default(3.0).unwrap(), "nothing more the next beat");
         let _ = std::fs::remove_dir_all(p);
     }
 
@@ -1769,7 +1798,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_without_a_verdict_continues_twice_then_ends_stuck() {
+    fn a_reply_without_a_verdict_continues_twice_then_is_put_back_for_good() {
         let (_p, mut s) = open();
         s.apply("goals::Goal:g", "create", &json!({"text": "x"})).unwrap();
         let e = s.pump(1).unwrap().unwrap();
@@ -1780,21 +1809,18 @@ mod tests {
         s.take(&e).unwrap();
         s.worker_reply(&e, "still working again", None).unwrap();
         assert_eq!(s.tasks[&e].continues, 2);
-        for round in 1..=AUTO_RETRIES {
+        for round in 1..=6u32 {
             s.take(&e).unwrap();
             s.worker_reply(&e, "no verdict at all", None).unwrap();
-            assert_eq!(s.tasks[&e].status, "owed", "a task that ended with no verdict is tried again by itself (retry {round})");
+            assert_eq!(s.tasks[&e].status, "owed", "a task that ended with no verdict is tried again by itself, however often (retry {round})");
             assert_eq!(s.tasks[&e].retries, round);
             assert_eq!(s.tasks[&e].continues, 0, "with a fresh set of continues");
             s.take(&e).unwrap();
             s.worker_reply(&e, "still going", None).unwrap(); s.take(&e).unwrap(); s.worker_reply(&e, "still going", None).unwrap();
         }
         s.take(&e).unwrap();
-        s.worker_reply(&e, "no verdict at all", None).unwrap();
-        assert_eq!(s.tasks[&e].status, "stuck", "after the retries it is stuck, and says so");
-        assert!(s.tasks[&e].receipt.as_deref().unwrap().contains("without DONE"));
-        let res = s.results.values().next().unwrap();
-        assert_eq!(res.outcome, "stuck");
+        s.worker_reply(&e, "STUCK need a decision", None).unwrap();
+        assert_eq!(s.tasks[&e].status, "stuck", "only a verdict that says so makes a task stuck");
         assert_eq!(s.tasks[&e].retries, 0, "a manual redo starts with a fresh count");
     }
 
