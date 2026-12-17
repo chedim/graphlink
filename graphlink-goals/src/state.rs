@@ -258,6 +258,19 @@ fn issue_of(e: &str, t: &Task) -> Option<Map<String, J>> {
     Some(i)
 }
 
+/// A question waiting for the person is an issue too: the page flags a peer that has one and opens its panel over the chat, with one button per option (the person's answer, through the decision door)
+fn decision_issue_of(e: &str, d: &Decision) -> Option<Map<String, J>> {
+    if d.status != "open" { return None; }
+    let name = if d.name.is_empty() { &d.key } else { &d.name };
+    let mut i = Map::new();
+    i.insert("id".into(), json!(format!("{NS}::Issue:{}:{}", d.goal, d.key)));
+    i.insert("peer".into(), json!(NS)); i.insert("status".into(), json!("open"));
+    i.insert("title".into(), json!(format!("{} is waiting for you", name)));
+    i.insert("text".into(), json!(if d.question.is_empty() { "It needs your answer.".to_string() } else { head(&d.question, 600) }));
+    i.insert("actions".into(), json!(d.options.iter().map(|o| json!({"label": o, "decide": {"card": e, "value": o}})).collect::<Vec<_>>()));
+    Some(i)
+}
+
 fn task_eid(g: &str, k: &str) -> String { format!("{NS}::Task:{g}:{k}") }
 fn wait_eid(g: &str, k: &str) -> String { format!("{NS}::Wait:{g}:{k}") }
 fn card_eid(g: &str, k: &str) -> String { format!("{NS}::Decision:{g}:{k}") }
@@ -1393,7 +1406,8 @@ impl State {
             "waits": self.waits.keys().cloned().collect::<Vec<_>>(),
             "results": self.results.keys().cloned().collect::<Vec<_>>()
         });
-        let issues: Vec<J> = self.tasks.iter().filter(|(_, t)| open.contains(&t.goal)).filter_map(|(e, t)| issue_of(e, t)).map(J::Object).collect();
+        let issues: Vec<J> = self.tasks.iter().filter(|(_, t)| open.contains(&t.goal)).filter_map(|(e, t)| issue_of(e, t))
+            .chain(self.decisions.iter().filter(|(_, d)| open.contains(&d.goal)).filter_map(|(e, d)| decision_issue_of(e, d))).map(J::Object).collect();
         json!({"ids": ids, "summary": summary, "goals": goals, "tasks": tasks, "decisions": decisions, "active": active, "projects": projects, "directory": directory, "issues": issues})
     }
 
@@ -1445,6 +1459,9 @@ impl State {
             if let Some(v) = &t.carry { p.insert("carry".into(), json!(v)); }
             out.insert(e.clone(), p);
             if let Some(i) = issue_of(e, t) { out.insert(format!("{NS}::Issue:{}:{}", t.goal, t.key), i); }
+        }
+        for (e, d) in &self.decisions {
+            if let Some(i) = decision_issue_of(e, d) { out.insert(format!("{NS}::Issue:{}:{}", d.goal, d.key), i); }
         }
         for (e, w) in &self.waits {
             let mut p = Map::new();
@@ -2175,6 +2192,33 @@ mod tests {
         assert_eq!(s.decisions[du].status,"decided");
         assert_eq!(s.decisions[du].decided_by.as_deref(), Some("user"));
         assert_eq!(s.tasks["goals::Task:g:t_user"].status,"owed");
+    }
+
+    #[test]
+    fn an_open_decision_is_published_as_an_issue_with_one_button_per_option() {
+        // the page flags a peer that has an issue and opens its panel over the chat; a question waiting for the person had none, so "Waiting for you" showed a card with no flag (2026-12-16)
+        let (p, mut s) = open();
+        s.apply("goals::Goal:g", "create", &json!({"text": "ship it", "plan": {
+            "decisions": [{"key": "petri_state", "name": "petri_state", "question": "Where does petri stand?", "options": ["working", "needs-install", "blocked"]}],
+            "tasks": []
+        }})).unwrap();
+        let d = "goals::Decision:g:petri_state";
+        assert_eq!(s.decisions[d].status, "open", "an undecided question with no decider is open");
+        let rows = s.rows();
+        let i = rows.get("goals::Issue:g:petri_state").expect("an open decision has an issue");
+        assert_eq!(i["peer"], "goals");
+        assert!(i["title"].as_str().unwrap().contains("petri_state"), "{:?}", i["title"]);
+        assert!(i["text"].as_str().unwrap().contains("Where does petri stand?"), "the question is said: {:?}", i["text"]);
+        let acts = i["actions"].as_array().unwrap();
+        assert_eq!(acts.len(), 3, "one button per option: {acts:?}");
+        assert_eq!(acts[0]["label"], "working");
+        assert_eq!(acts[1]["decide"], json!({"card": d, "value": "needs-install"}), "a button is the person's answer, through the decision door");
+        assert!(acts.iter().all(|a| a["write"].is_null()), "a decision is answered through `decide`, not a write");
+        assert_eq!(s.goal_state()["issues"].as_array().unwrap().len(), 1, "the compact state the page reads carries it");
+        s.apply(d, "answer", &json!("working")).unwrap();
+        assert!(s.goal_state()["issues"].as_array().unwrap().is_empty(), "answered: no issue");
+        assert!(s.rows().get("goals::Issue:g:petri_state").is_none(), "it goes when the question is answered");
+        let _ = std::fs::remove_dir_all(p);
     }
 
     #[test]
