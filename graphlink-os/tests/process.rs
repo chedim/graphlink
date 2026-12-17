@@ -49,3 +49,17 @@ fn a_string_shell_line_is_refused() {
     for _ in 0..10 { b.tick(1_000.0).unwrap(); seat.pump(); }
     assert!(cell(&seat.reader(), "os::Process:x", "status").is_none(), "a shell string spawns nothing");
 }
+
+/// The peer says what it is (#1143): `<ns>::About:main` has a one-line `doc` and a help `text`; the text names how a program is run (`<ns>::Process:<key>.spawn` with an `argv` list, there is no shell)
+/// and where its answer lands (`output`, `rc`, `status`), so a mind that reads it knows it can run commands.
+#[test]
+fn the_peer_writes_its_own_doc_and_help_on_its_about_entity() {
+    let (mut seat, mut b) = rig("about");
+    for _ in 0..10 { b.tick(1_000.0).unwrap(); seat.pump(); }
+    let r = seat.reader();
+    let doc = cell(&r, "os::About:main", "doc").expect("the peer publishes its doc");
+    let text = cell(&r, "os::About:main", "text").expect("and its help text");
+    assert!(doc.as_str().map_or(false, |d| !d.is_empty() && d.len() < 200), "one short line: {doc}");
+    let t = text.as_str().unwrap_or("");
+    for want in ["os::Process:", "spawn", "argv", "output", "rc", "status", "no shell"] { assert!(t.contains(want), "the help names {want:?}: {t}"); }
+}
