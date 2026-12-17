@@ -234,3 +234,13 @@ fn the_doctrine_asks_for_short_chat_replies() {
     assert_eq!(SYS.matches("Do not run a multi-step task inline").count(), 1, "the line is not duplicated");
 }
 
+
+#[test]
+fn a_reply_tells_the_seat_when_its_turn_began_before_it_writes_the_program() {
+    use graphlink_core::frame::Op;
+    let ops = graphlink_react::handler::reply_writes("membrane::Cliff:react:12", "w12", "'hi'", 1797470000.5);
+    let w: Vec<(String, String, serde_json::Value)> = ops.into_iter().filter_map(|o| match o { Op::Wr { id, prop, value, .. } => Some((id, prop, value)), _ => None }).collect();
+    assert_eq!(w.len(), 2, "two writes: {w:?}");
+    assert_eq!((w[0].0.as_str(), w[0].1.as_str(), &w[0].2), ("membrane::Cliff:react:12", "turn_at", &serde_json::json!(1797470000.5)), "the turn's start comes FIRST (the seat stamps the reply when the program speaks): {w:?}");
+    assert_eq!((w[1].0.as_str(), w[1].1.as_str(), &w[1].2), ("membrane::Cliff:react:12", "code", &serde_json::json!("'hi'")), "then the program: {w:?}");
+}

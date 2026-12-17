@@ -229,6 +229,8 @@ pub struct Handler {
     turns: Vec<J>,
     /// the reason the turn in flight woke (kept from `begin`, since `complete` runs before the next `begin`): stored in `Vm:<ns>.turns`.
     turn_woke: String,
+    /// when the turn in flight BEGAN (epoch seconds): the reply is written with it as `turn_at`, so the seat stamps the reply with it and a turn that was already running when the person wrote cannot answer that message.
+    turn_began: f64,
     /// the WINDOW the turn in flight was given (what went INTO the mind, clipped): stored in `Vm:<ns>.turns` so the page shows what the model actually saw.
     turn_in: String,
     /// THE CONVERSATION (`sent_by`, `text`), most recent last: shown to the mind as context so it SEES what was said -- including its own
@@ -284,7 +286,7 @@ pub struct Handler {
 
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
-        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, goal_pending: Default::default(), goal_inflight: Vec::new(), goal_done: Default::default(), peer_calls: Vec::new(), connector_turns: Default::default(), report_pending: Vec::new(), report_inflight: Vec::new(), report_done: Default::default(), turn_msgs: Vec::new(), tool_rounds: 0, rows: Vec::new(), last_program: None, last_error: None, next_poll: Instant::now(), n: 0, runs: Runs::new(), owed: Vec::new(), inbox: Vec::new(), chat: Vec::new(), unprocessed: None, queue: Vec::new(), beat: None, beat_fresh: false, recall: None, turns: Vec::new(), turn_woke: String::new(), turn_in: String::new(), answered: std::collections::HashSet::new(), answering: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, window_mem: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), status_gate: String::new(), pending_woke: String::new(), reactor_tool_loop: true, reactor_gate_next: Some(Instant::now()), reactor_gate_pending: None, reactor_gate_started: None, reactor_gate_schedule: None, reactor_gate_why: None, reactor_gate_error: None, sig_head: 0, sig_acked: 0, sig_fresh: false }
+        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, goal_pending: Default::default(), goal_inflight: Vec::new(), goal_done: Default::default(), peer_calls: Vec::new(), connector_turns: Default::default(), report_pending: Vec::new(), report_inflight: Vec::new(), report_done: Default::default(), turn_msgs: Vec::new(), tool_rounds: 0, rows: Vec::new(), last_program: None, last_error: None, next_poll: Instant::now(), n: 0, runs: Runs::new(), owed: Vec::new(), inbox: Vec::new(), chat: Vec::new(), unprocessed: None, queue: Vec::new(), beat: None, beat_fresh: false, recall: None, turns: Vec::new(), turn_began: 0.0, turn_woke: String::new(), turn_in: String::new(), answered: std::collections::HashSet::new(), answering: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, window_mem: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), status_gate: String::new(), pending_woke: String::new(), reactor_tool_loop: true, reactor_gate_next: Some(Instant::now()), reactor_gate_pending: None, reactor_gate_started: None, reactor_gate_schedule: None, reactor_gate_why: None, reactor_gate_error: None, sig_head: 0, sig_acked: 0, sig_fresh: false }
     }
 
 
@@ -764,6 +766,7 @@ impl Handler {
         self.next_retry = now;   // a call is being made
         self.next_batch = now + BATCH;
         self.pending_woke = if chat_waiting { "a person's message" } else if !self.inbox.is_empty() { "the inbox" } else if self.beat_fresh { "the heartbeat" } else { "a change on the graph" }.into();
+        self.turn_began = now_epoch();
         self.turn_woke = self.pending_woke.clone();   // kept for this turn's record in `Vm:<ns>.turns`
         self.beat_fresh = false;   // consumed: the next beat is the next minute
         let mut notes = String::new();
@@ -910,7 +913,7 @@ impl Handler {
             let run = format!("{}{}", now_millis(), self.n);
             let id = format!("membrane::Cliff:{}:{run}", self.cfg.ns);
             self.runs.add(id.clone(), Vec::new());
-            peer.send(vec![Op::Wr { wid: format!("w{run}"), id, prop: "code".into(), value: json!(program) }])?;
+            peer.send(reply_writes(&id, &format!("w{run}"), &program, self.turn_began))?;
             for (e, _) in &self.answering { self.answered.insert(e.clone()); }
         }
         self.answering.clear();
@@ -1158,6 +1161,15 @@ pub fn clock(epoch: f64) -> String { let s = epoch.max(0.0) as i64; format!("{:0
 fn now_epoch() -> f64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0) }
 /// The wall clock in milliseconds (the message id's leading part): a reactor message is `<ms>-r<n>`, the `<ms>` its birth.
 fn now_millis() -> u128 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0) }
+
+/// The two writes of a reply: the time its turn BEGAN (`turn_at`), then the program whose value is the words. The seat stamps the reply with `turn_at` (`Cliff.speak`), so a reply from a turn that was
+/// already running when the person wrote sorts above that message and does not answer it. The start goes first: the seat posts the reply the moment the program speaks.
+pub fn reply_writes(id: &str, wid: &str, program: &str, turn_at: f64) -> Vec<Op> {
+    vec![
+        Op::Wr { wid: format!("{wid}t"), id: id.to_string(), prop: "turn_at".into(), value: json!(turn_at) },
+        Op::Wr { wid: wid.to_string(), id: id.to_string(), prop: "code".into(), value: json!(program) },
+    ]
+}
 
 /// The reactor's answer, written DIRECTLY (id `<ms>-r<n>`): the ChatMessage, its SemText BODY (`mention = True`, so the mind's own words become entities
 /// and enter the field), its time row, the chat's two-way message list (`prev`/`next`, as the chat setter links a person's message: so the recall's window can walk
