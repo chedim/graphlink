@@ -145,6 +145,18 @@ fn a_round_that_ended_in_a_tool_call_keeps_its_request_until_the_next_round_is_w
     rig.wait_for("the retire of round 2", &|r| r.writes.iter().any(|w| w.0 == format!("membrane::LlmRequest:{rid2}") && w.1 == "retire"));
 }
 
+#[test]
+fn the_status_names_the_connector_that_is_thinking_not_the_curl_model() {
+    // Memo said "calling qwen4" while Claude was answering (2026-12-17)
+    let mut rig = Rig::new("cn6");
+    rig.step(20);
+    person(&mut rig, 1.0, "membrane::Chat:main:message:m1", "hello there");
+    rig.wait_for("round 1", &|r| r.request(1).is_some());
+    rig.wait_for("the status", &|r| r.writes.iter().any(|w| w.0 == "Vm:mind" && w.1 == "doing" && w.2.as_str().map_or(false, |d| d.starts_with("calling"))));
+    let doing = rig.writes.iter().rev().find(|w| w.0 == "Vm:mind" && w.1 == "doing").unwrap().2.as_str().unwrap().to_string();
+    assert_eq!(doing, "calling claude", "{doing}");
+}
+
 /// the seat pushes the CURRENT value of `Vm:<ns>.unprocessed` as a plain update (a `val`), never as a signal: the reactor reacts to the change of the value
 fn person_value(rig: &mut Rig, r: f64, eid: &str, text: &str) {
     let mut props = Map::new();

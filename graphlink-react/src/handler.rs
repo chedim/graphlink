@@ -641,7 +641,7 @@ impl Handler {
     /// The mind's status on its own peer node `Vm:<ns>`, for the Log tab: `doing` while it changes, and `woke`+`at` once per turn. Writes are the mind's own (`link:<ns>`), so they do not wake it.
     fn publish_status(&mut self, peer: &mut Peer) -> Result<(), String> {
         let model = self.picked_model(peer).unwrap_or_else(|| self.cfg.model.clone());
-        let doing = if self.call.is_some() { format!("calling {model}") } else { "idle".into() };
+        let doing = if self.call.is_some() { format!("calling {}", self.cfg.connector_ns.as_deref().unwrap_or(&model)) } else { "idle".into() };
         let eid = format!("Vm:{}", self.cfg.ns);
         let mut ops = vec![];
         if doing != self.status_doing {
