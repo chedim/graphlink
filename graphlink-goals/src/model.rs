@@ -37,12 +37,16 @@ pub struct ToolBroker {
     done: Mutex<HashMap<u64, Result<String, String>>>,
     /// the model calls waiting for a connector peer, and their results (the same condvar wakes the callers)
     models: Mutex<Vec<ModelJob>>,
+    /// the request nodes of a connector round that ended in tool calls, by turn id: the connector's run holds those calls and ends when its request is retired, so they go when the next round is on the seat (or the last answer comes)
+    held: Mutex<HashMap<String, Vec<String>>>,
     model_done: Mutex<HashMap<u64, Result<Reply, String>>>,
     model_cv: Condvar,
     cv: Condvar,
     next: AtomicU64,
 }
 
+/// the turn id of a request id `<turn>-<round>`
+fn turn_of(rid: &str) -> &str { rid.rsplit_once('-').map_or(rid, |(t, _)| t) }
 struct ModelJob { id: u64, rid: String, ns: String, body: J, sent: bool, nodes: Vec<String> }
 
 /// What a model call needs of the link: send ops, read a value the seat published. `Peer` is one; a test is another.
@@ -60,7 +64,7 @@ impl ModelLink for Peer {
 struct Job { id: u64, code: String, query: Option<String>, sent: bool }
 
 impl ToolBroker {
-    pub fn new() -> ToolBroker { let seed = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(1); ToolBroker { jobs: Mutex::new(Vec::new()), done: Mutex::new(HashMap::new()), models: Mutex::new(Vec::new()), model_done: Mutex::new(HashMap::new()), model_cv: Condvar::new(), cv: Condvar::new(), next: AtomicU64::new(seed) } }
+    pub fn new() -> ToolBroker { let seed = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(1); ToolBroker { jobs: Mutex::new(Vec::new()), done: Mutex::new(HashMap::new()), held: Mutex::new(HashMap::new()), models: Mutex::new(Vec::new()), model_done: Mutex::new(HashMap::new()), model_cv: Condvar::new(), cv: Condvar::new(), next: AtomicU64::new(seed) } }
 
     /// Run one Clifflet over GraphLink and wait for its `result` (the seat's Clifflet runner).
     pub fn call(&self, code: &str) -> Result<String, String> {
@@ -122,6 +126,10 @@ impl ToolBroker {
                 link.send(wr(pre, "p"))?;
                 link.send(wr(trigger, "t"))?;
                 j.sent = true;
+                if let Some(held) = self.held.lock().unwrap_or_else(|e| e.into_inner()).remove(turn_of(&j.rid)) {   // the run has its next round: the one before can go
+                    let ops: Vec<Op> = held.iter().map(|n| Op::Wr { wid: format!("m{}-h-{n}", j.id), id: n.clone(), prop: "retire".into(), value: J::Bool(true) }).collect();
+                    link.send(ops)?;
+                }
                 continue;
             }
             let said = link.read(&graphlink_core::connector::request_node(&j.rid), "answer")?;
@@ -131,9 +139,13 @@ impl ToolBroker {
                 graphlink_core::connector::Answer::Failed(why) => Some(Err(format!("the connector peer {} failed: {why}", j.ns))),
             };
             if let Some(r) = outcome {
+                let wants_tools = matches!(&r, Ok(rep) if !rep.calls.is_empty());
                 self.model_done.lock().unwrap_or_else(|e| e.into_inner()).insert(j.id, r);
                 self.model_cv.notify_all();
-                let ops: Vec<Op> = j.nodes.iter().map(|n| Op::Wr { wid: format!("m{}-x-{n}", j.id), id: n.clone(), prop: "retire".into(), value: J::Bool(true) }).collect();
+                let mut nodes = j.nodes.clone();
+                if wants_tools { self.held.lock().unwrap_or_else(|e| e.into_inner()).entry(turn_of(&j.rid).to_string()).or_default().extend(nodes); finished.push(j.id); continue; }
+                if let Some(held) = self.held.lock().unwrap_or_else(|e| e.into_inner()).remove(turn_of(&j.rid)) { nodes.extend(held); }
+                let ops: Vec<Op> = nodes.iter().map(|n| Op::Wr { wid: format!("m{}-x-{n}", j.id), id: n.clone(), prop: "retire".into(), value: J::Bool(true) }).collect();
                 link.send(ops)?;
                 finished.push(j.id);
             }
@@ -378,6 +390,32 @@ mod tests {
         b.service_models(&mut link).unwrap();
         assert_eq!(t.join().unwrap().unwrap(), ("pong".to_string(), 0));
         assert!(link.sent.iter().any(|o| matches!(o, Op::Wr { prop, value, .. } if prop == "retire" && *value == J::Bool(true))), "the request's nodes are retired with the answer");
+    }
+
+    #[test]
+    fn a_round_that_ended_in_a_tool_call_keeps_its_request_until_the_next_round_of_the_turn_is_written() {
+        // the claude connector ends a run whose request was retired, and its child holds the tool call for the next round (2026-12-17: "no run for the turn ... cannot continue it")
+        let broker = std::sync::Arc::new(ToolBroker::new());
+        let b1 = broker.clone();
+        let t1 = std::thread::spawn(move || b1.call_model("claude", "turn7-1", &json!({"model": "m", "messages": [{"role": "user", "content": "hi"}]})));
+        let mut link = Link::default();
+        let mut waited = 0;
+        while link.sent.is_empty() && waited < 200 { broker.service_models(&mut link).unwrap(); std::thread::sleep(Duration::from_millis(10)); waited += 1; }
+        link.answer = Some(json!({"state": "done", "text": "", "finish": "tool_calls", "tool_calls": [{"name": "echo", "arguments": {}}]}));
+        broker.service_models(&mut link).unwrap();
+        assert!(t1.join().unwrap().is_ok());
+        let retired = |l: &Link| l.sent.iter().filter(|o| matches!(o, Op::Wr { prop, .. } if prop == "retire")).count();
+        assert_eq!(retired(&link), 0, "round 1 ended in a tool call: its request stays for the run that holds the call");
+        let b2 = broker.clone();
+        let t2 = std::thread::spawn(move || b2.call_model("claude", "turn7-2", &json!({"model": "m", "messages": [{"role": "user", "content": "hi"}]})));
+        let mark = link.sent.len();
+        link.answer = Some(json!({"state": "running"}));
+        waited = 0;
+        while link.sent.len() == mark && waited < 200 { broker.service_models(&mut link).unwrap(); std::thread::sleep(Duration::from_millis(10)); waited += 1; }
+        assert!(retired(&link) > 0, "round 2 is on the seat: round 1's request goes");
+        link.answer = Some(json!({"state": "done", "text": "noon", "finish": "stop"}));
+        broker.service_models(&mut link).unwrap();
+        assert_eq!(t2.join().unwrap().unwrap().text, "noon");
     }
 
     #[test]

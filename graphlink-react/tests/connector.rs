@@ -121,6 +121,30 @@ fn a_tool_call_is_run_and_the_next_round_of_the_same_turn_is_sent() {
     assert_ne!(rid1, rid2);
 }
 
+#[test]
+fn a_round_that_ended_in_a_tool_call_keeps_its_request_until_the_next_round_is_written() {
+    // the claude connector ends a run whose request was retired; its child holds the tool call for round 2, so round 1's nodes must stay until round 2 is on the seat (2026-12-17: "no run for the turn ... cannot continue it")
+    let mut rig = Rig::new("cnhold");
+    rig.step(20);
+    person(&mut rig, 1.0, "membrane::Chat:main:message:m1", "what time is it");
+    rig.wait_for("round 1", &|r| r.request(1).is_some());
+    let rid1 = rig.request(1).unwrap();
+    let tools = rig.writes.iter().find(|w| w.0 == format!("membrane::LlmRequest:{rid1}") && w.1 == "tools").unwrap().2.as_array().unwrap().clone();
+    let spec = rig.writes.iter().find(|w| w.0 == tools[0].as_str().unwrap() && w.1 == "spec").unwrap().2.clone();
+    let name = spec["function"]["name"].as_str().unwrap().to_string();
+    rig.connector_says(&rid1, None, Some(json!({"name": name, "arguments": {}})));
+    rig.wait_for("round 2", &|r| r.request(2).is_some());
+    let rid2 = rig.request(2).unwrap();
+    rig.step(40);
+    let pos = |eid: &str, prop: &str| rig.writes.iter().position(|w| w.0 == eid && w.1 == prop);
+    let round2 = pos(&format!("membrane::LlmRequest:{rid2}"), "messages").unwrap();
+    if let Some(gone) = pos(&format!("membrane::LlmRequest:{rid1}"), "retire") { assert!(gone > round2, "round 1 was retired (write {gone}) before round 2 was written (write {round2})"); }
+    // the turn's last answer retires the held round with its own
+    rig.connector_says(&rid2, Some("it is noon"), None);
+    rig.wait_for("the retire of round 1", &|r| r.writes.iter().any(|w| w.0 == format!("membrane::LlmRequest:{rid1}") && w.1 == "retire"));
+    rig.wait_for("the retire of round 2", &|r| r.writes.iter().any(|w| w.0 == format!("membrane::LlmRequest:{rid2}") && w.1 == "retire"));
+}
+
 /// the seat pushes the CURRENT value of `Vm:<ns>.unprocessed` as a plain update (a `val`), never as a signal: the reactor reacts to the change of the value
 fn person_value(rig: &mut Rig, r: f64, eid: &str, text: &str) {
     let mut props = Map::new();

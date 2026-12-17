@@ -188,6 +188,8 @@ pub struct Handler {
     /// the calls waiting for a connector peer's answer, and the turn each key (`main`, `goal:<chat>:<id>`, `report:<goal>`) is on: `(turn id, round)`
     peer_calls: Vec<PeerCall>,
     connector_turns: std::collections::HashMap<String, (String, u32)>,
+    /// the request nodes of a connector round that ended in tool calls, by turn id: the connector's run holds those calls for the next round and ends when its request is retired, so they go when the next round is on the seat (or the turn's last answer comes)
+    held_nodes: std::collections::HashMap<String, Vec<String>>,
     /// GOAL REPORTS (internal): the pending `Vm:<ns>.reports` items, one report call in flight, and the (goal|sig) already handled.
     /// A report closes/sends back the goal with NO chat row; the reactor acknowledges it (report_handled_ts).
     report_pending: Vec<J>,
@@ -288,7 +290,7 @@ pub struct Handler {
 
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
-        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, goal_pending: Default::default(), goal_inflight: Vec::new(), goal_done: Default::default(), peer_calls: Vec::new(), connector_turns: Default::default(), report_pending: Vec::new(), report_inflight: Vec::new(), report_done: Default::default(), turn_msgs: Vec::new(), tool_rounds: 0, rows: Vec::new(), last_program: None, last_error: None, next_poll: Instant::now(), n: 0, runs: Runs::new(), owed: Vec::new(), inbox: Vec::new(), chat: Vec::new(), unprocessed: None, queue: Vec::new(), beat: None, beat_fresh: false, recall: None, turns: Vec::new(), turn_began: 0.0, turn_woke: String::new(), turn_in: String::new(), answered: std::collections::HashSet::new(), answering: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, window_mem: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), status_gate: String::new(), pending_woke: String::new(), reactor_tool_loop: true, reactor_gate_next: Some(Instant::now()), reactor_gate_pending: None, reactor_gate_started: None, reactor_gate_schedule: None, reactor_gate_why: None, reactor_gate_error: None, sig_head: 0, sig_acked: 0, sig_fresh: false }
+        Handler { cfg, subscribed: false, cursor: 0, head: None, qid: 0, awaiting: None, call: None, goal_pending: Default::default(), goal_inflight: Vec::new(), goal_done: Default::default(), peer_calls: Vec::new(), connector_turns: Default::default(), held_nodes: Default::default(), report_pending: Vec::new(), report_inflight: Vec::new(), report_done: Default::default(), turn_msgs: Vec::new(), tool_rounds: 0, rows: Vec::new(), last_program: None, last_error: None, next_poll: Instant::now(), n: 0, runs: Runs::new(), owed: Vec::new(), inbox: Vec::new(), chat: Vec::new(), unprocessed: None, queue: Vec::new(), beat: None, beat_fresh: false, recall: None, turns: Vec::new(), turn_began: 0.0, turn_woke: String::new(), turn_in: String::new(), answered: std::collections::HashSet::new(), answering: Vec::new(), name: DEFAULT_NAME.to_string(), banner: None, window_mem: None, next_retry: Instant::now(), next_batch: Instant::now(), last_activity: 0.0, nudge_level: 0, started_at: now_epoch(), seen_live: false, last_call_at: 0.0, status_doing: String::new(), status_woke: String::new(), status_gate: String::new(), pending_woke: String::new(), reactor_tool_loop: true, reactor_gate_next: Some(Instant::now()), reactor_gate_pending: None, reactor_gate_started: None, reactor_gate_schedule: None, reactor_gate_why: None, reactor_gate_error: None, sig_head: 0, sig_acked: 0, sig_fresh: false }
     }
 
 
@@ -317,6 +319,7 @@ impl Handler {
         let ops = to_ops(trigger, &mut self.n);
         peer.send(ops)?;   // then the request (messages + tools together): the connector acts on it
         eprintln!("graphlink-react: connector {ns} request {rid}");
+        if let Some(held) = self.held_nodes.remove(&mid) { self.retire_nodes(peer, held)?; }   // the run has its next round: the one before can go
         let (run, tx) = Run::detached();
         self.peer_calls.push(PeerCall { rid, tx, nodes });
         Ok(run)
@@ -327,7 +330,9 @@ impl Handler {
         let mut i = 0;
         while i < self.peer_calls.len() {
             let pc = &self.peer_calls[i];
-            let ans = crate::node::answer(peer.read(&format!("membrane::LlmRequest:{}", pc.rid), "answer").ok().flatten().as_ref());
+            let raw = peer.read(&format!("membrane::LlmRequest:{}", pc.rid), "answer").ok().flatten();
+            let wants_tools = raw.as_ref().map(|a| a["state"] == "done" && a["finish"] == "tool_calls").unwrap_or(false);
+            let ans = crate::node::answer(raw.as_ref());
             let lines: Vec<Ev> = match ans {
                 crate::node::Answer::Running => { i += 1; continue; }
                 crate::node::Answer::Done(ls) => ls.into_iter().map(Ev::Out).collect(),
@@ -337,10 +342,18 @@ impl Handler {
             for l in lines { let _ = pc.tx.send(l); }
             let _ = pc.tx.send(Ev::Closed);
             let _ = pc.tx.send(Ev::Closed);
-            let ops: Vec<Op> = pc.nodes.iter().map(|id| { self.n += 1; Op::Wr { wid: format!("x{}", self.n), id: id.clone(), prop: "retire".into(), value: json!(true) } }).collect();
-            peer.send(ops)?;
+            let mid = pc.rid.rsplit_once('-').map(|(m, _)| m.to_string()).unwrap_or_else(|| pc.rid.clone());
+            if wants_tools { self.held_nodes.entry(mid).or_default().extend(pc.nodes); continue; }   // the run holds these calls: keep the request until its next round is written
+            let mut nodes = pc.nodes;
+            if let Some(held) = self.held_nodes.remove(&mid) { nodes.extend(held); }
+            self.retire_nodes(peer, nodes)?;
         }
         Ok(())
+    }
+
+    fn retire_nodes(&mut self, peer: &mut Peer, nodes: Vec<String>) -> Result<(), String> {
+        let ops: Vec<Op> = nodes.iter().map(|id| { self.n += 1; Op::Wr { wid: format!("x{}", self.n), id: id.clone(), prop: "retire".into(), value: json!(true) } }).collect();
+        peer.send(ops)
     }
 
     fn key(&self) -> Result<Option<String>, String> {
