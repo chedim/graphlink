@@ -73,6 +73,21 @@ fn a_tool_call_ends_the_round_and_the_next_request_carries_the_result_into_the_s
 }
 
 #[test]
+fn the_next_round_and_the_retire_of_the_one_before_arrive_together_and_the_run_goes_on() {
+    // the callers retire round 1's nodes as soon as round 2 is written, so one poll can see round 2 AND round 1 gone: the run holds round 1's calls and must take round 2 first (2026-12-17)
+    let mut rig = Rig::new("t1b");
+    rig.seat.round1("c/t1b", "tool t1b", &["echo"]);
+    rig.until_state("c/t1b-1", "done");
+    rig.seat.assistant_calls("c/t1b", 2, json!([{"type": "function", "function": {"name": "echo", "arguments": {"text": "ping"}}}]));
+    rig.seat.msg("c/t1b", 3, "tool", "PONG");
+    rig.seat.request("c/t1b", 2, 4, 1);
+    rig.seat.retire("membrane::LlmRequest:c/t1b-1");
+    rig.until_state("c/t1b-2", "done");
+    let r = rig.seat.reader();
+    assert_eq!(text(&r, "c/t1b-2"), "got: PONG [tools: echo]", "the child continued with the result");
+}
+
+#[test]
 fn a_tool_result_over_the_cap_reaches_the_child_as_its_head_and_tail() {
     // the CLI refuses a result over its own limit and the model then gets nothing: the child is handed the first and last 8192 characters and a line that says what was left out (src/cap.rs)
     let mut rig = Rig::new("tcap");

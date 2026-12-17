@@ -179,15 +179,8 @@ impl Handler {
             if let Some(id) = self.finished.remove(&e) { peer.retire(&self.reply(&id))?; peer.retire_prefix(&format!("{}::Chunk:{id}:", self.cfg.ns))?; }
             self.started.remove(&e);
         }
-        let gone: Vec<String> = self.active.iter().filter(|(_, a)| !ids.contains_key(&a.req)).map(|(m, _)| m.clone()).collect();
-        for m in gone { self.end(&m); }
-        // an abort of the request a run is on
-        let aborted: Vec<String> = self.active.iter().filter(|(_, a)| peer.read(&a.req, "abort").ok().flatten().as_ref().map(|v| truthy(Some(v))).unwrap_or(false)).map(|(m, _)| m.clone()).collect();
-        for m in aborted {
-            if let Some(a) = self.active.get(&m) { if !a.round.done { let rid = a.round.rid.clone(); self.finish(peer, &rid, "aborted", None, None, None, None)?; } }
-            self.end(&m);
-        }
-        for (eid, rid) in ids {
+        // the NEW requests first: a caller retires round N's nodes as soon as it has written round N+1, and one poll can see both; the run is then on round N+1's request, which is there
+        for (eid, rid) in ids.clone() {
             if self.started.contains(&eid) { continue; }
             match read_request(peer, &eid, &rid)? {
                 Read::Wait => {}
@@ -195,6 +188,14 @@ impl Handler {
                 Read::Failed(why) => { self.mark(&eid, &rid); self.finish(peer, &rid, "error", None, None, None, Some(&why))?; }
                 Read::Ready(req) => { self.mark(&eid, &rid); if let Err(why) = self.begin(peer, &eid, req) { self.finish(peer, &rid, "error", None, None, None, Some(&why))?; } }
             }
+        }
+        let gone: Vec<String> = self.active.iter().filter(|(_, a)| !ids.contains_key(&a.req)).map(|(m, _)| m.clone()).collect();
+        for m in gone { self.end(&m); }
+        // an abort of the request a run is on
+        let aborted: Vec<String> = self.active.iter().filter(|(_, a)| peer.read(&a.req, "abort").ok().flatten().as_ref().map(|v| truthy(Some(v))).unwrap_or(false)).map(|(m, _)| m.clone()).collect();
+        for m in aborted {
+            if let Some(a) = self.active.get(&m) { if !a.round.done { let rid = a.round.rid.clone(); self.finish(peer, &rid, "aborted", None, None, None, None)?; } }
+            self.end(&m);
         }
         let mids: Vec<String> = self.active.keys().cloned().collect();
         for m in mids { self.drain(peer, &m)?; }
