@@ -317,7 +317,11 @@ impl Handler {
             Ev::Closed => {
                 a.closed += 1;
                 if a.closed < 2 { return Ok(false); }
-                if a.round.done { return Ok(true); }   // it ended while waiting for a result: the next request says there is no run
+                if a.round.done {   // it ended while waiting for a result: the next request says there is no run
+                    let rc = wait_code(&mut a.session.child, self.cfg.term_wait);
+                    eprintln!("graphlink-claude: the child of the turn {mid} ended while it held a tool call (exit {rc:?}): {}", a.tail.trim());
+                    return Ok(true);
+                }
                 let rc = wait_code(&mut a.session.child, self.cfg.term_wait);
                 let tail = a.tail.trim().to_string();
                 let why = match rc {

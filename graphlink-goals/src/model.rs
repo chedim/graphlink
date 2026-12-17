@@ -26,7 +26,8 @@ pub struct Provider {
 }
 
 /// One turn of a model: its id and the round the next call is. A connector keeps one child per turn and hands a round's tool results to it, so a request is `<turn>-<round>`.
-pub struct Turn { id: String, round: std::cell::Cell<u32> }
+pub struct Turn { id: std::cell::RefCell<String>, round: std::cell::Cell<u32>, /// the last round ended in tool calls the connector's run still holds
+    held: std::cell::Cell<bool> }
 
 static TURNS: AtomicU64 = AtomicU64::new(0);
 
@@ -211,9 +212,10 @@ impl Provider {
     fn url(&self) -> String { format!("{}/chat/completions", self.base_url.trim_end_matches('/')) }
 
     /// A new turn (a worker turn's whole tool loop, or one planner call).
+    fn turn_id(at: u128) -> String { format!("g{at}-{}", TURNS.fetch_add(1, Ordering::Relaxed)) }
     pub fn turn(&self) -> Turn {
         let at = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-        Turn { id: format!("g{at}-{}", TURNS.fetch_add(1, Ordering::Relaxed)), round: std::cell::Cell::new(0) }
+        Turn { id: std::cell::RefCell::new(Self::turn_id(at)), round: std::cell::Cell::new(0), held: std::cell::Cell::new(false) }
     }
 
     /// One call as a turn of its own.
@@ -223,8 +225,16 @@ impl Provider {
     pub fn complete_in(&self, turn: &Turn, msgs: &[Msg], specs: &[J]) -> Result<Reply, String> {
         let body = build_body(&self.model, msgs, specs, None, self.reasoning.as_ref())?;
         if let Some((ns, broker)) = &self.connector {
+            // a round continues the turn only while the run holds tool calls; after a text the run is over, so the next call starts a run of its own (round 1 of a new turn id)
+            if turn.round.get() > 0 && !turn.held.get() {
+                let at = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+                *turn.id.borrow_mut() = Self::turn_id(at);
+                turn.round.set(0);
+            }
             turn.round.set(turn.round.get() + 1);
-            return broker.call_model(ns, &format!("{}-{}", turn.id, turn.round.get()), &body);
+            let r = broker.call_model(ns, &format!("{}-{}", turn.id.borrow(), turn.round.get()), &body);
+            turn.held.set(matches!(&r, Ok(rep) if !rep.calls.is_empty()));
+            return r;
         }
         let mut run = Run::spawn(&self.curl_bin, &self.url(), self.key.as_deref(), &body.to_string())?;
         let mut stream = Stream::default();
@@ -416,6 +426,26 @@ mod tests {
         link.answer = Some(json!({"state": "done", "text": "noon", "finish": "stop"}));
         broker.service_models(&mut link).unwrap();
         assert_eq!(t2.join().unwrap().unwrap().text, "noon");
+    }
+
+    #[test]
+    fn a_call_after_a_text_answer_starts_a_new_turn_because_the_run_that_answered_is_over() {
+        // the worker asks again after a text with no result line; the claude run that wrote the text has ended, and "round 2" of its turn is "no run for the turn" (2026-12-17)
+        let broker = std::sync::Arc::new(ToolBroker::new());
+        let provider = std::sync::Arc::new(Provider { curl_bin: "curl".into(), base_url: String::new(), model: "connector".into(), key: None, reasoning: None, connector: Some(("claude".into(), broker.clone())) });
+        let p2 = provider.clone();
+        let h = std::thread::spawn(move || { let turn = p2.turn(); let msgs = vec![Msg { role: "user".into(), content: "hi".into(), tool_calls: None }]; (p2.complete_in(&turn, &msgs, &[]).map(|r| r.text), p2.complete_in(&turn, &msgs, &[]).map(|r| r.text)) });
+        let mut link = Link::default();
+        link.answer = Some(json!({"state": "done", "text": "words", "finish": "stop"}));
+        let requests = |l: &Link| -> Vec<String> { l.sent.iter().filter_map(|o| if let Op::Wr { id, prop, .. } = o { if prop == "messages" { id.strip_prefix("membrane::LlmRequest:").map(String::from) } else { None } } else { None }).collect() };
+        let mut waited = 0;
+        while !h.is_finished() && waited < 500 { broker.service_models(&mut link).unwrap(); std::thread::sleep(Duration::from_millis(10)); waited += 1; }
+        let (a, b) = h.join().unwrap();
+        assert_eq!((a.unwrap(), b.unwrap()), ("words".to_string(), "words".to_string()));
+        let rids = requests(&link);
+        assert_eq!(rids.len(), 2, "{rids:?}");
+        assert!(rids[0].ends_with("-1") && rids[1].ends_with("-1"), "both are round 1 of a run: {rids:?}");
+        assert_ne!(rids[0], rids[1], "and two different turns: {rids:?}");
     }
 
     #[test]
