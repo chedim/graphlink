@@ -1,12 +1,12 @@
-//! What the mind subscribes to (#1143). The mind does NOT subscribe the chat: the notification is the UNCOVERED getter `Vm:<ns>.unprocessed` (the last
-//! message as {eid, text, sent_by}), whose change the seat PUSHES as a SIGNAL (the signals channel). Subscribing that getter would COVER it (a read is a
-//! subscription), so it would never signal -- the mind reacts to the signal, not to a cell. Besides the chat, only its own clifflets are subscribed.
+//! What the mind subscribes to (#1143). The mind does NOT subscribe the chat: it subscribes its own `Vm:<ns>.unprocessed` (the last person message as {eid, text, sent_by} while it is
+//! unanswered) and reacts to the CHANGE of that value, which its replica always holds; the getter's one-shot SIGNAL is still taken when it comes, but a message never depends on it.
+//! Besides that, only its own clifflets are subscribed.
 use graphlink_react::handler::subscriptions;
 
 #[test]
-fn the_chat_is_not_subscribed_the_mind_gets_the_last_message_by_signal() {
+fn the_chat_is_not_subscribed_the_mind_gets_the_last_message_by_its_unprocessed_value() {
     let subs = subscriptions("react");
-    assert!(subs.iter().all(|(p, _)| !p.starts_with("membrane::Chat")), "the chat is NOT subscribed: the `Vm:react.unprocessed` getter's signal carries the last message");
+    assert!(subs.iter().all(|(p, _)| !p.starts_with("membrane::Chat")), "the chat is NOT subscribed: the `Vm:react.unprocessed` value carries the last message");
 }
 
 #[test]

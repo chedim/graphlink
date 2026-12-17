@@ -120,3 +120,43 @@ fn a_tool_call_is_run_and_the_next_round_of_the_same_turn_is_sent() {
     assert_eq!(turn(&rid1), turn(&rid2), "the same turn: {rid1} then {rid2}");
     assert_ne!(rid1, rid2);
 }
+
+/// the seat pushes the CURRENT value of `Vm:<ns>.unprocessed` as a plain update (a `val`), never as a signal: the reactor reacts to the change of the value
+fn person_value(rig: &mut Rig, r: f64, eid: &str, text: &str) {
+    let mut props = Map::new();
+    props.insert("unprocessed".into(), json!({"eid": eid, "text": text, "sent_by": "person", "at": 100.0}));
+    let f = rig.seat.send(vec![Op::Val { id: "Vm:mind".into(), r, rid: None, body: ValBody::Props(J::Object(props)) }]).unwrap();
+    rig.ctl.send(&f).unwrap();
+}
+
+#[test]
+fn the_unprocessed_value_is_subscribed_so_a_missed_signal_cannot_lose_a_message() {
+    let mut rig = Rig::new("cn3");
+    rig.step(20);
+    assert!(rig.subs.iter().any(|p| p == "Vm:mind"), "the mind subscribes its own Vm for `unprocessed`: {:?}", rig.subs);
+}
+
+#[test]
+fn a_message_that_arrives_as_a_value_with_no_signal_is_still_answered() {
+    let mut rig = Rig::new("cn4");
+    rig.step(20);
+    person_value(&mut rig, 1.0, "membrane::Chat:main:message:m7", "are you there");
+    rig.wait_for("the request", &|r| r.request(1).is_some());
+    let rid = rig.request(1).unwrap();
+    let msgs: Vec<String> = rig.writes.iter().find(|w| w.0 == format!("membrane::LlmRequest:{rid}") && w.1 == "messages").unwrap().2.as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+    assert!(msgs.iter().any(|m| rig.writes.iter().any(|w| &w.0 == m && w.1 == "content" && w.2.as_str().map(|t| t.contains("are you there")).unwrap_or(false))), "the person's words are in the request");
+}
+
+#[test]
+fn a_message_already_answered_is_not_answered_again_when_its_value_is_pushed_again() {
+    let mut rig = Rig::new("cn5");
+    rig.step(20);
+    person_value(&mut rig, 1.0, "membrane::Chat:main:message:m8", "once");
+    rig.wait_for("the request", &|r| r.request(1).is_some());
+    let rid = rig.request(1).unwrap();
+    rig.connector_says(&rid, Some("answered"), None);
+    rig.wait_for("the reply", &|r| r.writes.iter().any(|w| w.0.starts_with("membrane::Cliff:mind:") && w.1 == "code" && w.2.as_str().map(|c| c.contains("answered")).unwrap_or(false)));
+    person_value(&mut rig, 2.0, "membrane::Chat:main:message:m8", "once");   // the same value again (a resync, a re-send)
+    rig.step(40);
+    assert!(rig.request(2).is_none() && rig.writes.iter().filter(|w| w.0.starts_with("membrane::LlmRequest:") && w.1 == "messages").count() == 1, "no second request for the same message");
+}

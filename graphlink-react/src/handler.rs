@@ -55,7 +55,9 @@ pub fn subscriptions(ns: &str) -> Vec<(String, Option<Vec<String>>)> {
          (MINDS_ID.to_string(), names(&["loops"])),
          (BANNER_ID.to_string(), names(&["text"])),
          (WINDOW_ID.to_string(), names(&["summary", "recent", "at"])),
-         (PETRI_RECALL_ID.to_string(), names(&["text"]))];
+         (PETRI_RECALL_ID.to_string(), names(&["text"])),
+         // the mind reacts to the CHANGE of its own `unprocessed` (the last person message while it is unanswered): the replica holds the CURRENT value, so a missed signal cannot lose a message
+         (format!("Vm:{ns}"), names(&["unprocessed"]))];
     for p in RECEIPTS { s.push((p.to_string(), None)); }
     s
 }
@@ -564,12 +566,8 @@ impl Handler {
                 // THE MIND'S WORK: the uncovered getter `Vm:<ns>.unprocessed` is the LAST chat message as {eid, text, sent_by}. THIS is the notification
                 // (a push), not a chat subscription: the mind reacts to the getter's signal.
                 if prop == "unprocessed" && eid == &format!("Vm:{}", self.cfg.ns) {
-                    let e2 = value["eid"].as_str().unwrap_or("").to_string();
-                    eprintln!("graphlink-react: SIG unprocessed eid={e2} text={:?}", value["text"].as_str().unwrap_or(""));
-                    if !e2.is_empty() && !self.answered.contains(&e2) && !self.queue.iter().any(|(q, _, _)| q == &e2) {
-                        self.queue.push((e2, value["text"].as_str().unwrap_or("").to_string(), value["at"].as_f64().unwrap_or(0.0)));
-                    }
-                    self.unprocessed = Some(value.clone());
+                    eprintln!("graphlink-react: SIG unprocessed eid={} text={:?}", value["eid"].as_str().unwrap_or(""), value["text"].as_str().unwrap_or(""));
+                    self.take_unprocessed(value);
                 }
                 // THE HEARTBEAT: `Vm:<ns>.beat` is the current minute; a changed minute is a fresh beat (the mind wakes with nothing to do).
                 if prop == "beat" && eid == &format!("Vm:{}", self.cfg.ns) && self.beat.as_ref() != Some(value) { self.beat = Some(value.clone()); self.beat_fresh = true; }
@@ -592,7 +590,9 @@ impl Handler {
         self.drain_reports(peer)?;   // the goal-report calls: close/send back, no chat
         self.step_reactor_gate(peer)?;   // the overridable Reactor:main getter gate (schedule + tool_loop)
         // THE MIND'S WORK: the queue of person messages the `Vm:<ns>.unprocessed` SIGNALs carried (accumulated above). AIAO -- ALL IN, ALL OUT: every pending person
-        // message goes into ONE window and is answered TOGETHER (one reply: the program's value). No chat subscription, no scan -- the signal is the push.
+        // message goes into ONE window and is answered TOGETHER (one reply: the program's value). No chat subscription, no scan -- the subscribed value of `Vm:<ns>.unprocessed` (and its signal) is the push.
+        // THE CURRENT VALUE: the mind reacts to the CHANGE of `Vm:<ns>.unprocessed` itself (subscribed), not only to its one-shot signal, so a signal that never came cannot lose a message.
+        if let Some(v) = peer.read(&format!("Vm:{}", self.cfg.ns), "unprocessed").ok().flatten() { self.take_unprocessed(&v); }
         self.queue.retain(|(e, _, _)| !self.answered.contains(e));
         let owed_before = self.owed.clone();
         self.owed = self.queue.iter().map(|(e, t, _)| (e.clone(), t.clone())).collect();
@@ -812,6 +812,14 @@ impl Handler {
         Ok(())
     }
 
+    /// A value of `Vm:<ns>.unprocessed` (from its signal or from the replica): the last person message while it is unanswered. It joins the queue unless the mind already answered it or already holds it.
+    fn take_unprocessed(&mut self, value: &J) {
+        let e = value["eid"].as_str().unwrap_or("").to_string();
+        if !e.is_empty() && !self.answered.contains(&e) && !self.queue.iter().any(|(q, _, _)| q == &e) {
+            self.queue.push((e, value["text"].as_str().unwrap_or("").to_string(), value["at"].as_f64().unwrap_or(0.0)));
+        }
+        self.unprocessed = Some(value.clone());
+    }
     fn advance(&mut self) { self.cursor = self.head.take().unwrap_or_else(|| head(&self.rows).unwrap_or(self.cursor)); self.rows.clear(); }
 
     fn drain(&mut self, peer: &mut Peer) -> Result<(), String> {
