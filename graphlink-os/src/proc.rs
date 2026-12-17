@@ -30,6 +30,7 @@ pub struct Job {
     stop_result: Option<J>,
     signal_result: Option<J>,
     stdin_result: Option<J>,
+    refused: Option<String>,
 }
 
 pub struct Jobs {
@@ -37,6 +38,8 @@ pub struct Jobs {
     cap: usize,
     out_cap: usize,
     run_timeout_s: f64,
+    /// How long a finished job (and its Process entity) is kept for reading. 0 keeps it for ever.
+    keep_finished_s: f64,
 }
 
 fn receipt(id: &str, status: &str, head: &str) -> J { json!({"id": id, "status": status, "rc": if status == "ok" { 0 } else { 2 }, "head": head}) }
@@ -69,17 +72,42 @@ fn cut_middle(s: &str, cap: usize) -> String {
 }
 
 impl Jobs {
-    pub fn new(cap: usize, out_cap: usize, run_timeout_s: f64) -> Jobs { Jobs { map: BTreeMap::new(), cap, out_cap, run_timeout_s } }
+    pub fn new(cap: usize, out_cap: usize, run_timeout_s: f64) -> Jobs { Jobs { map: BTreeMap::new(), cap, out_cap, run_timeout_s, keep_finished_s: 600.0 } }
+
+    /// Change the finished-job retention window (seconds; 0 keeps them for ever).
+    pub fn keep_finished_s(mut self, seconds: f64) -> Jobs { self.keep_finished_s = seconds; self }
 
     /// A forwarded write to `<ns>::Process:<key>`: spawn / stop / signal / stdin. `None` accepted; `Some(why)` is the refusal receipt.
+    /// A Process entity is ONE-SHOT: once its program has exited (or timed out), every write is refused loudly, so the caller
+    /// makes a new entity for the next spawn instead of hiding a stale output under the old id. `retire` is the one exception:
+    /// it removes the finished entity (the bridge then retires its cells); a running one must be stopped first.
     pub fn exec(&mut self, key: &str, prop: &str, value: &J, now: f64) -> Option<String> {
+        self.reap(now);
+        if let Some(j) = self.map.get(key) {
+            if j.finished.is_some() || j.child.is_none() {
+                if prop == "retire" { self.map.remove(key); return None; }
+                let rc = j.rc.map(|c| c.to_string()).unwrap_or_else(|| "none".into());
+                let why = format!("refused: Process {key} has finished (status {}, rc {rc}); a Process entity is one-shot: create a NEW Process:<key> for the next spawn and retire this one", j.status);
+                if let Some(j) = self.map.get_mut(key) { j.refused = Some(why.clone()); }
+                return Some(why);
+            }
+        }
         let r = match prop {
             "spawn" => self.spawn(key, value, now),
             "stop" => self.stop(key, value),
             "signal" => self.signal(key, value),
             "stdin" => self.write_stdin(key, value),
-            _ => Err(format!("Process {key}: .{prop} is not writable (spawn, stop, signal, stdin)")),
+            "retire" => match self.map.get(key) {
+                Some(j) if j.child.is_some() => Err(format!("refused: Process {key} is still running; stop it before retiring it")),
+                Some(_) => { self.map.remove(key); Ok(()) }
+                None => Err(format!("refused: no Process {key} to retire")),
+            },
+            _ => Err(format!("Process {key}: .{prop} is not writable (spawn, stop, signal, stdin, retire)")),
         };
+        match &r {
+            Err(why) => { if let Some(j) = self.map.get_mut(key) { j.refused = Some(why.clone()); } }
+            Ok(()) => { if let Some(j) = self.map.get_mut(key) { j.refused = None; } }
+        }
         r.err()
     }
 
@@ -89,8 +117,9 @@ impl Jobs {
         let value = parsed.as_ref().unwrap_or(value);
         let argv: Vec<String> = value.get("argv").and_then(J::as_array).map(|a| a.iter().filter_map(J::as_str).map(expand_home).collect()).unwrap_or_default();
         if argv.is_empty() { return Err(format!("Process {key}: spawn needs `argv` (a non-empty list of strings; there is no shell)")); }
-        if self.map.len() >= self.cap && !self.map.get(key).map(|j| j.child.is_some()).unwrap_or(false) { return Err("too many processes (the owner's max_jobs)".into()); }
         if self.map.get(key).map(|j| j.child.is_some()).unwrap_or(false) { return Err(format!("Process {key} is running: stop it before spawning it again")); }
+        let running = self.map.values().filter(|j| j.child.is_some()).count();
+        if running >= self.cap { return Err("too many processes (the owner's max_jobs)".into()); }
         let cwd = expand_home(value.get("cwd").and_then(J::as_str).unwrap_or("."));
         let timeout_s = value.get("timeout_s").and_then(J::as_f64).unwrap_or(self.run_timeout_s).max(0.05);
         let stdin_text = value.get("stdin").and_then(J::as_str).map(str::to_string);
@@ -148,7 +177,7 @@ impl Jobs {
             status: "running".into(), timed_out: false, stopped: false, rc: None, started, finished: None,
             deadline: Some(Instant::now() + Duration::from_secs_f64(timeout_s)),
             spawn_result: Some(receipt(value.get("id").and_then(J::as_str).unwrap_or(""), "ok", &format!("started pid {pid}"))),
-            stop_result: None, signal_result: None, stdin_result: None,
+            stop_result: None, signal_result: None, stdin_result: None, refused: None,
         });
         Ok(())
     }
@@ -214,6 +243,10 @@ impl Jobs {
                 _ => {}
             }
         }
+        if self.keep_finished_s > 0.0 {
+            let gone: Vec<String> = self.map.iter().filter(|(_, j)| j.finished.map(|t| now - t >= self.keep_finished_s).unwrap_or(false)).map(|(k, _)| k.clone()).collect();
+            for k in gone { self.map.remove(&k); }
+        }
     }
 
     /// The Process nodes this turn: one per job, with its monitor/control state and the latest receipts.
@@ -233,7 +266,8 @@ impl Jobs {
                 .set("output", cut_middle(&out_s, self.out_cap))
                 .set("errors", cut_middle(&err_s, self.out_cap))
                 .set("output_bytes", out_s.len() as u64)
-                .set("errors_bytes", err_s.len() as u64);
+                .set("errors_bytes", err_s.len() as u64)
+                .set("refused", j.refused.clone().map(J::String).unwrap_or(J::Null));
             if let Some(p) = j.pid { n = n.set("pid", p); }
             if let Some(c) = j.rc { n = n.set("rc", c); }
             if let Some(p) = &j.stdout_to { n = n.set("stdout_to", p.clone()); }
@@ -269,6 +303,17 @@ mod tests {
     }
 
     #[test]
+    fn max_jobs_counts_running_processes_not_finished_ones() {
+        let mut j = Jobs::new(1, 4096, 30.0);
+        assert!(j.exec("a", "spawn", &json!({"id":"1","argv":["/bin/echo","a"]}), 1.0).is_none());
+        reap_all(&mut j);
+        assert_eq!(prop(&j, "a", "status"), "exited");
+        assert!(j.exec("b", "spawn", &json!({"id":"2","argv":["/bin/echo","b"]}), 1.0).is_none(), "a finished job must not hold the only job slot");
+        reap_all(&mut j);
+        assert_eq!(prop(&j, "b", "status"), "exited");
+    }
+
+    #[test]
     fn stdin_text_and_a_process_pipe_are_fed_then_closed() {
         let mut j = jobs();
         assert!(j.exec("a", "spawn", &json!({"id":"1","argv":["/bin/echo","piped"]}), 1.0).is_none());
@@ -301,6 +346,34 @@ mod tests {
         assert!(j.exec("x", "spawn", &json!({"id":"1","cmd":"echo hi"}), 1.0).is_some(), "a string cmd is refused: no shell");
         assert!(j.exec("x", "spawn", &json!({"id":"1","argv":[]}), 1.0).is_some());
         assert!(j.exec("x", "frobnicate", &json!({}), 1.0).is_some());
+    }
+
+    #[test]
+    fn a_finished_process_is_one_shot_and_refuses_reuse_loudly() {
+        let mut j = jobs();
+        assert!(j.exec("e", "spawn", &json!({"id":"1","argv":["/bin/echo","first"]}), 1.0).is_none());
+        reap_all(&mut j);
+        let why = j.exec("e", "spawn", &json!({"id":"2","argv":["/bin/echo","second"]}), 2.0).expect("a finished Process refuses a new spawn");
+        assert!(why.contains("one-shot") && why.contains("NEW Process"), "{why}");
+        assert_eq!(prop(&j, "e", "output"), "first\n", "the first result is not overwritten");
+        assert!(prop(&j, "e", "refused").as_str().unwrap_or("").contains("one-shot"), "the refusal is readable on the entity");
+        assert!(j.exec("e", "stop", &json!({"id":"2"}), 2.0).expect("a finished Process refuses stop").contains("one-shot"));
+        assert!(j.exec("e", "stdin", &json!({"id":"2","text":"x"}), 2.0).expect("a finished Process refuses stdin").contains("one-shot"));
+        assert!(j.exec("e", "retire", &json!(true), 2.0).is_none(), "a finished Process can be retired");
+        assert!(j.exec("e", "spawn", &json!({"id":"3","argv":["/bin/echo","third"]}), 3.0).is_none(), "the retired key is new again");
+        reap_all(&mut j);
+        assert_eq!(prop(&j, "e", "output"), "third\n");
+    }
+
+    #[test]
+    fn a_finished_process_is_garbage_collected_after_the_keep_window() {
+        let mut j = jobs().keep_finished_s(0.01);
+        assert!(j.exec("e", "spawn", &json!({"id":"1","argv":["/bin/echo","gone"]}), 1.0).is_none());
+        reap_all(&mut j);
+        assert_eq!(prop(&j, "e", "status"), "exited");
+        std::thread::sleep(Duration::from_millis(30));
+        j.reap(2.0);
+        assert_eq!(prop(&j, "e", "status"), J::Null, "the finished entity is retired after the window");
     }
 
     #[test]

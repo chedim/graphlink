@@ -27,9 +27,11 @@ pub struct Serve {
     pub v2: Option<graphlink_shm::v2::V2Params>,
     /// how long one process may run before its group is SIGKILLed (so a program that never ends does not leave the seat waiting for ever). The owner's number; 120 when not given.
     pub run_timeout_s: f64,
+    /// how long a finished Process entity is kept for reading before it is retired. 0 keeps it for ever; 600 when not given.
+    pub keep_finished_s: f64,
 }
 
-const VALUED: [&str; 18] = ["--out-cap", "--peer", "--ns", "--slots", "--key-cap", "--val-cap", "--epoch", "--spins", "--depth", "--nap-ms", "--max-procs", "--max-jobs", "--token-file", "--queue-bytes", "--window", "--stall-s", "--reassembly-bytes", "--run-timeout-s"];
+const VALUED: [&str; 19] = ["--out-cap", "--peer", "--ns", "--slots", "--key-cap", "--val-cap", "--epoch", "--spins", "--depth", "--nap-ms", "--max-procs", "--max-jobs", "--token-file", "--queue-bytes", "--window", "--stall-s", "--reassembly-bytes", "--run-timeout-s", "--keep-finished-s"];
 
 /// The namespace an instance owns when `--ns` is not given: `os.<host>`, so that two machines (or two instances) are told apart by their ids alone.
 pub fn default_ns() -> String { format!("os.{}", os::hostname()) }
@@ -56,8 +58,9 @@ pub fn parse(args: &[String]) -> Result<Serve, String> {
     let v2 = graphlink_shm::v2::V2Params::parse(&|o| got.get(o).map(|v| v.to_string()))?;
     let run_timeout_s = match got.get("--run-timeout-s").filter(|v| !v.is_empty()) { Some(v) => v.parse::<f64>().ok().filter(|n| *n > 0.0).ok_or_else(|| format!("--run-timeout-s: {v:?} must be a number of seconds above zero"))?, None => 120.0 };
     let max_jobs = match got.get("--max-jobs").filter(|v| !v.is_empty()) { Some(v) => v.parse::<usize>().map_err(|_| format!("--max-jobs: {v:?} is not a number"))?, None => 32 };
+    let keep_finished_s = match got.get("--keep-finished-s").filter(|v| !v.is_empty()) { Some(v) => v.parse::<f64>().ok().filter(|n| *n >= 0.0).ok_or_else(|| format!("--keep-finished-s: {v:?} must be a number of seconds (0 = keep for ever)"))?, None => 600.0 };
     Ok(Serve {
-        v2, run_timeout_s,
+        v2, run_timeout_s, keep_finished_s,
         peer: text("--peer")?, ns, out_cap: num(&got, "--out-cap")?, max_jobs,
         numbers: Numbers { slots: num(&got, "--slots")?, key_cap: num(&got, "--key-cap")?, val_cap: num(&got, "--val-cap")?, epoch: num(&got, "--epoch")?, spins: num(&got, "--spins")?, depth: num(&got, "--depth")? },
         nap_ms: num(&got, "--nap-ms")?, max_procs, die_with_parent, token_file: got.get("--token-file").map(|v| v.to_string()),
@@ -103,6 +106,9 @@ mod tests {
         assert_eq!(parse(&base()).unwrap().max_jobs, 32);
         let mut b = base(); b.extend(["--max-jobs", "4"].iter().map(|s| s.to_string()));
         assert_eq!(parse(&b).unwrap().max_jobs, 4);
+        assert_eq!(parse(&base()).unwrap().keep_finished_s, 600.0);
+        let mut c = base(); c.extend(["--keep-finished-s", "0"].iter().map(|s| s.to_string()));
+        assert_eq!(parse(&c).unwrap().keep_finished_s, 0.0, "zero disables the collection");
     }
 
     #[test]

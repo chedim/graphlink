@@ -6,11 +6,11 @@ A reactive window of a host's OS onto a GraphLink seat, joined over shared memor
 (`os` by default). The observed entities are read-only. A `Process:<name>` is **writable**: the seat launches a program with
 `Process:<name>.spawn = {id, argv, cwd?, env_from?, stdin?, stdin_from?, stdout_to?, timeout_s?}` (argv only -- there is no shell), monitors it through
 `pid`, `status`, `running`, `rc`, `started`, `finished`, `output`, `errors`, and controls it with `.stop`, `.signal = {id, sig}` and `.stdin = {id, text}`. Each
-write's receipt lands as `<verb>_result` on the same entity. A process may pipe: `stdin_from = {process: <a finished Process's key>}` feeds its collected stdout,
+write's receipt lands as `<verb>_result` on the same entity. A Process entity is ONE-SHOT: after its program exits (or times out) every further write is refused and the entity's `refused` prop says why; retire it and use a NEW `Process:<key>` for the next spawn. A process may pipe: `stdin_from = {process: <a finished Process's key>}` feeds its collected stdout,
 or `{file: path}` feeds a file; `stdout_to: path` sends the output to a file. `env_from: {CHILD_VAR: ENV_VAR}` hands environment secrets to the program (read when
 it starts, masked as `***` wherever they appear in the published output). `--out-cap <bytes>` (the owner's number, no default) is the most of one process's stdout
 and stderr published (a longer output is cut in the middle and says so); `--max-jobs <n>` (32) bounds the managed processes; `--run-timeout-s <seconds>` (120)
-SIGKILLs a process group past its time. Nothing else is writable: every other write is refused.
+SIGKILLs a process group past its time; `--keep-finished-s <seconds>` (600; 0 = for ever) retires a finished Process entity after the window. Nothing else is writable: every other write is refused.
 
 ```
 graphlink-os serve --peer os --ns os.laptop --out-cap 1500 \
