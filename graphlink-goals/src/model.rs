@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-pub const WORKER_SYS: &str = "One goal task, not a chat: do it with the tools, then end with ONE line: DONE <receipt> / FAILED <why> / STUCK <what you need> / SPLIT <parts>. No receipt, not done. A process is an entity: entity_write {spec:'os::Process:<key>', prop:'spawn', value:{id, argv:[..], cwd, timeout_s}}, then entity_read props [status, rc, output, errors] wait:30; argv is literal, no sh -c. Still running: STUCK, never a false DONE.";
+pub const WORKER_SYS: &str = "One goal task, not a chat: do it with the tools, then end with ONE line: DONE <receipt> / FAILED <why> / STUCK <what you need> / SPLIT <parts>. No receipt, not done. A process is an entity: entity_write {spec:'os::Process:<key>', prop:'spawn', value:{id, argv:[..], cwd, timeout_s}}, then entity_read props [status, rc, output, errors, refused] wait:30; one Process entity per spawn: never reuse a finished one, retire it and use a NEW key; argv is literal, no sh -c. Still running: STUCK, never a false DONE.";
 
 pub struct Provider {
     pub curl_bin: String,
@@ -153,12 +153,13 @@ impl ToolBroker {
                 if !j.sent {
                     eprintln!("graphlink-goals: query sql {:?}", sql);
                     let sub = Op::Sub { target: Target::Id(eid.clone()), props: Some(vec!["rows".to_string()]), limit: None };
-                    let wr = Op::Wr { wid: format!("query-{}", j.id), id: eid, prop: "sql".into(), value: J::String(sql.clone()) };
+                    let wr = Op::Wr { wid: format!("query-{}", j.id), id: eid.clone(), prop: "sql".into(), value: J::String(sql.clone()) };
                     peer.send_ops(vec![sub, wr])?;
                     j.sent = true;
                 } else if let Some(rows) = peer.read(&eid, "rows")? {
                     let out = rows.as_str().map(str::to_string).unwrap_or_else(|| rows.to_string());
                     eprintln!("graphlink-goals: query result {:?}", out);
+                    peer.send_ops(vec![Op::Wr { wid: format!("query-{}-retire", j.id), id: eid, prop: "retire".into(), value: J::Bool(true) }])?;
                     self.done.lock().unwrap_or_else(|e| e.into_inner()).insert(j.id, Ok(out));
                     self.cv.notify_all();
                     finished.push(j.id);
@@ -169,7 +170,7 @@ impl ToolBroker {
                     eprintln!("graphlink-goals: tool code {:?}", j.code);
                     let sub = Op::Sub { target: Target::Id(eid.clone()), props: Some(vec!["finished".to_string(), "result".to_string(), "error".to_string()]), limit: None };
                     let quiet = Op::Wr { wid: format!("tool-{}-q", j.id), id: eid.clone(), prop: "quiet".into(), value: J::Bool(true) };
-                    let wr = Op::Wr { wid: format!("tool-{}", j.id), id: eid, prop: "code".into(), value: J::String(j.code.clone()) };
+                    let wr = Op::Wr { wid: format!("tool-{}", j.id), id: eid.clone(), prop: "code".into(), value: J::String(j.code.clone()) };
                     peer.send_ops(vec![sub, quiet, wr])?;
                     j.sent = true;
                 } else if peer.read(&eid, "finished")?.and_then(|v| v.as_bool()) == Some(true) {
@@ -180,6 +181,7 @@ impl ToolBroker {
                         else { Err(e.to_string()) }
                     } else { Ok(res.map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).unwrap_or_else(|| "null".into())) };
                     eprintln!("graphlink-goals: tool result {:?}", out);
+                    peer.send_ops(vec![Op::Wr { wid: format!("tool-{}-retire", j.id), id: eid, prop: "retire".into(), value: J::Bool(true) }])?;
                     self.done.lock().unwrap_or_else(|e| e.into_inner()).insert(j.id, out);
                     self.cv.notify_all();
                     finished.push(j.id);

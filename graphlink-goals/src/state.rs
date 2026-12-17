@@ -1362,25 +1362,25 @@ impl State {
         let ids: Vec<String> = self.goals.keys().cloned().collect();
         let summary: Vec<String> = self.goals.iter().filter(|(k, _)| open.contains(k)).map(|(k, g)| format!("{} [{}] {}", k, g.status, head(&g.text, 80))).collect();
         let goals: Vec<J> = self.goals.iter().filter(|(k, _)| open.contains(k)).map(|(k, g)| json!({
-            "id": k, "project": g.project, "text": g.text, "status": g.status, "parked": g.parked,
+            "id": k, "project": g.project, "text": head(&g.text, 600), "status": g.status, "parked": g.parked,
             "has_plan": g.plan.is_some(), "max_plans": g.max_plans,
-            "plan_calls": g.plan_calls, "replan": g.replan.clone(), "report": g.report.clone()
+            "plan_calls": g.plan_calls, "replan": g.replan.clone().map(|r| head(&r, 300)), "report": g.report.clone().map(|r| head(&r, 600))
         })).collect();
         let tasks: Vec<J> = self.tasks.iter().filter(|(_, t)| open.contains(&t.goal)).map(|(eid, t)| json!({
-            "id": eid, "goal": t.goal, "project": self.project_of_goal(&t.goal), "key": t.key, "title": t.title,
+            "id": eid, "goal": t.goal, "project": self.project_of_goal(&t.goal), "key": t.key, "title": head(&t.title, 300),
             "status": t.status, "runs": t.runs, "started_ts": t.started_ts,
-            "ended_ts": t.ended_ts, "receipt": t.receipt, "when": t.when
+            "ended_ts": t.ended_ts, "receipt": t.receipt.as_ref().map(|r| head(r, 240)), "when": t.when
         })).collect();
         let decisions: Vec<J> = self.decisions.iter().filter(|(_, d)| open.contains(&d.goal)).map(|(eid, d)| json!({
             "id": eid, "goal": d.goal, "project": self.project_of_goal(&d.goal), "key": d.key,
-            "name": d.name, "question": d.question, "status": d.status, "decider": d.decider,
-            "options": d.options, "choice": d.choice, "rationale": d.rationale,
+            "name": d.name, "question": head(&d.question, 400), "status": d.status, "decider": d.decider,
+            "options": d.options, "choice": d.choice, "rationale": d.rationale.as_ref().map(|r| head(r, 300)),
             "decided_by": d.decided_by, "remember": d.remember, "deps": d.deps, "blocks": d.blocks, "when": d.when
         })).collect();
         let active: Vec<String> = self.tasks.iter().filter(|(_, t)| matches!(t.status.as_str(), "running" | "owed"))
             .map(|(eid, _)| eid.clone()).collect();
         let projects: Vec<J> = self.projects.iter().map(|(k, p)| json!({
-            "id": k, "name": p.name, "text": p.text, "status": p.status,
+            "id": k, "name": p.name, "text": head(&p.text, 300), "status": p.status,
             "goals": self.goals.iter().filter(|(_, g)| &g.project == k).map(|(gk, _)| gk.clone()).collect::<Vec<_>>(),
             "tasks": self.tasks.iter().filter(|(_, t)| &self.project_of_goal(&t.goal) == k && open.contains(&t.goal)).map(|(e, _)| e.clone()).collect::<Vec<_>>(),
             "decisions": self.decisions.iter().filter(|(_, d)| &self.project_of_goal(&d.goal) == k && open.contains(&d.goal)).map(|(e, _)| e.clone()).collect::<Vec<_>>()
