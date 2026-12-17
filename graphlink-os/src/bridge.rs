@@ -71,9 +71,13 @@ impl Bridge {
         let mut seen: HashMap<String, Vec<(String, J)>> = HashMap::new();
         for n in &nodes {
             live.insert(n.eid.clone());
+            if let Some((meta_id, _)) = meta_node(&self.ns, n) { live.insert(meta_id); }
             if !changed(self.seen.get(&n.eid), &n.props) { seen.insert(n.eid.clone(), n.props.clone()); continue; }
             for (name, v) in &n.props {
                 if let Err(e) = self.peer.publish(&n.eid, name, v) { self.warn("publish", &format!("cannot publish {}.{name} yet: {e}", n.eid)); }
+            }
+            if let Some((meta_id, m)) = meta_node(&self.ns, n) {
+                if let Err(e) = self.peer.publish(&meta_id, "meta", &m) { self.warn("meta", &format!("cannot publish {meta_id} yet: {e}")); }
             }
             seen.insert(n.eid.clone(), n.props.clone());
         }
@@ -94,6 +98,17 @@ output and errors (what it printed). Control it with .stop = {{\"id\": ...}}, .s
 A Process is one-shot: after it exits it takes no more writes, so use a new key for the next program.")
 }
 
+/// The names of a node as the seat reads them (`meta('<ns>::<Class>:<key>')` there reads `<ns>::#meta:<Class>:<key>.meta`, pending until this is published): the class, its parents, the properties the node holds,
+/// and, for a Process, the verbs the seat may write. None for an id that is not `<ns>::<Class>:<key>`.
+pub fn meta_node(ns: &str, node: &Node) -> Option<(String, J)> {
+    let rest = node.eid.strip_prefix(&format!("{ns}::"))?;
+    let (class, _key) = rest.split_once(':')?;
+    let setters: Vec<J> = if class == "Process" { ["spawn", "stop", "signal", "stdin"].iter().map(|v| serde_json::json!({"name": v, "prop": v})).collect() } else { vec![] };
+    Some((format!("{ns}::#meta:{rest}"), serde_json::json!({
+        "class": class, "parents": [class], "properties": node.props.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), "getters": [], "setters": setters,
+    })))
+}
+
 /// Whether a node's SETTLED props (all but `observed_at`) differ from what was last published: only then is it republished.
 fn changed(prev: Option<&Vec<(String, J)>>, props: &[(String, J)]) -> bool {
     let settled = |ps: &[(String, J)]| -> Vec<(String, J)> { ps.iter().filter(|(k, _)| k != "observed_at").cloned().collect() };
@@ -107,6 +122,24 @@ mod tests {
 
     fn props(a: i64, t: f64) -> Vec<(String, J)> {
         vec![("a".into(), json!(a)), ("source".into(), json!("os:fs")), ("observed_at".into(), json!(t))]
+    }
+
+    #[test]
+    fn every_node_has_a_meta_the_seat_can_read_so_its_names_are_not_pending_for_ever() {
+        // the seat's `meta('os::Class:key')` reads `os::#meta:Class:key`.meta, pending until the owner publishes it (docs/graph-link.md, "First read")
+        let n = Node::new("os::Process:k").set("status", "exited").set("rc", 0).set("observed_at", 1.0);
+        let (id, m) = meta_node("os", &n).expect("a Class:key node has a meta");
+        assert_eq!(id, "os::#meta:Process:k");
+        assert_eq!(m["class"], "Process");
+        assert_eq!(m["parents"], json!(["Process"]));
+        assert_eq!(m["properties"], json!(["status", "rc", "observed_at"]));
+        assert_eq!(m["getters"], json!([]));
+        // a Process is the one entity with setters: the verbs the model writes
+        assert_eq!(m["setters"], json!([{"name": "spawn", "prop": "spawn"}, {"name": "stop", "prop": "stop"}, {"name": "signal", "prop": "signal"}, {"name": "stdin", "prop": "stdin"}]));
+        let host = Node::new("os::Host:main").set("hostname", "h");
+        assert_eq!(meta_node("os", &host).unwrap().1["setters"], json!([]));
+        assert!(meta_node("os", &Node::new("os::nonsense")).is_none(), "an id with no class and key has no meta");
+        assert!(meta_node("os", &Node::new("other::Host:main")).is_none(), "another namespace's node is not this peer's");
     }
 
     #[test]
