@@ -86,6 +86,26 @@ fn an_entity_that_is_gone_is_told_gone_and_the_replica_forgets_it() {
 }
 
 #[test]
+fn a_subscription_to_an_id_that_does_not_exist_is_refused_as_gone_and_not_kept() {
+    // one may subscribe only to what exists, or to an external getter (a reserved `#` id the owner computes): anything else is told gone at once, and a later birth is not pushed
+    let (mut ol, mut rl) = connect(vec![1, 2], vec![1, 2]);
+    let mut w = World::default(); let mut replica = Replica::new(reader_limits());
+    let mut owner = Owner::new(limits(), 2, 0.0);
+    owner.sub(Target::Id("o::Lamp:nope".into()), None, &w);
+    owner.sub(Target::Id("o::#list:Lamp".into()), None, &w);
+    let mut gone = vec![];
+    for f in owner.pump(&w, &mut ol, 0, 0.0) {
+        let (events, _) = rl.receive(f);
+        for e in events { if let Event::Op(op) = e { gone.extend(replica.apply(&op)); } }
+    }
+    assert!(gone.iter().any(|c| matches!(c, Change::Gone { eid } if eid == "o::Lamp:nope")), "told gone: {gone:?}");
+    assert!(!gone.iter().any(|c| matches!(c, Change::Gone { eid } if eid.contains('#'))), "a reserved id is an external getter: it stays open");
+    w.set("o::Lamp:nope", "power", json!("on")); owner.changed("o::Lamp:nope");
+    deliver(owner.pump(&w, &mut ol, 0, 1.0), &mut rl, &mut replica);
+    assert!(replica.get("o::Lamp:nope").is_none(), "the refused subscription was not kept");
+}
+
+#[test]
 fn a_reconnect_replays_the_current_state_and_sends_only_what_differs_from_what_the_reader_has() {
     let mut w = World::default();
     w.set("o::Lamp:a", "power", json!("on")); w.set("o::Lamp:b", "power", json!("off")); w.set("o::Lamp:c", "power", json!("off"));

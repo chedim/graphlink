@@ -42,6 +42,8 @@ pub struct Owner {
     /// the revision last sent (or told by the reader's resync) per entity: what a `gone` needs
     sent: BTreeMap<String, f64>,
     chunks: VecDeque<Op>,
+    /// ids the reader subscribed to that do not exist (and are not external getters): told gone once, not kept
+    refused: BTreeSet<String>,
     gen: u64,
     progress_at: f64,
     last_acked: u64,
@@ -50,13 +52,18 @@ pub struct Owner {
 impl Owner {
     /// `version`: what the link agreed (chunks are v2 only). `now`: the caller's clock, in seconds.
     pub fn new(limits: OwnerLimits, version: u32, now: f64) -> Owner {
-        Owner { limits, version, subs: vec![], dirty: BTreeSet::new(), sent: BTreeMap::new(), chunks: VecDeque::new(), gen: 0, progress_at: now, last_acked: 0 }
+        Owner { limits, version, subs: vec![], dirty: BTreeSet::new(), sent: BTreeMap::new(), chunks: VecDeque::new(), refused: BTreeSet::new(), gen: 0, progress_at: now, last_acked: 0 }
     }
 
     fn matches(&self, eid: &str) -> bool { self.subs.iter().any(|s| match &s.target { Target::Id(i) => i == eid, Target::Prefix(p) => eid.starts_with(p.as_str()) }) }
 
     /// The reader subscribed: every entity it names that exists is dirty (its current value is sent).
+    /// One subscribes only to what exists or to an external getter (a reserved `<ns>::#...` id the owner computes on demand): an id subscription to anything else is told gone and is not kept.
     pub fn sub(&mut self, target: Target, props: Option<Vec<String>>, state: &dyn State) {
+        if let Target::Id(i) = &target {
+            let reserved = i.split_once("::").map_or(false, |(_, rest)| rest.starts_with('#'));
+            if !reserved && state.entity(i).is_none() { self.refused.insert(i.clone()); return; }
+        }
         let ids = match &target { Target::Id(i) => vec![i.clone()], Target::Prefix(p) => state.ids_under(p) };
         self.subs.push(SubSpec { target, props });
         for id in ids { if state.entity(&id).is_some() { self.dirty.insert(id); } }
@@ -99,6 +106,7 @@ impl Owner {
         let mut bytes = pending_bytes;
         while bytes < self.limits.queue_bytes && link.outstanding() < self.limits.window {
             let frames_ops: Vec<Vec<Op>> = if let Some(c) = self.chunks.pop_front() { vec![vec![c]] }
+                else if let Some(id) = self.refused.iter().next().cloned() { self.refused.remove(&id); vec![vec![Op::Val { id, r: 0.0, rid: None, body: ValBody::Gone }]] }
                 else if let Some(eid) = self.dirty.iter().next().cloned() { self.dirty.remove(&eid); self.entity_ops(state, &eid) }
                 else { break };
             for ops in frames_ops {
