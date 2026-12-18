@@ -105,6 +105,16 @@ fn a_burst_of_changes_to_one_entity_is_one_event_pushed_with_no_subscription() {
 }
 
 #[test]
+fn a_v2_peer_sends_no_subscription_the_seat_pushes_what_it_exports() {
+    let mut seat = Seat::start("nosub", vec![1, 2], false);
+    let mut peer = seat.peer(Some(params()));
+    open(&mut seat, &mut peer);
+    peer.subscribe(graphlink_core::frame::Target::Prefix("membrane::".into()), None).unwrap();
+    peer.poll().unwrap();
+    assert_eq!(seat.take().2, 0, "no `sub` went to the seat on a v2 link");
+}
+
+#[test]
 fn a_seat_that_stops_acknowledging_ends_the_loop_as_overloaded() {
     let mut seat = Seat::start("e", vec![1, 2], false);
     let mut peer = seat.peer(Some(V2Params { stall_s: 0.05, ..params() }));

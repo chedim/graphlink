@@ -150,8 +150,11 @@ fn a_query_names_a_prefix_or_a_class_never_both() {
 
 #[test]
 fn a_chunk_op_survives_encode_then_decode_and_has_its_wire_shape() {
-    let f = Frame { v: 2, n: 1, ack: 0, ops: vec![Op::Chunk { id: "a::B:c".into(), r: 5.0, prop: "text".into(), gen: 3, part: 1, of: 4, data: "piece".into() }] };
+    let f = Frame { v: 2, n: 1, ack: 0, ops: vec![Op::Chunk { id: "a::B:c".into(), r: 5.0, t: None, prop: "text".into(), gen: 3, part: 1, of: 4, data: "piece".into() }] };
     assert_eq!(roundtrip(&f), f);
+    let in_a_group = Frame { ops: vec![Op::Chunk { id: "a::B:c".into(), r: 5.0, t: Some(3), prop: "text".into(), gen: 3, part: 1, of: 4, data: "piece".into() }], ..f.clone() };
+    assert_eq!(roundtrip(&in_a_group), in_a_group);
+    assert_eq!(in_a_group.encode()["ops"][0]["t"], json!(3));
     assert_eq!(f.encode()["ops"][0], json!({"op": "chunk", "id": "a::B:c", "r": 5.0, "prop": "text", "gen": 3, "part": 1, "of": 4, "data": "piece"}));
 }
 

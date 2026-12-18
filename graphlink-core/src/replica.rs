@@ -2,7 +2,7 @@
 //! with a bound the owner of this end declares. Sans-I/O: `apply` takes an op and says what changed. a resync drops half-received values.
 use std::collections::BTreeMap;
 
-use serde_json::Value as J;
+use serde_json::{json, Value as J};
 
 use crate::frame::{Op, ValBody};
 
@@ -61,8 +61,16 @@ impl Replica {
                 group.iter().flat_map(|o| match o { Op::Val { id, r, body, .. } => self.val(id, *r, body), _ => vec![] }).collect()
             }
             Op::Val { id, r, body, .. } => self.val(id, *r, body),
-            Op::Chunk { id, r, prop, gen, part, of, data } => self.chunk(id, *r, prop, *gen, *part, *of, data),
+            Op::Chunk { id, r, t, prop, gen, part, of, data } => self.chunk(id, *r, *t, prop, *gen, *part, *of, data),
             _ => vec![],
+        }
+    }
+
+    /// What a reassembly came to: applied now, or held for the `end` of its round.
+    fn settle(&mut self, id: &str, r: f64, t: Option<u64>, body: ValBody) -> Vec<Change> {
+        match t {
+            Some(t) => { self.held.entry(t).or_default().push(Op::Val { id: id.to_string(), r, t: Some(t), rid: None, body }); vec![] }
+            None => self.val(&id.to_string(), r, &body),
         }
     }
 
@@ -90,7 +98,8 @@ impl Replica {
 
     fn drop_partial(&mut self, k: &(String, String)) { if let Some(p) = self.partial.remove(k) { self.partial_bytes -= p.buf.len(); } }
 
-    fn chunk(&mut self, id: &str, r: f64, prop: &str, gen: u64, part: u32, of: u32, data: &str) -> Vec<Change> {
+    /// A piece of a value. A value of a round is reassembled as the pieces arrive (the reassembly bound counts them) and held WHOLE until the round's `end`, as a `val` is.
+    fn chunk(&mut self, id: &str, r: f64, t: Option<u64>, prop: &str, gen: u64, part: u32, of: u32, data: &str) -> Vec<Change> {
         let key = (id.to_string(), prop.to_string());
         let newest = self.newest_gen.get(&key).copied().unwrap_or(0);
         if gen < newest { return vec![]; }          // a late piece of an older value
@@ -104,8 +113,7 @@ impl Replica {
         if self.partial_bytes + data.len() > self.limits.reassembly_bytes {
             self.drop_partial(&key);
             let why = "value larger than the limit".to_string();
-            self.ents.entry(id.to_string()).or_default().refused = Some(why.clone());
-            return vec![Change::Refused { eid: id.to_string(), why }];
+            return self.settle(id, r, t, ValBody::Refused(why));
         }
         let p = self.partial.get_mut(&key).unwrap();
         p.buf.push_str(data); p.next += 1; self.partial_bytes += data.len();
@@ -113,8 +121,8 @@ impl Replica {
         let p = self.partial.remove(&key).unwrap();
         self.partial_bytes -= p.buf.len();
         match serde_json::from_str::<J>(&p.buf) {
-            Ok(v) => { self.merge(id, p.r, vec![(prop.to_string(), v)]); vec![Change::Value { eid: id.to_string(), props: vec![prop.to_string()] }] }
-            Err(_) => { let why = "a value that does not parse".to_string(); self.ents.entry(id.to_string()).or_default().refused = Some(why.clone()); vec![Change::Refused { eid: id.to_string(), why }] }
+            Ok(v) => self.settle(id, p.r, t, ValBody::Props(json!({ prop: v }))),
+            Err(_) => self.settle(id, p.r, t, ValBody::Refused("a value that does not parse".to_string())),
         }
     }
 

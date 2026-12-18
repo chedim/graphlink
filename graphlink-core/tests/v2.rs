@@ -274,7 +274,7 @@ fn a_value_that_would_not_fit_the_reassembly_bound_is_refused_not_buffered() {
 #[test]
 fn half_received_chunks_are_dropped_on_a_resync_and_a_newer_generation_replaces_an_older_one() {
     let mut replica = Replica::new(reader_limits());
-    let chunk = |gen: u64, part: u32, of: u32, data: &str| Op::Chunk { id: "o::Doc:1".into(), r: 1.0, prop: "text".into(), gen, part, of, data: data.into() };
+    let chunk = |gen: u64, part: u32, of: u32, data: &str| Op::Chunk { id: "o::Doc:1".into(), r: 1.0, t: None, prop: "text".into(), gen, part, of, data: data.into() };
     replica.apply(&chunk(1, 0, 3, "\"ab"));
     assert!(replica.partial_bytes() > 0);
     replica.resync();
