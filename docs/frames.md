@@ -19,10 +19,10 @@ The unit of ordering is the **frame**, a JSON object (the CBOR encoding for devi
 | `failed` | `support`, `why` | the answer to a `hello` with no version in common; `support` is what the sender speaks; the sender closes after it |
 | `sub` | `id` or `prefix`, `props?`, `limit?` | subscribe; a prefix is bounded by `limit` and REFUSED, not truncated, when more match |
 | `unsub` | `id` or `prefix` | drop |
-| `end` | `t` | closes the group of `val`s of round `t` (designed, not built): the receiver applies the group in one round of its own |
+| `end` | `t` | closes the group of `val`s of round `t` (0.2.0): the receiver applies the group in one round of its own |
 | `val` | `id`, `r`, `t?`, `rid?`, then `props` or `gone` or `refused` | the current value of a node; `r` its revision; `rid` names the `read` it answers (a pushed value has none) |
 | `read` | `id`, `props`, `rid` | read once, no subscription; answered by a `val` carrying `rid` |
-| `wr` | `wid`, then `id`, `prop`, `value`, or `writes: [{id, prop, value}]` | forwarded write request; the batch form is one setter run's writes to the owner, applied atomically (designed, not built) |
+| `wr` | `wid`, then `id`, `prop`, `value`, or `writes: [{id, prop, value}]` | forwarded write request; the batch form is one setter run's writes to the owner, applied atomically (the op is in 0.2.0; the seat does not send it yet) |
 | `res` | `wid`, then `ok` or `refused` | the answer to a `wr` |
 | `bye` | `why` | close |
 | `q` | `qid`, `prefix` or `class` (exactly one), `after?`, `limit?` | a paged query: the entities under a prefix or of a class, after the id `after` |

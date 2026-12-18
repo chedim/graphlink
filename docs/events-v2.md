@@ -32,7 +32,7 @@ What moves from the seat's `peers.rs`: `publish()` (writes cells for every subsc
 - An entity may carry several classes (`parents`), and what a receiver does with it is its own: a peer that serves every entity carrying a class (the head peer and the class Reactor) reads the replica for `parents` and needs no subscription by class.
 - **Not decided (the operator's):** whether an entity that carries an exported class only in its `parents` (not as its own class) is exported, and whether a replica needs a cap while exports are unbounded (decision 8 held that subscriptions were the pin; with push all, the exported classes are).
 
-## 2c. A commit is one group (operator, 2026-12-18; designed, not built)
+## 2c. A commit is one group (operator, 2026-12-18; built in graphlink-core 0.2.0: `Owner::commit`, `Op::End`, the replica's held groups; the seat's driver does not speak it yet)
 
 The engine (cliffvm) commits a setter run whole or not at all and a round is the commit of its cascade (`babyseat docs/waves.md` 5f and 6). The link carries that and reads no meaning:
 
