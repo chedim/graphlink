@@ -58,10 +58,10 @@ impl Owner {
     fn matches(&self, eid: &str) -> bool { self.subs.iter().any(|s| match &s.target { Target::Id(i) => i == eid, Target::Prefix(p) => eid.starts_with(p.as_str()) }) }
 
     /// The reader subscribed: every entity it names that exists is dirty (its current value is sent).
-    /// One subscribes only to what exists or to an external getter (a reserved `<ns>::#...` id the owner computes on demand): an id subscription to anything else is told gone and is not kept.
+    /// One subscribes only to what exists or to an external getter (a reserved `<ns>::#list:...` id the owner computes on demand; a `#meta:` id is published only for what exists, so it follows the entity): an id subscription to anything else is told gone and is not kept.
     pub fn sub(&mut self, target: Target, props: Option<Vec<String>>, state: &dyn State) {
         if let Target::Id(i) = &target {
-            let reserved = i.split_once("::").map_or(false, |(_, rest)| rest.starts_with('#'));
+            let reserved = i.split_once("::").map_or(false, |(_, rest)| rest.starts_with('#') && !rest.starts_with("#meta:"));
             if !reserved && state.entity(i).is_none() { self.refused.insert(i.clone()); return; }
         }
         let ids = match &target { Target::Id(i) => vec![i.clone()], Target::Prefix(p) => state.ids_under(p) };

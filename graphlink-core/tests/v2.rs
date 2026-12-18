@@ -93,13 +93,15 @@ fn a_subscription_to_an_id_that_does_not_exist_is_refused_as_gone_and_not_kept()
     let mut owner = Owner::new(limits(), 2, 0.0);
     owner.sub(Target::Id("o::Lamp:nope".into()), None, &w);
     owner.sub(Target::Id("o::#list:Lamp".into()), None, &w);
+    owner.sub(Target::Id("o::#meta:Lamp:nope".into()), None, &w);   // the names of what does not exist: the owner publishes a meta only for what exists
     let mut gone = vec![];
     for f in owner.pump(&w, &mut ol, 0, 0.0) {
         let (events, _) = rl.receive(f);
         for e in events { if let Event::Op(op) = e { gone.extend(replica.apply(&op)); } }
     }
     assert!(gone.iter().any(|c| matches!(c, Change::Gone { eid } if eid == "o::Lamp:nope")), "told gone: {gone:?}");
-    assert!(!gone.iter().any(|c| matches!(c, Change::Gone { eid } if eid.contains('#'))), "a reserved id is an external getter: it stays open");
+    assert!(gone.iter().any(|c| matches!(c, Change::Gone { eid } if eid == "o::#meta:Lamp:nope")), "the meta of a missing entity is gone too: {gone:?}");
+    assert!(!gone.iter().any(|c| matches!(c, Change::Gone { eid } if eid.starts_with("o::#list:"))), "a list is an external getter: it stays open");
     w.set("o::Lamp:nope", "power", json!("on")); owner.changed("o::Lamp:nope");
     deliver(owner.pump(&w, &mut ol, 0, 1.0), &mut rl, &mut replica);
     assert!(replica.get("o::Lamp:nope").is_none(), "the refused subscription was not kept");
