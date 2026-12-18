@@ -77,4 +77,4 @@ Tests: `graphlink-claude/tests/models.rs` (the fake CLI, not the real one).
 
 ## The peer pack
 
-`pack/claude.c1f` (in the crate, read by `graphlink_core::pack::parse_header`) is this peer's pack: `PACK claude 1`, `NS claude`, `IMPORT seat 1` (the request classes it reads are the seat's) and `EXPORT Reply`, `EXPORT Chunk`, `EXPORT Models`. The `hello` carries its name, major and imports; a peer that imports it at another major fails the link (`graphlink-core`, `docs/frames.md`). The peer shows a seat ONLY the classes it exports; the rest of what it holds stays its own.
+`pack/claude.c1f` (in the crate, read by `graphlink_core::pack::parse_header`) is this peer's pack: `PACK claude 1`, `NS claude`, `IMPORT seat_llm 1` (the request classes it reads are the seat's) and `EXPORT Reply`, `EXPORT Chunk`, `EXPORT Models`. The `hello` carries its name, major and imports; a peer that imports it at another major fails the link (`graphlink-core`, `docs/frames.md`). The peer shows a seat ONLY the classes it exports; the rest of what it holds stays its own.

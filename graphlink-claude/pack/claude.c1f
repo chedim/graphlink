@@ -1,7 +1,7 @@
 PACK claude 1
 NS claude
 -- A MODEL AS A PEER (docs/claude-peer.md): the seat writes the request (`LlmRequest`, its `LlmMsg` and `LlmTool` rows); the peer answers with a `Reply` and its `Chunk` rows.
-IMPORT seat 1
+IMPORT seat_llm 1
 EXPORT Reply
 EXPORT Chunk
 EXPORT Models
