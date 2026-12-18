@@ -54,10 +54,26 @@ impl Rig {
     }
 }
 
+fn pack() -> graphlink_core::pack::Header { graphlink_core::pack::parse_header("PACK p 1\nNS p\nEXPORT Doc\nEXPORT A\n").unwrap() }
+
+#[test]
+fn only_the_classes_the_pack_exports_are_shown() {
+    let mut r = rig("exports");
+    let mut side = Side::new(params(), r.peer_ring.frame_limit(), 2, 0.0, pack());
+    r.seat_says(vec![]);
+    r.peer_turn(&mut side, 0.0).unwrap();
+    side.publish("p::Doc:1", "n", &json!(1));
+    side.publish("p::Secret:1", "n", &json!(2));
+    r.peer_turn(&mut side, 0.1).unwrap();
+    r.seat_takes();
+    assert_eq!(r.replica.get("p::Doc:1").unwrap().props["n"], json!(1));
+    assert!(r.replica.get("p::Secret:1").is_none(), "a class the pack does not export is not shown");
+}
+
 #[test]
 fn what_the_peer_publishes_goes_as_events_and_a_burst_of_changes_is_coalesced() {
     let mut r = rig("burst");
-    let mut side = Side::new(params(), r.peer_ring.frame_limit(), 2, 0.0);
+    let mut side = Side::new(params(), r.peer_ring.frame_limit(), 2, 0.0, pack());
     r.seat_says(vec![]);
     r.peer_turn(&mut side, 0.0).unwrap();
     for i in 0..1_000 { side.publish("p::Doc:1", "n", &json!(i)); side.publish("p::Doc:2", "n", &json!(i)); }
@@ -71,7 +87,7 @@ fn what_the_peer_publishes_goes_as_events_and_a_burst_of_changes_is_coalesced() 
 #[test]
 fn what_the_peer_publishes_is_pushed_with_no_subscription() {
     let mut r = rig("nosub");
-    let mut side = Side::new(params(), r.peer_ring.frame_limit(), 2, 0.0);
+    let mut side = Side::new(params(), r.peer_ring.frame_limit(), 2, 0.0, pack());
     side.publish("p::Doc:1", "n", &json!(1));
     r.peer_turn(&mut side, 0.0).unwrap();
     r.seat_takes();
@@ -81,7 +97,7 @@ fn what_the_peer_publishes_is_pushed_with_no_subscription() {
 #[test]
 fn a_retired_entity_is_told_gone_and_forgotten() {
     let mut r = rig("gone");
-    let mut side = Side::new(params(), r.peer_ring.frame_limit(), 2, 0.0);
+    let mut side = Side::new(params(), r.peer_ring.frame_limit(), 2, 0.0, pack());
     r.seat_says(vec![]);
     side.publish("p::Doc:1", "n", &json!(1));
     r.peer_turn(&mut side, 0.0).unwrap(); r.seat_takes();
@@ -103,7 +119,7 @@ impl State for World {
 #[test]
 fn what_the_seat_sends_is_read_from_the_replica_and_an_ack_is_sent_with_nothing_to_say() {
     let mut r = rig("read");
-    let mut side = Side::new(params(), r.peer_ring.frame_limit(), 2, 0.0);
+    let mut side = Side::new(params(), r.peer_ring.frame_limit(), 2, 0.0, pack());
     let mut w = World::default();
     w.rev += 1.0; let mut m = Map::new(); m.insert("text".into(), json!("hello")); m.insert("sent_by".into(), json!("a")); w.ents.insert("membrane::Chat:1".into(), (w.rev, m));
     let mut owner = Owner::new(OwnerLimits { queue_bytes: 4_096, window: 1_000, stall_s: 60.0, frame_limit: r.seat_ring.frame_limit() }, 2, 0.0);
@@ -121,7 +137,7 @@ fn what_the_seat_sends_is_read_from_the_replica_and_an_ack_is_sent_with_nothing_
 #[test]
 fn unknown_only_frame_is_acknowledged_without_an_event_or_ack_loop() {
     let mut r = rig("unknown");
-    let mut side = Side::new(params(), r.peer_ring.frame_limit(), 2, 0.0);
+    let mut side = Side::new(params(), r.peer_ring.frame_limit(), 2, 0.0, pack());
     r.seat_says(vec![Op::Unknown(json!({"op": "future"}))]);
     r.peer_turn(&mut side, 0.0).unwrap();
     assert_eq!(r.seat_takes(), (1, 0, 0));
@@ -135,7 +151,7 @@ fn unknown_only_frame_is_acknowledged_without_an_event_or_ack_loop() {
 fn ack_only_idle_then_published_data_works_with_small_and_normal_windows() {
     for window in [1, 64] {
         let mut r = rig(&format!("idle{window}"));
-        let mut side = Side::new(V2Params { window, stall_s: 5.0, ..params() }, r.peer_ring.frame_limit(), 2, 0.0);
+        let mut side = Side::new(V2Params { window, stall_s: 5.0, ..params() }, r.peer_ring.frame_limit(), 2, 0.0, pack());
         r.seat_says(vec![]);
         r.peer_turn(&mut side, 0.0).unwrap();
         assert_eq!(r.seat_takes(), (1, 0, 0));
@@ -156,7 +172,7 @@ fn ack_only_idle_then_published_data_works_with_small_and_normal_windows() {
 #[test]
 fn a_seat_that_stops_acknowledging_is_dropped_as_overloaded_after_stall_s() {
     let mut r = rig("stall");
-    let mut side = Side::new(V2Params { stall_s: 5.0, ..params() }, r.peer_ring.frame_limit(), 2, 0.0);
+    let mut side = Side::new(V2Params { stall_s: 5.0, ..params() }, r.peer_ring.frame_limit(), 2, 0.0, pack());
     r.seat_says(vec![]);
     r.peer_turn(&mut side, 0.0).unwrap();
     side.publish("p::Doc:1", "n", &json!(1));
@@ -189,7 +205,7 @@ fn the_four_numbers_are_all_or_none_and_a_missing_one_is_named() {
 #[test]
 fn a_resync_from_the_seat_sends_only_what_differs() {
     let mut r = rig("resync");
-    let mut side = Side::new(params(), r.peer_ring.frame_limit(), 2, 0.0);
+    let mut side = Side::new(params(), r.peer_ring.frame_limit(), 2, 0.0, pack());
     side.publish("p::A:1", "n", &json!(1)); side.publish("p::A:2", "n", &json!(2));
     r.seat_says(vec![]);
     r.peer_turn(&mut side, 0.0).unwrap(); r.seat_takes();

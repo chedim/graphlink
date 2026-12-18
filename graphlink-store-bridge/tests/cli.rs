@@ -2,7 +2,7 @@
 use graphlink_store_bridge::cli::parse;
 
 fn args(a: &[&str]) -> Vec<String> { a.iter().map(|s| s.to_string()).collect() }
-const ALL: [&str; 18] = ["--peer", "lib1", "--ns", "lib", "--slots", "256", "--key-cap", "128", "--val-cap", "4096", "--epoch", "1", "--spins", "1000000", "--depth", "32", "--nap-ms", "50"];
+const ALL: [&str; 20] = ["--pack", "lib.c1f", "--peer", "lib1", "--ns", "lib", "--slots", "256", "--key-cap", "128", "--val-cap", "4096", "--epoch", "1", "--spins", "1000000", "--depth", "32", "--nap-ms", "50"];
 
 #[test]
 fn every_number_is_required_and_the_error_names_the_missing_one() {

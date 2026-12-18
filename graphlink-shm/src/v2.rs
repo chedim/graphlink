@@ -7,6 +7,7 @@ use std::time::Instant;
 use graphlink_core::coalesce::{Owner, OwnerLimits, State};
 use graphlink_core::frame::Op;
 use graphlink_core::link::Link;
+use graphlink_core::pack::{class_of, Header};
 use graphlink_core::replica::{ReaderLimits, Replica};
 use serde_json::{Map, Value as J};
 
@@ -41,13 +42,12 @@ impl V2Params {
 }
 
 /// what the peer owns, as the owner of the link sees it
-#[derive(Default)]
-struct World { ents: BTreeMap<String, (f64, Map<String, J>)>, rev: f64 }
+struct World { ents: BTreeMap<String, (f64, Map<String, J>)>, rev: f64, pack: Header }
 impl State for World {
     fn entity(&self, eid: &str) -> Option<(f64, Map<String, J>)> { self.ents.get(eid).cloned() }
-    /// a peer publishes only what it means to show: everything in its world is exported
-    fn is_exported(&self, _eid: &str) -> bool { true }
-    fn exported_ids(&self) -> Vec<String> { self.ents.keys().cloned().collect() }
+    /// what the peer's pack exports (`EXPORT <Class>`); the rest of its world stays its own
+    fn is_exported(&self, eid: &str) -> bool { self.ents.contains_key(eid) && self.pack.exports_class(class_of(eid)) }
+    fn exported_ids(&self) -> Vec<String> { self.ents.keys().filter(|e| self.pack.exports_class(class_of(e))).cloned().collect() }
 }
 
 pub struct Side {
@@ -61,9 +61,10 @@ pub struct Side {
 
 impl Side {
     /// `frame_limit`: the ring's (`Shm::frame_limit`). `version`: what the link agreed. `now`: seconds on the caller's clock.
-    pub fn new(p: V2Params, frame_limit: usize, version: u32, now: f64) -> Side {
+    /// `pack`: the peer's pack (its `EXPORT` lines say what is shown).
+    pub fn new(p: V2Params, frame_limit: usize, version: u32, now: f64, pack: Header) -> Side {
         Side {
-            world: World::default(),
+            world: World { ents: BTreeMap::new(), rev: 0.0, pack },
             owner: Owner::new(OwnerLimits { queue_bytes: p.queue_bytes, window: p.window, stall_s: p.stall_s, frame_limit }, version, now),
             replica: Replica::new(ReaderLimits { reassembly_bytes: p.reassembly_bytes }),
             t0: Instant::now(),

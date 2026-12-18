@@ -10,6 +10,9 @@ use serde_json::Value as J;
 
 pub const NUMBERS: Numbers = Numbers { slots: 256, key_cap: 128, val_cap: 4096, epoch: 1, spins: 1_000_000, depth: 32 };
 pub const NS: &str = "lib";
+/// the owner's pack for the test store (the models of the tests: Library, Doc, Other is NOT exported)
+pub const PACK: &str = "PACK lib 1\nNS lib\nEXPORT Library\nEXPORT Patron\nEXPORT Checkout\nEXPORT Doc\n";
+pub fn pack() -> graphlink_core::pack::Header { graphlink_core::pack::parse_header(PACK).unwrap() }
 pub fn key(eid: &str, prop: &str) -> String { format!("{eid}\u{1}{prop}") }
 
 pub struct FakeSeat { pub name: String, pub ctl: Shm, pub table: Cells, pub link: Link, pub events: Vec<Event> }
@@ -24,7 +27,7 @@ impl FakeSeat {
         ctl.send(&link.open()).unwrap();
         FakeSeat { name, ctl, table, link, events: Vec::new() }
     }
-    pub fn peer(&self) -> Peer { Peer::attach(&self.name, NS, &NUMBERS).expect("peer attaches") }
+    pub fn peer(&self) -> Peer { Peer::attach(&self.name, NS, &NUMBERS, pack()).expect("peer attaches") }
     /// the seat's link takes whatever the peer sent and answers it
     pub fn pump(&mut self) {
         while let Some(f) = self.ctl.recv().unwrap() {

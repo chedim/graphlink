@@ -78,3 +78,7 @@ mapped with sane values, at least the root filesystem and one interface are mapp
   host-name-only fallback elsewhere.
 - **Correlation** of an entity back to the process/mount that produced it beyond the id, and a `freshness`/staleness rule beyond `observed_at`. The operators are
   named in `docs/frames.md`'s spirit and are the operator's to decide.
+
+## The peer pack
+
+`pack/os.c1f` (in the crate, read by `graphlink_core::pack::parse_header`) is this peer's pack: `PACK os 1`, `NS os`, and one `EXPORT` line per class in the table above (`Host`, `Cpu`, `Memory`, `Mount`, `Net`, `Process`, `Processes`, `Source`, `About`, `Shell`). It imports nothing: it reads nothing of any seat. The `hello` carries its name, major and imports; a peer that imports it at another major fails the link (`graphlink-core`, `docs/frames.md`). The peer shows a seat ONLY the classes it exports; the rest of what it holds stays its own.

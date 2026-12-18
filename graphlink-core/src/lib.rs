@@ -5,6 +5,7 @@ pub mod coalesce;
 pub mod frame;
 pub mod link;
 pub mod order;
+pub mod pack;
 pub mod replica;
 pub mod transport;
 

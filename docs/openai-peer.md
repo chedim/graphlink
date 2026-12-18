@@ -48,3 +48,7 @@ All required on the command line, no default: `--slots`, `--key-cap`, `--val-cap
 - Servers that send several `choices`, parallel tool calls with out-of-order `index`es, or a tool call whose `index` is missing (it is read as 0).
 - That a tool result message following an assistant message with calls always answers them in the order of the calls.
 - curl's behaviour across versions: that `-K -` with `write-out`, `data-binary @file` and `header = "Expect:"` behave the same in the curl of the machine this runs on as in the one the tests ran with.
+
+## The peer pack
+
+`pack/openai.c1f` (in the crate, read by `graphlink_core::pack::parse_header`) is this peer's pack: `PACK openai 1`, `NS openai`, `IMPORT seat 1` (the request classes it reads are the seat's) and `EXPORT Reply`, `EXPORT Chunk`. The `hello` carries its name, major and imports; a peer that imports it at another major fails the link (`graphlink-core`, `docs/frames.md`). The peer shows a seat ONLY the classes it exports; the rest of what it holds stays its own.

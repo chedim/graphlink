@@ -28,7 +28,7 @@ impl Seat {
         ctl.send(&link.open()).unwrap();
         Seat { name, ctl, _table: t, link, replica: Replica::new(ReaderLimits { reassembly_bytes: 1_000_000 }) }
     }
-    fn peer(&self, v2: Option<V2Params>) -> Peer { Peer::attach_with(&self.name, NS, &NUMBERS, v2).expect("the peer attaches") }
+    fn peer(&self, v2: Option<V2Params>) -> Peer { Peer::attach_with(&self.name, NS, &NUMBERS, v2, graphlink_core::pack::parse_header("PACK lib 1\nNS lib\nEXPORT Doc\n").unwrap()).expect("the peer attaches") }
     /// the seat takes what the peer sent: (frames, frames with ops, ops)
     fn take(&mut self) -> (usize, usize, usize) {
         let (mut frames, mut with_ops, mut ops) = (0, 0, 0);
@@ -71,7 +71,7 @@ fn a_v2_capable_peer_falls_back_to_the_cell_table_against_a_seat_that_speaks_onl
 }
 
 #[test]
-fn against_a_v2_seat_with_no_cell_table_it_publishes_events_for_what_was_subscribed_and_writes_no_cell() {
+fn against_a_v2_seat_with_no_cell_table_it_publishes_events_for_what_it_exports_and_writes_no_cell() {
     let mut seat = Seat::start("c", vec![1, 2], false);
     let mut peer = seat.peer(Some(params()));
     open(&mut seat, &mut peer);
@@ -118,7 +118,7 @@ fn a_seat_that_stops_acknowledging_ends_the_loop_as_overloaded() {
 
 #[test]
 fn the_four_options_are_all_or_none_and_a_missing_one_is_named() {
-    let base = "--peer p --ns store --slots 64 --key-cap 128 --val-cap 4096 --epoch 1 --spins 1000 --depth 32 --nap-ms 5";
+    let base = "--pack store.c1f --peer p --ns store --slots 64 --key-cap 128 --val-cap 4096 --epoch 1 --spins 1000 --depth 32 --nap-ms 5";
     let args = |s: &str| -> Vec<String> { s.split_whitespace().map(String::from).collect() };
     assert!(graphlink_store_bridge::cli::parse(&args(base)).unwrap().v2.is_none(), "none given: version 1 only");
     let all = "--queue-bytes 4096 --window 64 --stall-s 60 --reassembly-bytes 100000";

@@ -19,8 +19,9 @@ fn example() -> std::path::PathBuf {
             .filter_map(|m| m["executable"].as_str().map(std::path::PathBuf::from)).last().expect("cargo did not report the example's path")
     }).clone()
 }
+fn pack_file() -> String { let p = std::env::temp_dir().join(format!("sb-pack-{}.c1f", std::process::id())); std::fs::write(&p, common::PACK).unwrap(); p.to_string_lossy().into_owned() }
 fn serve(seat: &FakeSeat) -> Child {
-    Command::new(example()).args(["serve", "--peer", &seat.name, "--ns", NS, "--slots", &NUMBERS.slots.to_string(), "--key-cap", &NUMBERS.key_cap.to_string(), "--val-cap", &NUMBERS.val_cap.to_string(),
+    Command::new(example()).args(["serve", "--pack", &pack_file(), "--peer", &seat.name, "--ns", NS, "--slots", &NUMBERS.slots.to_string(), "--key-cap", &NUMBERS.key_cap.to_string(), "--val-cap", &NUMBERS.val_cap.to_string(),
         "--epoch", "1", "--spins", &NUMBERS.spins.to_string(), "--depth", &NUMBERS.depth.to_string(), "--nap-ms", "5"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap()
 }
 fn until(what: &str, mut f: impl FnMut() -> bool) { let end = Instant::now() + Duration::from_secs(60); while !f() { assert!(Instant::now() < end, "timed out waiting for {what}"); std::thread::sleep(Duration::from_millis(20)); } }
@@ -50,7 +51,7 @@ fn the_example_serves_the_store_follows_a_change_and_ends_with_the_seat() {
 
 #[test]
 fn the_example_will_not_start_without_a_number_and_says_which() {
-    let out = Command::new(example()).args(["serve", "--peer", "x", "--ns", NS, "--slots", "8"]).output().unwrap();
+    let out = Command::new(example()).args(["serve", "--pack", "x.c1f", "--peer", "x", "--ns", NS, "--slots", "8"]).output().unwrap();
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("missing --key-cap") && err.contains("no default"), "{err}");

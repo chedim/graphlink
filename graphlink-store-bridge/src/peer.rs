@@ -3,6 +3,7 @@
 //! its own cell table `/gl-<name>-pc` (it is the only writer; the seat maps it read-only). Sans-I/O: `poll` is called by whoever owns the thread; nothing here blocks or starts a thread.
 //! Unlike the claude peer this one reads nothing of the seat's table and writes only what changed (`publish` skips a value it already shows, so an unchanged cell keeps its revision).
 use graphlink_core::frame::{Op, V2, VERSION};
+use graphlink_core::pack::Header;
 use graphlink_core::link::{Event, Link, Me};
 use graphlink_core::transport::Transport;
 use graphlink_shm::cells::{CellState, Cells, CellsReader, Reclaim};
@@ -16,6 +17,8 @@ use std::collections::{HashMap, HashSet};
 pub struct Numbers { pub slots: u64, pub key_cap: u32, pub val_cap: u32, pub epoch: u64, pub spins: u64, pub depth: usize }
 
 pub struct Peer {
+    /// the owner\'s pack for this store: its `EXPORT` lines name the models shown
+    pack: Header,
     ctl: Shm,
     link: Link,
     own: Cells,
@@ -40,18 +43,18 @@ impl Peer {
     /// The token the seat made for this peer; it goes in the hello (the seat refuses a hello without one). The token names no grants, so the seat does not forward a write of its own to this peer's nodes.
     pub fn with_token(mut self, token: String) -> Peer { self.link = self.link.with_token(token); self }
 
-    pub fn attach(name: &str, ns: &str, n: &Numbers) -> Result<Peer, String> { Peer::attach_with(name, ns, n, None) }
+    pub fn attach(name: &str, ns: &str, n: &Numbers, pack: Header) -> Result<Peer, String> { Peer::attach_with(name, ns, n, None, pack) }
 
     /// `v2`: the owner's four numbers for protocol v2 (docs/events-v2.md). With them this peer lists version 2 in its hello and, on a link that agrees it, publishes events (the seat's cell table is
     /// then optional); without them it speaks version 1 only, as before.
-    pub fn attach_with(name: &str, ns: &str, n: &Numbers, v2: Option<V2Params>) -> Result<Peer, String> {
+    pub fn attach_with(name: &str, ns: &str, n: &Numbers, v2: Option<V2Params>, pack: Header) -> Result<Peer, String> {
         let ctl = Shm::attach(format!("/gl-{name}-ctl"))?;
         let _ = graphlink_shm::remove_region(&format!("/gl-{name}-pc"));   // an old table of a peer that died
         let own = Cells::create(format!("/gl-{name}-pc"), n.slots, n.key_cap, n.val_cap, n.epoch)?;
         let seat = if v2.is_some() { CellsReader::attach(format!("/gl-{name}-sc")).ok() } else { Some(CellsReader::attach(format!("/gl-{name}-sc"))?) };
-        let mut link = Link::new(Me { ns: ns.into(), build: format!("graphlink-store-bridge {}", env!("CARGO_PKG_VERSION")), epoch: n.epoch as f64, support: vec![VERSION], initiator: false });
+        let mut link = Link::new(Me { ns: ns.into(), build: format!("graphlink-store-bridge {}", env!("CARGO_PKG_VERSION")), epoch: n.epoch as f64, support: vec![VERSION], initiator: false }).with_pack(pack.info());
         if v2.is_some() { link.offer(vec![VERSION, V2]); }
-        Ok(Peer { ctl, link, own, seat, params: v2, side: None, revs: HashMap::new(), shown: HashMap::new(), nodes: HashSet::new(), reclaim: Reclaim::new(), hello_sent: false, spins: n.spins, depth: n.depth })
+        Ok(Peer { ctl, link, pack, own, seat, params: v2, side: None, revs: HashMap::new(), shown: HashMap::new(), nodes: HashSet::new(), reclaim: Reclaim::new(), hello_sent: false, spins: n.spins, depth: n.depth })
     }
 
     /// Takes the frames that arrived, answers what the link answers, and returns the events. A write the seat forwards is refused at once (a read-only peer): the refusal goes back in the same turn.
@@ -76,7 +79,7 @@ impl Peer {
             self.ctl.send(&frame).map_err(|e| format!("the control rings: {e:?}"))?;
         }
         if let Some(p) = self.params {
-            if self.side.is_none() && events.iter().any(|e| matches!(e, Event::Opened { version, .. } if *version >= V2)) { self.side = Some(Side::new(p, self.ctl.frame_limit(), V2, 0.0)); }
+            if self.side.is_none() && events.iter().any(|e| matches!(e, Event::Opened { version, .. } if *version >= V2)) { self.side = Some(Side::new(p, self.ctl.frame_limit(), V2, 0.0, self.pack.clone())); }
             if let Some(side) = self.side.as_mut() {
                 for e in &events { if let Event::Op(op) = e { side.on_op(op); } }
                 side.drive_now(&mut self.ctl, &mut self.link, !events.is_empty())?;

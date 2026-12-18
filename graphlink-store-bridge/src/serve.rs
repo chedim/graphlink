@@ -10,7 +10,8 @@ pub fn run<M: Mirror>(cfg: &Serve, mirror: M, mut between: impl FnMut(&mut M)) -
     let parent = if cfg.die_with_parent {
         std::env::var("GRAPHLINK_PARENT").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or_else(std::os::unix::process::parent_id)
     } else { 0 };
-    let mut peer = Peer::attach_with(&cfg.peer, &cfg.ns, &cfg.numbers, cfg.v2).map_err(|e| format!("cannot attach the seat's regions: {e}"))?;
+    let pack = graphlink_core::pack::parse_header(&std::fs::read_to_string(&cfg.pack).map_err(|e| format!("cannot read the pack {}: {e}", cfg.pack))?).map_err(|e| format!("{}: {e}", cfg.pack))?;
+    let mut peer = Peer::attach_with(&cfg.peer, &cfg.ns, &cfg.numbers, cfg.v2, pack).map_err(|e| format!("cannot attach the seat's regions: {e}"))?;
     if let Some(path) = &cfg.token_file {
         let token = std::fs::read_to_string(path).map_err(|e| format!("cannot read the token file {path}: {e}"))?;
         peer = peer.with_token(token.trim().to_string());   // never printed

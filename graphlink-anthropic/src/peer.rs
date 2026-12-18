@@ -3,6 +3,7 @@
 //! makes its own cell table `/gl-<name>-pc` (it is the only writer; the seat maps it read-only) and reads the seat's cells it subscribed to.
 //! Sans-I/O like the library: `poll` is called by whoever owns the thread; nothing here blocks or starts a thread.
 use graphlink_core::frame::{Op, Target, V2, VERSION};
+use graphlink_core::pack::{parse_header, Header};
 use graphlink_core::link::{Event, Link, Me};
 use graphlink_core::transport::Transport;
 use graphlink_shm::cells::{CellState, Cells, CellsReader, Reclaim};
@@ -20,6 +21,8 @@ pub enum Seen { Live(J), Absent, Refused(String) }
 pub struct Numbers { pub slots: u64, pub key_cap: u32, pub val_cap: u32, pub epoch: u64, pub spins: u64, pub depth: usize }
 
 pub struct Peer {
+    /// this peer\'s pack: what it exports
+    pack: Header,
     ctl: Shm,
     link: Link,
     own: Cells,
@@ -42,6 +45,9 @@ pub struct Peer {
 /// A cell's key: the node id, U+0001, the prop (`docs/graph-link.md`).
 fn cell_key(eid: &str, prop: &str) -> String { format!("{eid}\u{1}{prop}") }
 
+/// The pack this peer ships with (`pack/anthropic.c1f`).
+const PACK: &str = include_str!("../pack/anthropic.c1f");
+
 impl Peer {
     /// The token the seat made for this peer; it goes in the hello (the seat refuses a hello without one).
     pub fn with_token(mut self, token: String) -> Peer { self.link = self.link.with_token(token); self }
@@ -56,9 +62,10 @@ impl Peer {
         let _ = graphlink_shm::remove_region(&format!("/gl-{name}-pc"));   // an old table of a peer that died
         let own = Cells::create(format!("/gl-{name}-pc"), n.slots, n.key_cap, n.val_cap, n.epoch)?;
         let seat = if v2.is_some() { CellsReader::attach(format!("/gl-{name}-sc")).ok() } else { Some(CellsReader::attach(format!("/gl-{name}-sc"))?) };
-        let mut link = Link::new(Me { ns: ns.into(), build: format!("graphlink-anthropic {}", env!("CARGO_PKG_VERSION")), epoch: n.epoch as f64, support: vec![VERSION], initiator: false });
+        let pack = parse_header(PACK).expect("the pack shipped with this peer");
+        let mut link = Link::new(Me { ns: ns.into(), build: format!("graphlink-anthropic {}", env!("CARGO_PKG_VERSION")), epoch: n.epoch as f64, support: vec![VERSION], initiator: false }).with_pack(pack.info());
         if v2.is_some() { link.offer(vec![VERSION, V2]); }
-        Ok(Peer { ctl, link, own, seat, params: v2, side: None, revs: HashMap::new(), nodes: HashSet::new(), reclaim: Reclaim::new(), hello_sent: false, spins: n.spins, depth: n.depth, val_cap: n.val_cap })
+        Ok(Peer { ctl, link, pack, own, seat, params: v2, side: None, revs: HashMap::new(), nodes: HashSet::new(), reclaim: Reclaim::new(), hello_sent: false, spins: n.spins, depth: n.depth, val_cap: n.val_cap })
     }
 
     /// Takes the frames that arrived, answers what the link answers, and returns the events (ops from the seat among them).
@@ -76,7 +83,7 @@ impl Peer {
             self.hello_sent = true;
         }
         if let Some(p) = self.params {
-            if self.side.is_none() && events.iter().any(|e| matches!(e, Event::Opened { version, .. } if *version >= V2)) { self.side = Some(Side::new(p, self.ctl.frame_limit(), V2, 0.0)); }
+            if self.side.is_none() && events.iter().any(|e| matches!(e, Event::Opened { version, .. } if *version >= V2)) { self.side = Some(Side::new(p, self.ctl.frame_limit(), V2, 0.0, self.pack.clone())); }
             if let Some(side) = self.side.as_mut() {
                 for e in &events { if let Event::Op(op) = e { side.on_op(op); } }
                 side.drive_now(&mut self.ctl, &mut self.link, !events.is_empty())?;
