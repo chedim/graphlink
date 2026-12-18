@@ -14,6 +14,11 @@ pub const V2: u32 = 2;
 /// offered next to 1 (and 2) by a client that wants a routed link and by a router. A link that did not agree on 3 ignores `seek`.
 pub const V3: u32 = 3;
 
+/// The peer pack a side says in its hello (docs/c1f-layers.md, "A peer pack"): its own pack's name and major version, and the packs (name, major) its pack imports. A link between a
+/// peer that imports a pack and the peer that owns it is refused when the majors differ.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PackInfo { pub name: String, pub major: u32, pub imports: Vec<(String, u32)> }
+
 /// Where a link wants to go: the namespace to reach (`ns`), a time-to-live spent one per router, and the routers already on the way (a router that sees its own name here refuses a loop).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Seek { pub ns: String, pub ttl: u32, pub path: Vec<String> }
@@ -38,7 +43,7 @@ pub enum ValBody { Props(J), Gone, Refused(String) }
 pub enum Op {
     /// `token`: the sender's credential (a JWT string), when the receiving side asks for one; omitted from the wire when there is none.
     /// `seek` (v3): the namespace the sender wants this link to reach, so a router can front it; omitted from the wire when there is none
-    Hello { ns: String, build: String, epoch: f64, have: BTreeMap<String, f64>, support: Vec<u32>, token: Option<String>, seek: Option<Seek> },
+    Hello { ns: String, build: String, epoch: f64, have: BTreeMap<String, f64>, support: Vec<u32>, token: Option<String>, seek: Option<Seek>, pack: Option<PackInfo> },
     Failed { support: Vec<u32>, why: String },
     Sub { target: Target, props: Option<Vec<String>>, limit: Option<u64> },
     Unsub { target: Target },
@@ -131,6 +136,21 @@ fn seek_of(m: &Map<String, J>, op: &str) -> Result<Option<Seek>, String> {
     };
     Ok(Some(Seek { ns, ttl, path }))
 }
+fn pack_of(m: &Map<String, J>, op: &str) -> Result<Option<PackInfo>, String> {
+    let Some(s) = m.get("pack") else { return Ok(None) };
+    let o = s.as_object().ok_or_else(|| format!("`{op}` `pack` is an object"))?;
+    let name = o.get("name").and_then(J::as_str).ok_or_else(|| format!("`{op}` `pack` needs `name` (a string)"))?.to_string();
+    let major = o.get("major").and_then(J::as_u64).and_then(|v| u32::try_from(v).ok()).ok_or_else(|| format!("`{op}` `pack` needs `major` (a small non-negative integer)"))?;
+    let mut imports = vec![];
+    for i in o.get("imports").and_then(J::as_array).map(Vec::as_slice).unwrap_or(&[]) {
+        let pair = i.as_array().filter(|a| a.len() == 2).ok_or_else(|| format!("`{op}` `pack` `imports` is a list of [name, major]"))?;
+        let n = pair[0].as_str().ok_or_else(|| format!("`{op}` `pack` `imports` names are strings"))?;
+        let v = pair[1].as_u64().and_then(|v| u32::try_from(v).ok()).ok_or_else(|| format!("`{op}` `pack` `imports` majors are small non-negative integers"))?;
+        imports.push((n.to_string(), v));
+    }
+    Ok(Some(PackInfo { name, major, imports }))
+}
+fn put_pack(m: &mut Map<String, J>, p: &PackInfo) { m.insert("pack".into(), json!({"name": p.name, "major": p.major, "imports": p.imports})); }
 fn put_seek(m: &mut Map<String, J>, s: &Seek) { m.insert("seek".into(), json!({"ns": s.ns, "ttl": s.ttl, "path": s.path})); }
 fn proposal(m: &Map<String, J>, op: &str) -> Result<Proposal, String> {
     match (m.get("transport"), m.get("encoding")) {
@@ -167,7 +187,7 @@ impl Op {
                 let support: Vec<u32> = m.get("support").and_then(J::as_array).map(|a| a.iter().filter_map(|x| x.as_u64().map(|x| x as u32)).collect()).unwrap_or_default();
                 if support.is_empty() { return Err("`hello` needs `support`, a non-empty list of versions".into()); }
                 let have = have(m, name)?;
-                Op::Hello { ns: text(m, name, "ns")?, build: text(m, name, "build")?, epoch: number(m, name, "epoch")?, have, support, token: m.get("token").and_then(J::as_str).map(str::to_string), seek: seek_of(m, name)? }
+                Op::Hello { ns: text(m, name, "ns")?, build: text(m, name, "build")?, epoch: number(m, name, "epoch")?, have, support, token: m.get("token").and_then(J::as_str).map(str::to_string), seek: seek_of(m, name)?, pack: pack_of(m, name)? }
             }
             "failed" => {
                 let support = m.get("support").and_then(J::as_array).map(|a| a.iter().filter_map(|x| x.as_u64().map(|x| x as u32)).collect()).ok_or("`failed` needs `support` (a list)")?;
@@ -252,7 +272,8 @@ impl Op {
         let mut m = Map::new();
         let op = |name: &str, m: &mut Map<String, J>| { let mut o = Map::new(); o.insert("op".into(), json!(name)); o.extend(std::mem::take(m)); J::Object(o) };
         match self {
-            Op::Hello { ns, build, epoch, have, support, token, seek } => {
+            Op::Hello { ns, build, epoch, have, support, token, seek, pack } => {
+                if let Some(p) = pack { put_pack(&mut m, p); }
                 if let Some(t) = token { m.insert("token".into(), json!(t)); }
                 if let Some(s) = seek { put_seek(&mut m, s); }
                 m.insert("ns".into(), json!(ns)); m.insert("build".into(), json!(build)); m.insert("epoch".into(), json!(epoch));

@@ -9,7 +9,7 @@ fn roundtrip(f: &Frame) -> Frame { Frame::decode(&f.encode()).expect("decodes") 
 #[test]
 fn a_frame_with_every_op_survives_encode_then_decode() {
     let f = Frame { v: VERSION, n: 7, ack: 4, ops: vec![
-        Op::Hello { ns: "kitchen".into(), build: "b1".into(), epoch: 3.0, have: BTreeMap::from([("kitchen::Lamp:desk".to_string(), 12.0)]), support: vec![1], token: None, seek: None },
+        Op::Hello { ns: "kitchen".into(), build: "b1".into(), epoch: 3.0, have: BTreeMap::from([("kitchen::Lamp:desk".to_string(), 12.0)]), support: vec![1], token: None, pack: None, seek: None },
         Op::Failed { support: vec![1, 2], why: "no common version".into() },
         Op::Sub { target: Target::Id("kitchen::Lamp:desk".into()), props: Some(vec!["power".into()]), limit: None },
         Op::Sub { target: Target::Prefix("kitchen::".into()), props: None, limit: Some(50) },
@@ -161,7 +161,7 @@ fn a_chunk_op_survives_encode_then_decode_and_has_its_wire_shape() {
 #[test]
 fn a_seek_in_a_hello_survives_and_has_its_wire_shape() {
     let seek = Seek { ns: "kitchen".into(), ttl: 8, path: vec!["r1".into(), "r2".into()] };
-    let f = Frame { v: V3, n: 1, ack: 0, ops: vec![Op::Hello { ns: "seat".into(), build: "b".into(), epoch: 1.0, have: BTreeMap::new(), support: vec![1, V3], token: None, seek: Some(seek) }] };
+    let f = Frame { v: V3, n: 1, ack: 0, ops: vec![Op::Hello { ns: "seat".into(), build: "b".into(), epoch: 1.0, have: BTreeMap::new(), support: vec![1, V3], token: None, pack: None, seek: Some(seek) }] };
     assert_eq!(roundtrip(&f), f);
     assert_eq!(f.encode()["ops"][0]["seek"], json!({"ns": "kitchen", "ttl": 8, "path": ["r1", "r2"]}));
     assert!(f.encode()["ops"][0].get("token").is_none(), "no token: none on the wire");

@@ -115,7 +115,7 @@ fn a_frame_in_a_version_not_negotiated_is_refused() {
 }
 
 fn hello_frame(n: u64, support: &[u32]) -> Frame {
-    Frame { v: 1, n, ack: 0, ops: vec![Op::Hello { ns: "peer".into(), build: "t".into(), epoch: 1.0, have: Default::default(), support: support.to_vec(), token: None, seek: None }] }
+    Frame { v: 1, n, ack: 0, ops: vec![Op::Hello { ns: "peer".into(), build: "t".into(), epoch: 1.0, have: Default::default(), support: support.to_vec(), token: None, pack: None, seek: None }] }
 }
 
 #[test]
@@ -183,9 +183,9 @@ fn a_hello_carries_the_token_its_link_was_given_and_the_peer_sees_it() {
 
 #[test]
 fn a_hello_with_a_token_survives_the_wire_and_a_hello_without_one_has_no_token_field() {
-    let with = Frame { v: 1, n: 1, ack: 0, ops: vec![Op::Hello { ns: "k".into(), build: "t".into(), epoch: 1.0, have: Default::default(), support: vec![1], token: Some("x.y.z".into()), seek: None }] };
+    let with = Frame { v: 1, n: 1, ack: 0, ops: vec![Op::Hello { ns: "k".into(), build: "t".into(), epoch: 1.0, have: Default::default(), support: vec![1], token: Some("x.y.z".into()), pack: None, seek: None }] };
     assert_eq!(Frame::decode(&with.encode()).unwrap(), with);
-    let without = Frame { ops: vec![Op::Hello { ns: "k".into(), build: "t".into(), epoch: 1.0, have: Default::default(), support: vec![1], token: None, seek: None }], ..with.clone() };
+    let without = Frame { ops: vec![Op::Hello { ns: "k".into(), build: "t".into(), epoch: 1.0, have: Default::default(), support: vec![1], token: None, pack: None, seek: None }], ..with.clone() };
     assert!(without.encode().to_string().find("token").is_none(), "{}", without.encode());
     assert_eq!(Frame::decode(&without.encode()).unwrap(), without);
 }
@@ -216,4 +216,49 @@ fn a_seek_is_ignored_on_a_link_that_did_not_agree_on_v3() {
     tb.send(&b.open()).unwrap();
     let eb = pump(&mut b, &mut tb);
     assert!(matches!(&eb[..], [Event::Opened { peer_seek: None, version: 1, .. }]), "a v1 link ignores seek: {eb:?}");
+}
+
+// ---- peer packs in the hello (docs/c1f-layers.md "A peer pack", docs/graph-link.md section 20) -------------------------------------------------------------------------------------
+
+use graphlink_core::frame::PackInfo;
+
+fn pack(name: &str, major: u32, imports: &[(&str, u32)]) -> PackInfo { PackInfo { name: name.into(), major, imports: imports.iter().map(|(n, m)| (n.to_string(), *m)).collect() } }
+fn open_packs(a: Option<PackInfo>, b: Option<PackInfo>) -> (Vec<Event>, Vec<Event>) {
+    let (mut ta, mut tb) = pipe();
+    let (mut la, mut lb) = (Link::new(me("seat", &[2])), Link::new(me("os", &[2])));
+    if let Some(p) = a { la = la.with_pack(p); }
+    if let Some(p) = b { lb = lb.with_pack(p); }
+    ta.send(&la.open()).unwrap();
+    tb.send(&lb.open()).unwrap();
+    (pump(&mut la, &mut ta), pump(&mut lb, &mut tb))
+}
+
+#[test]
+fn an_importer_and_an_owner_with_the_same_major_open_and_each_is_told_the_others_pack() {
+    let (ea, eb) = open_packs(Some(pack("seat", 1, &[("os", 2)])), Some(pack("os", 2, &[])));
+    assert!(matches!(&ea[..], [Event::Opened { peer_pack: Some(p), .. }] if p.name == "os" && p.major == 2), "{ea:?}");
+    assert!(matches!(&eb[..], [Event::Opened { peer_pack: Some(p), .. }] if p.name == "seat" && p.imports == vec![("os".to_string(), 2)]), "{eb:?}");
+}
+
+#[test]
+fn an_importer_of_another_major_is_refused_by_both_sides_before_a_value_moves() {
+    let (ea, eb) = open_packs(Some(pack("seat", 1, &[("os", 1)])), Some(pack("os", 2, &[])));
+    for (who, e) in [("importer", &ea), ("owner", &eb)] {
+        assert!(matches!(&e[..], [Event::Failed { why }] if why.contains("os") && why.contains("major")), "{who}: {e:?}");
+    }
+}
+
+#[test]
+fn a_peer_that_names_no_pack_is_not_checked() {
+    let (ea, eb) = open_packs(Some(pack("seat", 1, &[("os", 1)])), None);
+    assert!(matches!(&ea[..], [Event::Opened { peer_pack: None, .. }]), "{ea:?}");
+    assert!(matches!(&eb[..], [Event::Opened { .. }]), "{eb:?}");
+}
+
+#[test]
+fn a_hello_with_a_pack_survives_encode_then_decode() {
+    let mut l = Link::new(me("seat", &[2])).with_pack(pack("seat", 1, &[("os", 2), ("head", 1)]));
+    let f = l.open();
+    assert_eq!(Frame::decode(&f.encode()).unwrap(), f);
+    assert_eq!(f.encode()["ops"][0]["pack"], serde_json::json!({"name": "seat", "major": 1, "imports": [["os", 2], ["head", 1]]}));
 }
