@@ -100,7 +100,11 @@ impl Owner {
         let mut out = vec![];
         let mut bytes = pending_bytes;
         while bytes < self.limits.queue_bytes && link.outstanding() < self.limits.window {
-            let frames_ops: Vec<Vec<Op>> = if let Some(c) = self.chunks.pop_front() { vec![vec![c]] }
+            let frames_ops: Vec<Vec<Op>> = if let Some(mut c) = self.chunks.pop_front() {
+                    // the pieces of a value belong to the group being sent
+                    if let (Op::Chunk { t: slot, .. }, Some((t, _))) = (&mut c, self.groups.front()) { *slot = Some(*t); }
+                    vec![vec![c]]
+                }
                 else if let Some((t, set)) = self.groups.front_mut() {
                     let t = *t;
                     match set.pop_first() {
@@ -108,7 +112,7 @@ impl Owner {
                             self.started = true;
                             let mut ops = self.entity_ops(state, &eid);
                             for o in ops.iter_mut().flatten() { if let Op::Val { t: slot, .. } = o { *slot = Some(t); } }
-                            self.open |= !ops.is_empty();
+                            self.open |= !ops.is_empty() || !self.chunks.is_empty();   // a group made only of the pieces of a big value still ends
                             // the last entity of the group carries its `end` when no piece of a chunked value is still to come
                             if self.open && self.chunks.is_empty() && self.groups.front().map_or(false, |g| g.1.is_empty()) {
                                 if let Some(last) = ops.last_mut() { last.push(Op::End { t }); self.groups.pop_front(); self.started = false; self.open = false; }
@@ -172,14 +176,14 @@ impl Owner {
             let mut n = piece.min(chars.len() - at);
             loop {
                 let s: String = chars[at..at + n].iter().collect();
-                let probe = Op::Chunk { id: eid.into(), r, prop: prop.into(), gen, part: 99_999, of: 100_000, data: s.clone() };
+                let probe = Op::Chunk { id: eid.into(), r, t: None, prop: prop.into(), gen, part: 99_999, of: 100_000, data: s.clone() };
                 if FRAME_OVERHEAD + probe.encode().to_string().len() <= self.limits.frame_limit || n == 1 { parts.push(s); break; }
                 n = (n / 2).max(1); piece = piece.min(n);
             }
             at += n;
         }
         let of = parts.len() as u32;
-        for (i, data) in parts.into_iter().enumerate() { self.chunks.push_back(Op::Chunk { id: eid.into(), r, prop: prop.into(), gen, part: i as u32, of, data }); }
+        for (i, data) in parts.into_iter().enumerate() { self.chunks.push_back(Op::Chunk { id: eid.into(), r, t: None, prop: prop.into(), gen, part: i as u32, of, data }); }
     }
 
     /// The stalled-reader rule, on the caller's clock: with frames outstanding and the peer's `ack` not advancing for `stall_s`, the `bye {overloaded}` frame to send (the link is closed;

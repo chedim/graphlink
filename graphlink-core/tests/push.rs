@@ -215,3 +215,35 @@ fn a_reader_that_does_not_keep_up_costs_one_entry_per_entity_not_one_per_round()
     deliver(&frames, &mut rl, &mut rep);
     assert_eq!(rep.get("o::A:1").unwrap().props["v"], json!(1_000));
 }
+
+#[test]
+fn a_chunked_value_applies_with_its_group_not_before() {
+    let (mut ol, mut rl) = connect();
+    let mut w = World::default();
+    w.set("o::A:1", "v", json!(0)); w.set("o::B:1", "text", json!("y".repeat(5_000))); w.export("o::A:1"); w.export("o::B:1");
+    let mut owner = Owner::new(limits(600), 2, 0.0);
+    owner.join(&w);
+    let frames = pump_all(&mut owner, &w, &mut ol);
+    assert!(ops(&frames).iter().any(|o| matches!(o, Op::Chunk { t: Some(0), .. })), "the pieces carry the round");
+    let mut rep = replica();
+    let (head, tail) = frames.split_at(frames.len() - 1);
+    deliver(head, &mut rl, &mut rep);
+    assert!(rep.get("o::B:1").is_none() && rep.get("o::A:1").is_none(), "nothing of the group shows, the whole value included");
+    deliver(tail, &mut rl, &mut rep);
+    assert_eq!(rep.get("o::B:1").unwrap().props["text"].as_str().unwrap().len(), 5_000);
+    assert_eq!(rep.get("o::A:1").unwrap().props["v"], json!(0));
+}
+
+#[test]
+fn a_group_made_only_of_the_pieces_of_a_big_value_still_ends() {
+    let (mut ol, mut rl) = connect();
+    let mut w = World::default();
+    w.set("o::B:1", "text", json!("y".repeat(5_000))); w.export("o::B:1");
+    let mut owner = Owner::new(limits(600), 2, 0.0);
+    owner.join(&w);
+    let frames = pump_all(&mut owner, &w, &mut ol);
+    assert!(matches!(ops(&frames).last(), Some(Op::End { t: 0 })), "the end follows the last piece");
+    let mut rep = replica();
+    deliver(&frames, &mut rl, &mut rep);
+    assert_eq!(rep.get("o::B:1").unwrap().props["text"].as_str().unwrap().len(), 5_000);
+}
