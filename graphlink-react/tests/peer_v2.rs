@@ -93,17 +93,14 @@ fn against_a_v2_seat_with_no_cell_table_it_publishes_events_for_what_was_subscri
 }
 
 #[test]
-fn a_burst_of_changes_to_one_entity_is_one_event_and_nothing_is_sent_before_the_seat_subscribes() {
+fn a_burst_of_changes_to_one_entity_is_one_event_pushed_with_no_subscription() {
     let mut seat = Seat::start("d", vec![1, 2], false);
     let mut peer = seat.peer(Some(params()));
     open(&mut seat, &mut peer);
     for i in 0..500 { peer.publish("mind::Doc:1", "n", &json!(i)).unwrap(); }
     peer.poll().unwrap();
-    assert_eq!(seat.take().2, 0, "no subscription, no op");
-    seat.sub("mind::");
-    peer.poll().unwrap();
     let (_, _, ops) = seat.take();
-    assert_eq!(ops, 1, "500 changes of one entity went as one val");
+    assert_eq!(ops, 2, "500 changes of one entity went as one val and the end of its round, with no subscription");
     assert_eq!(seat.replica.get("mind::Doc:1").unwrap().props["n"], json!(499));
 }
 
@@ -142,7 +139,8 @@ fn the_four_options_are_all_or_none_and_a_missing_one_is_named() {
 struct World { ents: BTreeMap<String, (f64, Map<String, J>)> }
 impl State for World {
     fn entity(&self, eid: &str) -> Option<(f64, Map<String, J>)> { self.ents.get(eid).cloned() }
-    fn ids_under(&self, prefix: &str) -> Vec<String> { self.ents.keys().filter(|k| k.starts_with(prefix)).cloned().collect() }
+    fn is_exported(&self, _eid: &str) -> bool { true }
+    fn exported_ids(&self) -> Vec<String> { self.ents.keys().cloned().collect() }
 }
 
 #[test]
@@ -154,7 +152,7 @@ fn what_the_seat_sends_is_read_from_the_replica_and_the_peer_acknowledges_it() {
     let mut m = Map::new(); m.insert("server".into(), json!("x")); m.insert("n".into(), json!(3));
     w.ents.insert("membrane::Req:1".into(), (1.0, m));
     let mut owner = Owner::new(OwnerLimits { queue_bytes: 8_192, window: 1_000, stall_s: 60.0, frame_limit: seat.ctl.frame_limit() }, 2, 0.0);
-    owner.sub(Target::Prefix("membrane::".into()), None, &w);
+    owner.join(&w);
     for f in owner.pump(&w, &mut seat.link, 0, 0.0) { seat.ctl.send(&f).unwrap(); }
     assert!(seat.link.unacked() > 0);
     peer.poll().unwrap();

@@ -85,7 +85,7 @@ fn val(id: &str, node: &Node, props: Option<&Vec<String>>, rid: Option<String>) 
         None => J::Object(node.props.clone()),
         Some(ps) => J::Object(node.props.iter().filter(|(k, _)| ps.contains(k)).map(|(k, v)| (k.clone(), v.clone())).collect()),
     };
-    Op::Val { id: id.to_string(), r: node.r, rid, body: ValBody::Props(body) }
+    Op::Val { id: id.to_string(), r: node.r, t: None, rid, body: ValBody::Props(body) }
 }
 
 fn serve(args: &[String]) {
@@ -147,7 +147,7 @@ fn serve(args: &[String]) {
                         Op::Unsub { target } => c.subs.retain(|t| *t != target),
                         Op::Read { id, props, rid } => out.push(match nodes.get(&id) {
                             Some(n) => val(&id, n, Some(&props), Some(rid)),
-                            None => Op::Val { id, r: 0.0, rid: Some(rid), body: ValBody::Gone },
+                            None => Op::Val { id, r: 0.0, t: None, rid: Some(rid), body: ValBody::Gone },
                         }),
                         Op::Wr { wid, id, prop, value } => match nodes.get_mut(&id) {
                             Some(n) => { n.props.insert(prop, value); n.r += 1.0; changed.push(id); out.push(Op::Res { wid, refused: None }); }

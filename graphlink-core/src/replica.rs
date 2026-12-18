@@ -1,10 +1,10 @@
-//! Protocol v2, the reader's side (docs/events-v2.md): a replica in the reader's own memory of ONLY what it subscribed to, fed by `val` events; transparent reassembly of `chunk`s
-//! with a bound the owner of this end declares. Sans-I/O: `apply` takes an op and says what changed. An `unsub` frees what it names; a resync drops half-received values.
+//! Protocol v2, the reader's side (docs/events-v2.md): a replica in the reader's own memory of what the other side exports, fed by `val` events (held per round until the round's `end`); transparent reassembly of `chunk`s
+//! with a bound the owner of this end declares. Sans-I/O: `apply` takes an op and says what changed. a resync drops half-received values.
 use std::collections::BTreeMap;
 
 use serde_json::Value as J;
 
-use crate::frame::{Op, Target, ValBody};
+use crate::frame::{Op, ValBody};
 
 /// What the owner of this end declares: no default.
 #[derive(Clone, Copy, Debug)]
@@ -23,10 +23,14 @@ pub enum Change { Value { eid: String, props: Vec<String> }, Gone { eid: String 
 
 struct Partial { gen: u64, r: f64, of: u32, next: u32, buf: String }
 
-pub struct Replica { limits: ReaderLimits, ents: BTreeMap<String, Entity>, partial: BTreeMap<(String, String), Partial>, partial_bytes: usize, newest_gen: BTreeMap<(String, String), u64> }
+/// What a read of a foreign entity sees: nothing has come yet (`Pending`), the owner's state is in and has no such entity (`Absent`), or its value.
+#[derive(Debug)]
+pub enum Seen<'a> { Pending, Absent, Value(&'a Entity) }
+
+pub struct Replica { held: BTreeMap<u64, Vec<Op>>, synced: bool, limits: ReaderLimits, ents: BTreeMap<String, Entity>, partial: BTreeMap<(String, String), Partial>, partial_bytes: usize, newest_gen: BTreeMap<(String, String), u64> }
 
 impl Replica {
-    pub fn new(limits: ReaderLimits) -> Replica { Replica { limits, ents: BTreeMap::new(), partial: BTreeMap::new(), partial_bytes: 0, newest_gen: BTreeMap::new() } }
+    pub fn new(limits: ReaderLimits) -> Replica { Replica { held: BTreeMap::new(), synced: false, limits, ents: BTreeMap::new(), partial: BTreeMap::new(), partial_bytes: 0, newest_gen: BTreeMap::new() } }
 
     pub fn get(&self, eid: &str) -> Option<&Entity> { self.ents.get(eid) }
 
@@ -42,17 +46,32 @@ impl Replica {
     pub fn len(&self) -> usize { self.ents.len() }
     pub fn is_empty(&self) -> bool { self.ents.is_empty() }
 
-    /// Apply `val` and `chunk`; any other op changes nothing here.
+    /// A read of a foreign entity: a replica read, never a subscription.
+    pub fn read(&self, eid: &str) -> Seen<'_> {
+        match self.ents.get(eid) { Some(e) => Seen::Value(e), None if self.synced => Seen::Absent, None => Seen::Pending }
+    }
+
+    /// Apply `val` and `chunk`; any other op changes nothing here. A `val` of a round is held until that round's `end`, which applies the group whole.
     pub fn apply(&mut self, op: &Op) -> Vec<Change> {
         match op {
-            Op::Val { id, r, body, .. } => match body {
-                ValBody::Props(J::Object(m)) => { let props: Vec<String> = m.keys().cloned().collect(); self.merge(id, *r, m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()); vec![Change::Value { eid: id.clone(), props }] }
-                ValBody::Props(_) => vec![],
-                ValBody::Gone => { self.drop_entity(id); vec![Change::Gone { eid: id.clone() }] }
-                ValBody::Refused(why) => { self.ents.entry(id.clone()).or_default().refused = Some(why.clone()); vec![Change::Refused { eid: id.clone(), why: why.clone() }] }
-            },
+            Op::Val { t: Some(t), .. } => { self.held.entry(*t).or_default().push(op.clone()); vec![] }
+            Op::End { t } => {
+                self.synced = true;
+                let group = self.held.remove(t).unwrap_or_default();
+                group.iter().flat_map(|o| match o { Op::Val { id, r, body, .. } => self.val(id, *r, body), _ => vec![] }).collect()
+            }
+            Op::Val { id, r, body, .. } => self.val(id, *r, body),
             Op::Chunk { id, r, prop, gen, part, of, data } => self.chunk(id, *r, prop, *gen, *part, *of, data),
             _ => vec![],
+        }
+    }
+
+    fn val(&mut self, id: &String, r: f64, body: &ValBody) -> Vec<Change> {
+        match body {
+            ValBody::Props(J::Object(m)) => { let props: Vec<String> = m.keys().cloned().collect(); self.merge(id, r, m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()); vec![Change::Value { eid: id.clone(), props }] }
+            ValBody::Props(_) => vec![],
+            ValBody::Gone => { self.drop_entity(id); vec![Change::Gone { eid: id.clone() }] }
+            ValBody::Refused(why) => { self.ents.entry(id.clone()).or_default().refused = Some(why.clone()); vec![Change::Refused { eid: id.clone(), why: why.clone() }] }
         }
     }
 
@@ -99,15 +118,6 @@ impl Replica {
         }
     }
 
-    /// Free what an `unsub` names (the entity, or every entity under the prefix) and any half-received value of it.
-    pub fn unsub(&mut self, target: &Target) {
-        let hit = |k: &str| match target { Target::Id(i) => k == i, Target::Prefix(p) => k.starts_with(p.as_str()) };
-        self.ents.retain(|k, _| !hit(k));
-        let keys: Vec<_> = self.partial.keys().filter(|k| hit(&k.0)).cloned().collect();
-        for k in keys { self.drop_partial(&k); }
-        self.newest_gen.retain(|k, _| !hit(&k.0));
-    }
-
-    /// A resync (a new link, a changed epoch): what was half received is dropped; the owner replays current values.
-    pub fn resync(&mut self) { self.partial.clear(); self.partial_bytes = 0; }
+    /// A resync (a new link, a changed epoch): what was half received (a value in pieces, a group without its `end`) is dropped; the owner replays current values.
+    pub fn resync(&mut self) { self.partial.clear(); self.partial_bytes = 0; self.held.clear(); self.synced = false; }
 }

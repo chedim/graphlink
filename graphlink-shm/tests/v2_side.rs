@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use graphlink_core::coalesce::{Owner, OwnerLimits, State};
-use graphlink_core::frame::{Op, Target};
+use graphlink_core::frame::Op;
 use graphlink_core::link::{Event, Link, Me};
 use graphlink_core::replica::{ReaderLimits, Replica};
 use graphlink_core::transport::Transport;
@@ -55,10 +55,10 @@ impl Rig {
 }
 
 #[test]
-fn what_the_seat_subscribed_to_is_published_as_events_and_a_burst_of_changes_is_coalesced() {
+fn what_the_peer_publishes_goes_as_events_and_a_burst_of_changes_is_coalesced() {
     let mut r = rig("burst");
     let mut side = Side::new(params(), r.peer_ring.frame_limit(), 2, 0.0);
-    r.seat_says(vec![Op::Sub { target: Target::Prefix("p::".into()), props: None, limit: None }]);
+    r.seat_says(vec![]);
     r.peer_turn(&mut side, 0.0).unwrap();
     for i in 0..1_000 { side.publish("p::Doc:1", "n", &json!(i)); side.publish("p::Doc:2", "n", &json!(i)); }
     r.peer_turn(&mut side, 0.1).unwrap();
@@ -69,23 +69,20 @@ fn what_the_seat_subscribed_to_is_published_as_events_and_a_burst_of_changes_is_
 }
 
 #[test]
-fn nothing_is_published_for_what_the_seat_did_not_subscribe_to() {
+fn what_the_peer_publishes_is_pushed_with_no_subscription() {
     let mut r = rig("nosub");
     let mut side = Side::new(params(), r.peer_ring.frame_limit(), 2, 0.0);
     side.publish("p::Doc:1", "n", &json!(1));
     r.peer_turn(&mut side, 0.0).unwrap();
-    assert_eq!(r.seat_takes().1, 0, "no subscription, no frame with ops");
-    r.seat_says(vec![Op::Sub { target: Target::Id("p::Doc:1".into()), props: None, limit: None }]);
-    r.peer_turn(&mut side, 0.1).unwrap();
     r.seat_takes();
-    assert_eq!(r.replica.get("p::Doc:1").unwrap().props["n"], json!(1), "subscribing sends the current value");
+    assert_eq!(r.replica.get("p::Doc:1").unwrap().props["n"], json!(1), "the seat never subscribed");
 }
 
 #[test]
 fn a_retired_entity_is_told_gone_and_forgotten() {
     let mut r = rig("gone");
     let mut side = Side::new(params(), r.peer_ring.frame_limit(), 2, 0.0);
-    r.seat_says(vec![Op::Sub { target: Target::Prefix("p::".into()), props: None, limit: None }]);
+    r.seat_says(vec![]);
     side.publish("p::Doc:1", "n", &json!(1));
     r.peer_turn(&mut side, 0.0).unwrap(); r.seat_takes();
     assert!(r.replica.get("p::Doc:1").is_some());
@@ -99,7 +96,8 @@ fn a_retired_entity_is_told_gone_and_forgotten() {
 struct World { ents: BTreeMap<String, (f64, Map<String, J>)>, rev: f64 }
 impl State for World {
     fn entity(&self, eid: &str) -> Option<(f64, Map<String, J>)> { self.ents.get(eid).cloned() }
-    fn ids_under(&self, prefix: &str) -> Vec<String> { self.ents.keys().filter(|k| k.starts_with(prefix)).cloned().collect() }
+    fn is_exported(&self, _eid: &str) -> bool { true }
+    fn exported_ids(&self) -> Vec<String> { self.ents.keys().cloned().collect() }
 }
 
 #[test]
@@ -109,7 +107,7 @@ fn what_the_seat_sends_is_read_from_the_replica_and_an_ack_is_sent_with_nothing_
     let mut w = World::default();
     w.rev += 1.0; let mut m = Map::new(); m.insert("text".into(), json!("hello")); m.insert("sent_by".into(), json!("a")); w.ents.insert("membrane::Chat:1".into(), (w.rev, m));
     let mut owner = Owner::new(OwnerLimits { queue_bytes: 4_096, window: 1_000, stall_s: 60.0, frame_limit: r.seat_ring.frame_limit() }, 2, 0.0);
-    owner.sub(Target::Prefix("membrane::".into()), None, &w);
+    owner.join(&w);
     for f in owner.pump(&w, &mut r.seat, 0, 0.0) { r.seat_ring.send(&f).unwrap(); }
     assert!(r.seat.unacked() > 0);
     r.peer_turn(&mut side, 0.0).unwrap();
@@ -138,14 +136,14 @@ fn ack_only_idle_then_published_data_works_with_small_and_normal_windows() {
     for window in [1, 64] {
         let mut r = rig(&format!("idle{window}"));
         let mut side = Side::new(V2Params { window, stall_s: 5.0, ..params() }, r.peer_ring.frame_limit(), 2, 0.0);
-        r.seat_says(vec![Op::Sub { target: Target::Prefix("p::".into()), props: None, limit: None }]);
+        r.seat_says(vec![]);
         r.peer_turn(&mut side, 0.0).unwrap();
         assert_eq!(r.seat_takes(), (1, 0, 0));
         r.peer_turn(&mut side, 10.0).unwrap();
         assert_eq!(r.seat_takes(), (0, 0, 0));
         side.publish("p::Doc:1", "n", &json!(1));
         r.peer_turn(&mut side, 11.0).unwrap();
-        assert_eq!(r.seat_takes(), (1, 1, 1));
+        assert_eq!(r.seat_takes(), (1, 1, 2), "the val and the end of its round");
         assert_eq!(r.replica.get("p::Doc:1").unwrap().props["n"], json!(1));
         r.seat_says(vec![]);
         r.peer_turn(&mut side, 12.0).unwrap();
@@ -159,7 +157,7 @@ fn ack_only_idle_then_published_data_works_with_small_and_normal_windows() {
 fn a_seat_that_stops_acknowledging_is_dropped_as_overloaded_after_stall_s() {
     let mut r = rig("stall");
     let mut side = Side::new(V2Params { stall_s: 5.0, ..params() }, r.peer_ring.frame_limit(), 2, 0.0);
-    r.seat_says(vec![Op::Sub { target: Target::Prefix("p::".into()), props: None, limit: None }]);
+    r.seat_says(vec![]);
     r.peer_turn(&mut side, 0.0).unwrap();
     side.publish("p::Doc:1", "n", &json!(1));
     r.peer_turn(&mut side, 1.0).unwrap();          // a frame is out and the seat never takes it
@@ -193,7 +191,7 @@ fn a_resync_from_the_seat_sends_only_what_differs() {
     let mut r = rig("resync");
     let mut side = Side::new(params(), r.peer_ring.frame_limit(), 2, 0.0);
     side.publish("p::A:1", "n", &json!(1)); side.publish("p::A:2", "n", &json!(2));
-    r.seat_says(vec![Op::Sub { target: Target::Prefix("p::".into()), props: None, limit: None }]);
+    r.seat_says(vec![]);
     r.peer_turn(&mut side, 0.0).unwrap(); r.seat_takes();
     let have = r.replica.have();
     assert_eq!(have.len(), 2);
@@ -202,5 +200,5 @@ fn a_resync_from_the_seat_sends_only_what_differs() {
     r.peer_turn(&mut side, 0.2).unwrap();
     let (_, _, ops) = r.seat_takes();
     assert_eq!(r.replica.get("p::A:2").unwrap().props["n"], json!(22), "the entity that changed was sent again");
-    assert_eq!(ops, 1, "and only that one: the entity the seat already had was not sent");
+    assert_eq!(ops, 2, "and only that one (its val and the end of its round): the entity the seat already had was not sent");
 }

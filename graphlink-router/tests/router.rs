@@ -25,7 +25,7 @@ fn val(id: &str, props: &BTreeMap<String, J>, want: Option<&Vec<String>>, rid: O
         None => props.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
         Some(ws) => props.iter().filter(|(k, _)| ws.contains(k)).map(|(k, v)| (k.clone(), v.clone())).collect(),
     };
-    Op::Val { id: id.to_string(), r: 1.0, rid, body: ValBody::Props(J::Object(body)) }
+    Op::Val { id: id.to_string(), r: 1.0, t: None, rid, body: ValBody::Props(J::Object(body)) }
 }
 
 struct Owner { addr: String }
@@ -54,7 +54,7 @@ fn owner(ns: &str, nodes: Vec<(&str, &str, J)>) -> Owner {
                             Op::Sub { target, props, .. } => for (id, ps) in &map { if hits(&target, id) { out.push(val(id, ps, props.as_ref(), None)); } },
                             Op::Read { id, props, rid } => out.push(match map.get(&id) {
                                 Some(ps) => val(&id, ps, Some(&props), Some(rid)),
-                                None => Op::Val { id, r: 0.0, rid: Some(rid), body: ValBody::Gone },
+                                None => Op::Val { id, r: 0.0, t: None, rid: Some(rid), body: ValBody::Gone },
                             }),
                             Op::Wr { wid, id, prop, value } => match map.get_mut(&id) {
                                 Some(ps) => { ps.insert(prop, value); out.push(Op::Res { wid, refused: None }); }
