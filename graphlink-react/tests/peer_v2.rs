@@ -3,11 +3,10 @@
 //! that stops acknowledging ends the loop as `overloaded`. The test plays the seat over the real rings (no tests/common: the seat here may make no cell table, as a v2 seat will).
 use graphlink_react::peer::{Numbers, Peer};
 use graphlink_core::coalesce::{Owner, OwnerLimits, State};
-use graphlink_core::frame::{Op, Target};
 use graphlink_core::link::{Event, Link, Me};
 use graphlink_core::replica::{ReaderLimits, Replica};
 use graphlink_core::transport::Transport;
-use graphlink_shm::cells::{Cells, CellsReader};
+use graphlink_shm::cells::Cells;
 use graphlink_shm::v2::V2Params;
 use graphlink_shm::{remove_region, Shm};
 use serde_json::{json, Map, Value as J};
@@ -16,7 +15,6 @@ use std::collections::BTreeMap;
 const NUMBERS: Numbers = Numbers { slots: 128, key_cap: 128, val_cap: 4096, epoch: 1, spins: 1_000_000, depth: 32 };
 const NS: &str = "mind";
 fn params() -> V2Params { V2Params { queue_bytes: 8_192, window: 1_000, stall_s: 60.0, reassembly_bytes: 1_000_000 } }
-fn key(eid: &str, prop: &str) -> String { format!("{eid}\u{1}{prop}") }
 
 struct Seat { name: String, ctl: Shm, _table: Option<Cells>, link: Link, replica: Replica }
 impl Seat {
@@ -42,8 +40,6 @@ impl Seat {
         }
         (frames, with_ops, ops)
     }
-    fn say(&mut self, ops: Vec<Op>) { let f = self.link.send(ops).unwrap(); self.ctl.send(&f).unwrap(); }
-    fn sub(&mut self, prefix: &str) { self.say(vec![Op::Sub { target: Target::Prefix(prefix.into()), props: None, limit: None }]); }
 }
 impl Drop for Seat { fn drop(&mut self) { for r in ["ctl", "sc", "pc"] { let _ = remove_region(&format!("/gl-{}-{r}", self.name)); } } }
 
@@ -62,49 +58,6 @@ fn without_the_four_numbers_the_peer_speaks_version_1_even_to_a_seat_that_speaks
 }
 
 #[test]
-fn a_v2_capable_peer_falls_back_to_the_cell_table_against_a_seat_that_speaks_only_1() {
-    let mut seat = Seat::start("b", vec![1], true);
-    let mut peer = seat.peer(Some(params()));
-    open(&mut seat, &mut peer);
-    assert_eq!((peer.version(), peer.speaks_v2()), (1, false));
-    peer.publish("mind::Doc:1", "n", &json!(7)).unwrap();
-    let r = CellsReader::attach(format!("/gl-{}-pc", seat.name)).unwrap();
-    assert_eq!(r.get(&key("mind::Doc:1", "n"), 1_000_000, 32).unwrap().expect("the cell").value, json!(7), "version 1 still writes cells");
-}
-
-#[test]
-fn against_a_v2_seat_with_no_cell_table_it_publishes_events_for_what_was_subscribed_and_writes_no_cell() {
-    let mut seat = Seat::start("c", vec![1, 2], false);
-    let mut peer = seat.peer(Some(params()));
-    open(&mut seat, &mut peer);
-    assert_eq!((peer.version(), peer.speaks_v2()), (2, true));
-    seat.sub("mind::");
-    peer.poll().unwrap();
-    peer.publish("mind::Doc:1", "n", &json!(7)).unwrap();
-    peer.publish("mind::Other:1", "n", &json!(8)).unwrap();
-    peer.poll().unwrap(); seat.take();
-    assert_eq!(seat.replica.get("mind::Doc:1").unwrap().props["n"], json!(7), "the event arrived");
-    let r = CellsReader::attach(format!("/gl-{}-pc", seat.name)).unwrap();
-    assert!(r.get(&key("mind::Doc:1", "n"), 1_000_000, 32).unwrap().is_none(), "and no cell was written");
-    peer.retire("mind::Doc:1").unwrap();
-
-    peer.poll().unwrap(); seat.take();
-    assert!(seat.replica.get("mind::Doc:1").is_none(), "gone reached the seat");
-}
-
-#[test]
-fn a_burst_of_changes_to_one_entity_is_one_event_pushed_with_no_subscription() {
-    let mut seat = Seat::start("d", vec![1, 2], false);
-    let mut peer = seat.peer(Some(params()));
-    open(&mut seat, &mut peer);
-    for i in 0..500 { peer.publish("mind::Doc:1", "n", &json!(i)).unwrap(); }
-    peer.poll().unwrap();
-    let (_, _, ops) = seat.take();
-    assert_eq!(ops, 2, "500 changes of one entity went as one val and the end of its round, with no subscription");
-    assert_eq!(seat.replica.get("mind::Doc:1").unwrap().props["n"], json!(499));
-}
-
-#[test]
 fn a_v2_peer_sends_no_subscription_the_seat_pushes_what_it_exports() {
     let mut seat = Seat::start("nosub", vec![1, 2], false);
     let mut peer = seat.peer(Some(params()));
@@ -112,20 +65,6 @@ fn a_v2_peer_sends_no_subscription_the_seat_pushes_what_it_exports() {
     peer.subscribe(graphlink_core::frame::Target::Prefix("membrane::".into()), None).unwrap();
     peer.poll().unwrap();
     assert_eq!(seat.take().2, 0, "no `sub` went to the seat on a v2 link");
-}
-
-#[test]
-fn a_seat_that_stops_acknowledging_ends_the_loop_as_overloaded() {
-    let mut seat = Seat::start("e", vec![1, 2], false);
-    let mut peer = seat.peer(Some(V2Params { stall_s: 0.05, ..params() }));
-    open(&mut seat, &mut peer);
-    seat.sub("mind::");
-    peer.poll().unwrap();
-    peer.publish("mind::Doc:1", "n", &json!(1)).unwrap();
-    peer.poll().unwrap();                       // a frame is out and the seat takes nothing
-    std::thread::sleep(std::time::Duration::from_millis(150));
-    let e = peer.poll().unwrap_err();
-    assert!(e.contains("overloaded"), "{e}");
 }
 
 #[test]

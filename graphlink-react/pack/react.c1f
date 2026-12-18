@@ -1,0 +1,4 @@
+PACK react 1
+NS react
+-- THE MIND AS A PEER (docs/messenger.md): it reads the seat's chat and settings and writes back through the seat's door; it owns no entity of its own.
+IMPORT seat_mind 1

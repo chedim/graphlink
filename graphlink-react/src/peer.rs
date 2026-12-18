@@ -3,13 +3,13 @@
 //! makes its own cell table `/gl-<name>-pc` (it is the only writer; the seat maps it read-only) and reads the seat's cells it subscribed to.
 //! Sans-I/O like the library: `poll` is called by whoever owns the thread; nothing here blocks or starts a thread.
 use graphlink_core::frame::{Op, Target, V2, VERSION};
+use graphlink_core::pack::{parse_header, Header};
 use graphlink_core::link::{Event, Link, Me};
 use graphlink_core::transport::Transport;
 use graphlink_shm::cells::{CellState, Cells, CellsReader, Reclaim};
 use graphlink_shm::v2::{Side, V2Params};
 use graphlink_shm::Shm;
 use serde_json::Value as J;
-use std::collections::{HashMap, HashSet};
 
 /// What a cell of the seat's table says: its value, that it is not there (yet, or gone), or that the seat's table could not store the value and why (a `Refused` cell).
 #[derive(Clone, Debug, PartialEq)]
@@ -20,6 +20,8 @@ pub enum Seen { Live(J), Absent, Refused(String) }
 pub struct Numbers { pub slots: u64, pub key_cap: u32, pub val_cap: u32, pub epoch: u64, pub spins: u64, pub depth: usize }
 
 pub struct Peer {
+    /// this peer\'s pack: what it exports
+    pack: Header,
     ctl: Shm,
     link: Link,
     own: Cells,
@@ -29,9 +31,6 @@ pub struct Peer {
     params: Option<V2Params>,
     /// the v2 side, once the link has agreed version 2
     side: Option<Side>,
-    revs: HashMap<String, f64>,
-    /// the nodes this peer has made a cell for (the node's own cell, which tells the seat's driver the node exists)
-    nodes: HashSet<String>,
     reclaim: Reclaim,
     hello_sent: bool,
     spins: u64,
@@ -41,6 +40,9 @@ pub struct Peer {
 
 /// A cell's key: the node id, U+0001, the prop (`docs/graph-link.md`).
 fn cell_key(eid: &str, prop: &str) -> String { format!("{eid}\u{1}{prop}") }
+
+/// The pack this peer ships with (`pack/react.c1f`).
+const PACK: &str = include_str!("../pack/react.c1f");
 
 impl Peer {
     /// The token the seat made for this peer; it goes in the hello (the seat refuses a hello without one).
@@ -56,9 +58,10 @@ impl Peer {
         let _ = graphlink_shm::remove_region(&format!("/gl-{name}-pc"));   // an old table of a peer that died
         let own = Cells::create(format!("/gl-{name}-pc"), n.slots, n.key_cap, n.val_cap, n.epoch)?;
         let seat = if v2.is_some() { CellsReader::attach(format!("/gl-{name}-sc")).ok() } else { Some(CellsReader::attach(format!("/gl-{name}-sc"))?) };
-        let mut link = Link::new(Me { ns: ns.into(), build: format!("graphlink-react {}", env!("CARGO_PKG_VERSION")), epoch: n.epoch as f64, support: vec![VERSION], initiator: false });
+        let pack = parse_header(PACK).expect("the pack shipped with this peer");
+        let mut link = Link::new(Me { ns: ns.into(), build: format!("graphlink-react {}", env!("CARGO_PKG_VERSION")), epoch: n.epoch as f64, support: vec![VERSION], initiator: false }).with_pack(pack.info());
         if v2.is_some() { link.offer(vec![VERSION, V2]); }
-        Ok(Peer { ctl, link, own, seat, params: v2, side: None, revs: HashMap::new(), nodes: HashSet::new(), reclaim: Reclaim::new(), hello_sent: false, spins: n.spins, depth: n.depth, val_cap: n.val_cap })
+        Ok(Peer { ctl, link, pack, own, seat, params: v2, side: None, reclaim: Reclaim::new(), hello_sent: false, spins: n.spins, depth: n.depth, val_cap: n.val_cap })
     }
 
     /// Takes the frames that arrived, answers what the link answers, and returns the events (ops from the seat among them).
@@ -76,7 +79,7 @@ impl Peer {
             self.hello_sent = true;
         }
         if let Some(p) = self.params {
-            if self.side.is_none() && events.iter().any(|e| matches!(e, Event::Opened { version, .. } if *version >= V2)) { self.side = Some(Side::new(p, self.ctl.frame_limit(), V2, 0.0)); }
+            if self.side.is_none() && events.iter().any(|e| matches!(e, Event::Opened { version, .. } if *version >= V2)) { self.side = Some(Side::new(p, self.ctl.frame_limit(), V2, 0.0, self.pack.clone())); }
             if let Some(side) = self.side.as_mut() {
                 for e in &events { if let Event::Op(op) = e { side.on_op(op); } }
                 side.drive_now(&mut self.ctl, &mut self.link, !events.is_empty())?;
@@ -95,48 +98,6 @@ impl Peer {
 
     /// Whether the seat's end of the control rings has been dropped (the seat stopped): the peer should end.
     pub fn is_closed(&self) -> bool { self.ctl.is_closed() }
-
-    /// Writes one cell of this peer's table (the next revision of it); the seat reads it as a replica of a node this namespace owns. The first cell of a node also makes the node's own
-    /// cell (the node's id and an empty prop), which is what the seat's driver reads first.
-    pub fn publish(&mut self, eid: &str, prop: &str, value: &J) -> Result<(), String> {
-        if let Some(side) = self.side.as_mut() { side.publish(eid, prop, value); return Ok(()); }
-        if self.params.is_some() && !self.link.is_open() { return Err("the link is not open yet (version 1 or 2 is not agreed)".into()); }
-        if self.nodes.insert(eid.to_string()) {
-            if let Err(e) = self.put_cell(&cell_key(eid, ""), &J::Bool(true)) { self.nodes.remove(eid); return Err(e); }
-        }
-        self.put_cell(&cell_key(eid, prop), value)
-    }
-
-    fn put_cell(&mut self, key: &str, value: &J) -> Result<(), String> {
-        let rev = self.revs.get(key).copied().unwrap_or(0.0) + 1.0;
-        self.own.put(key, rev, value)?;
-        self.revs.insert(key.to_string(), rev);
-        Ok(())
-    }
-
-    /// A node this peer owns goes away (the seat retired the request it answered): the node's own cell and every cell of it become Gone, and their slots can be reused once the seat has acknowledged.
-    pub fn retire(&mut self, eid: &str) -> Result<(), String> {
-        if let Some(side) = self.side.as_mut() { side.retire(eid); return Ok(()); }
-        if !self.nodes.remove(eid) { return Ok(()); }
-        let prefix = cell_key(eid, "");
-        let mut keys: Vec<String> = self.revs.keys().filter(|k| k.starts_with(&prefix)).cloned().collect();
-        keys.sort();
-        for k in keys {
-            let rev = self.revs[&k] + 1.0;
-            self.own.mark(&k, rev, CellState::Gone, "")?;
-            self.revs.insert(k, rev);
-        }
-        Ok(())
-    }
-
-    /// Retires every node this peer owns whose id starts with `prefix` (the chunk nodes of one reply).
-    pub fn retire_prefix(&mut self, prefix: &str) -> Result<(), String> {
-        let mut ids: Vec<String> = match &self.side { Some(side) => side.nodes(), None => self.nodes.iter().cloned().collect() };
-        ids.retain(|e| e.starts_with(prefix));
-        ids.sort();
-        for e in ids { self.retire(&e)?; }
-        Ok(())
-    }
 
     /// Before reading the seat's table in a turn: the count of the seat's removals, to acknowledge after the pass.
     pub fn before(&self) -> u64 { self.seat.as_ref().map(Reclaim::before).unwrap_or(0) }

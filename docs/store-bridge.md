@@ -38,7 +38,7 @@ The schema is the adapter's, not the bridge's: which models there are, which fie
 
 `bridge::Bridge<M>` is the turn (sans-I/O, like the other peers); `serve::run` is the loop (attach the regions the seat made, take the token from `--token-file`, turn until the seat's end of the rings is gone or, with `--die-with-parent`, the process that started it is). Every number of the command line is the owner's and has no default: `--peer --ns --slots --key-cap --val-cap --epoch --spins --depth --nap-ms` (equal to what the seat declared in its `peers` fact).
 
-`cargo run -p graphlink-store-bridge --example library -- serve --peer <name> ...` serves the README store; a command on its stdin changes it while it runs (`rename-library <name>`, `add-patron <email>`, `remove-checkout <n>`).
+`cargo run -p graphlink-store-bridge --example library -- serve --pack <file> --peer <name> ...` serves the README store; a command on its stdin changes it while it runs (`rename-library <name>`, `add-patron <email>`, `remove-checkout <n>`).
 
 The crate depends on `graphlink = "=1.0.0"` by an exact version: it uses the hidden re-export `graphlink::__private` (the `slotmap` key trait, to turn an id into a number) and the shape of the store the macro generates, neither of which a newer release has to keep.
 
@@ -57,3 +57,7 @@ The crate depends on `graphlink = "=1.0.0"` by an exact version: it uses the hid
 - The library's behaviour beyond what the tests drive (add, change a field, remove a row, a `has_many` list that changes). Its `update_*`, secondary indexes and `has_many ... through` are not exercised here.
 - A store with a large number of rows (each turn reads every row of every model; the cost of that poll is not measured), and a schema whose fields are not plain values.
 - Names: this crate and the crates.io crate `graphlink` are different projects with the same name.
+
+## The peer pack
+
+The store's models are the owner's, so the owner writes the pack and gives it with `--pack <file>` (required): `PACK <name> <major>`, `NS <ns>`, and one `EXPORT <Model>` per model the seat may see. A model the pack does not list is not shown, though the mirror holds it. The `hello` carries the pack's name, major and imports (`graphlink-core`, `docs/frames.md`).

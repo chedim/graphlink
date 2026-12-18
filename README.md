@@ -30,7 +30,7 @@ It is the part of the protocol that needs no VM and no network; the VM ([cliffvm
 | `cbor::encode`, `cbor::decode` | the CBOR subset JSON can hold: shortest integers, 64-bit floats, text, arrays, maps in insertion order; `decode` refuses tags, byte strings, indefinite lengths, NaN, duplicate keys and nesting past a limit it is given |
 | `order::Inbox`, `order::Outbox` | the counters: `Inbox::take(n)` says `Accept`, `Duplicate` or `Gap { expected }`; `Outbox::frame` numbers frames from 1 and carries the `ack`; `acked` and `unacked` keep the peer's acknowledgements |
 | `link::Link` | the state machine of one link to one peer, sans-I/O: `open`, `send`, `receive` (events for the engine: `Opened`, `Op`, `Duplicate`, `Gap`, `Failed`, `Closed`, `Refused`, and for an upgrade `UpgradeProposed`, `Upgraded`, `UpgradeRefused`; `propose`, `accept_upgrade`, `refuse_upgrade`) |
-| `replica::Replica`, `coalesce::Owner` | protocol v2 ([docs/events-v2.md](docs/events-v2.md); used by configured peers in this tree, with v1 fallback): `Replica` is the reader's copy of what it subscribed to, fed by `val` ops, with transparent reassembly of `chunk`s under `ReaderLimits { reassembly_bytes }`; `Owner` is the sender's side: a dirty set, one `val` per changed entity with its current props, a bounded queue (`OwnerLimits { queue_bytes, window, stall_s, frame_limit }`, every number the owner's, no default), `check_stall` (with nonempty frames outstanding, a reader that acknowledges no additional nonempty frame for `stall_s` gets `bye overloaded`; ACK-only frames do not occupy the window), `resync` by replay, and chunking of a value that does not fit a frame. Offered with `support: [1, 2]`; v1 keeps working |
+| `replica::Replica`, `coalesce::Owner` | protocol v2 ([docs/events-v2.md](docs/events-v2.md); used by configured peers in this tree, with v1 fallback): `Replica` is the reader's copy of what the peer exports (pushed, no subscription), fed by `val` ops grouped by round (`end`), with transparent reassembly of `chunk`s under `ReaderLimits { reassembly_bytes }`; `Owner` is the sender's side: a dirty set, one `val` per changed entity with its current props, a bounded queue (`OwnerLimits { queue_bytes, window, stall_s, frame_limit }`, every number the owner's, no default), `check_stall` (with nonempty frames outstanding, a reader that acknowledges no additional nonempty frame for `stall_s` gets `bye overloaded`; ACK-only frames do not occupy the window), `resync` by replay, and chunking of a value that does not fit a frame. Offered with `support: [1, 2]`; v1 keeps working |
 | `transport::Transport`, `transport::pipe` | the one edge to the outside (`send`, a non-blocking `recv`), and an in-memory pair for tests |
 | `frame::negotiate` | the highest protocol version two peers share, or the `failed` op to answer with |
 
@@ -40,7 +40,7 @@ Not built yet: CBOR encoding of whole frames (the value coder itself is built; t
 
 | Crate | What it is |
 |---|---|
-| `graphlink-core` | the protocol: frames, the counters, the link state machine, the transport trait, the subscription table |
+| `graphlink-core` | the protocol: frames, the counters, the link state machine, the transport trait, the peer-pack header (`pack`), the v1 subscription table |
 | `graphlink-net` | a TCP transport: one JSON frame per line, non-blocking (`Tcp`, `Listener`); with the feature `tls` (rustls, rcgen): `Tcp::connect_tls`, `Listener::with_tls`, `tls::make_certs` |
 | `graphlink-shm` | shared memory (Unix), no dependency: `Shm` is a transport (two rings in a named region, one per direction); `cells::Cells` and `cells::CellsReader` are the cell table (one slot per `(eid, prop)` key, a seqlock per slot, CBOR values, the owner writes and a reader maps it read-only) |
 | `graphlink-cli` | the `graphlink` tool: a demo peer and a debugging aid (`serve --secret-file` checks tokens, `watch` and `write` take `--token-file` and `--ns`, `token mint` makes a token for a namespace) |
@@ -62,7 +62,7 @@ graphlink watch 127.0.0.1:7070 --prefix kitchen::                 # every node u
 graphlink write 127.0.0.1:7070 kitchen::Lamp:desk power '"on"'    # prints ok, or "refused: why" and exits 1
 ```
 
-`serve` answers `sub`, `unsub`, `read`, `wr` and the paged `q`; a write bumps the node's revision and is pushed to every subscriber. Nodes live in memory and are not saved.
+`serve` answers `sub`, `unsub`, `read`, `wr` and the paged `q`; a write bumps the node's revision and is pushed to every subscriber (a v1 link; on a v2 link the owner pushes every change of what it exports). Nodes live in memory and are not saved.
 
 ## Using it
 

@@ -42,3 +42,7 @@ The key is the environment variable that `--key-env` NAMES, read from this proce
 - That the seat's rung accepts the finish value `length` (the others are the ones the other peers write).
 - `curl`'s behaviour on other platforms than the one the tests ran on; a call is only as good as the machine's `curl` and its TLS.
 - A very large conversation: the body goes through a file, but the seat's table limits what a message can be.
+
+## The peer pack
+
+`pack/anthropic.c1f` (in the crate, read by `graphlink_core::pack::parse_header`) is this peer's pack: `PACK anthropic 1`, `NS anthropic`, `IMPORT seat_llm 1` (the request classes it reads are the seat's) and `EXPORT Reply`, `EXPORT Chunk`. The `hello` carries its name, major and imports; a peer that imports it at another major fails the link (`graphlink-core`, `docs/frames.md`). The peer shows a seat ONLY the classes it exports; the rest of what it holds stays its own.

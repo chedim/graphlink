@@ -1,0 +1,13 @@
+PACK os 1
+NS os
+-- THE HOST'S OS AS A PEER (docs/osgraph.md): one entity per observed thing, one cell per property. It reads nothing of any seat; the seat's only write it takes is `Shell:main.cmd`.
+EXPORT Host
+EXPORT Cpu
+EXPORT Memory
+EXPORT Mount
+EXPORT Net
+EXPORT Process
+EXPORT Processes
+EXPORT Source
+EXPORT About
+EXPORT Shell

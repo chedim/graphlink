@@ -8,6 +8,8 @@ pub struct Serve {
     pub peer: String,
     /// The namespace this peer owns (`<ns>::<Model>:<id>`).
     pub ns: String,
+    /// the owner's peer pack for the store (`PACK`, `NS`, `EXPORT <Model>` per model shown): a file
+    pub pack: String,
     pub numbers: Numbers,
     /// The nap between two turns, in milliseconds: how often the store is looked at.
     pub nap_ms: u64,
@@ -18,7 +20,7 @@ pub struct Serve {
     pub v2: Option<graphlink_shm::v2::V2Params>,
 }
 
-const VALUED: [&str; 14] = ["--peer", "--ns", "--slots", "--key-cap", "--val-cap", "--epoch", "--spins", "--depth", "--nap-ms", "--token-file", "--queue-bytes", "--window", "--stall-s", "--reassembly-bytes"];
+const VALUED: [&str; 15] = ["--pack", "--peer", "--ns", "--slots", "--key-cap", "--val-cap", "--epoch", "--spins", "--depth", "--nap-ms", "--token-file", "--queue-bytes", "--window", "--stall-s", "--reassembly-bytes"];
 
 pub fn parse(args: &[String]) -> Result<Serve, String> {
     let mut got: HashMap<&str, &str> = HashMap::new();
@@ -40,7 +42,7 @@ pub fn parse(args: &[String]) -> Result<Serve, String> {
     let v2 = graphlink_shm::v2::V2Params::parse(&|o| got.get(o).map(|v| v.to_string()))?;
     Ok(Serve {
         v2,
-        peer: text("--peer")?, ns: text("--ns")?,
+        peer: text("--peer")?, ns: text("--ns")?, pack: text("--pack")?,
         numbers: Numbers { slots: num(&got, "--slots")?, key_cap: num(&got, "--key-cap")?, val_cap: num(&got, "--val-cap")?, epoch: num(&got, "--epoch")?, spins: num(&got, "--spins")?, depth: num(&got, "--depth")? },
         nap_ms: num(&got, "--nap-ms")?, die_with_parent, token_file: got.get("--token-file").map(|v| v.to_string()),
     })

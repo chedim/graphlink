@@ -65,29 +65,29 @@ fn a_v2_capable_peer_falls_back_to_the_cell_table_against_a_seat_that_speaks_onl
     let mut peer = seat.peer(Some(params()));
     open(&mut seat, &mut peer);
     assert_eq!((peer.version(), peer.speaks_v2()), (1, false));
-    peer.publish("os::Doc:1", "n", &json!(7)).unwrap();
+    peer.publish("os::Host:1", "n", &json!(7)).unwrap();
     let r = CellsReader::attach(format!("/gl-{}-pc", seat.name)).unwrap();
-    assert_eq!(r.get(&key("os::Doc:1", "n"), 1_000_000, 32).unwrap().expect("the cell").value, json!(7), "version 1 still writes cells");
+    assert_eq!(r.get(&key("os::Host:1", "n"), 1_000_000, 32).unwrap().expect("the cell").value, json!(7), "version 1 still writes cells");
 }
 
 #[test]
-fn against_a_v2_seat_with_no_cell_table_it_publishes_events_for_what_was_subscribed_and_writes_no_cell() {
+fn against_a_v2_seat_with_no_cell_table_it_publishes_events_for_what_it_exports_and_writes_no_cell() {
     let mut seat = Seat::start("c", vec![1, 2], false);
     let mut peer = seat.peer(Some(params()));
     open(&mut seat, &mut peer);
     assert_eq!((peer.version(), peer.speaks_v2()), (2, true));
     seat.sub("os::");
     peer.poll().unwrap();
-    peer.publish("os::Doc:1", "n", &json!(7)).unwrap();
+    peer.publish("os::Host:1", "n", &json!(7)).unwrap();
     peer.publish("os::Other:1", "n", &json!(8)).unwrap();
     peer.poll().unwrap(); seat.take();
-    assert_eq!(seat.replica.get("os::Doc:1").unwrap().props["n"], json!(7), "the event arrived");
+    assert_eq!(seat.replica.get("os::Host:1").unwrap().props["n"], json!(7), "the event arrived");
     let r = CellsReader::attach(format!("/gl-{}-pc", seat.name)).unwrap();
-    assert!(r.get(&key("os::Doc:1", "n"), 1_000_000, 32).unwrap().is_none(), "and no cell was written");
-    peer.retire("os::Doc:1").unwrap();
-    assert!(!peer.nodes().contains(&"os::Doc:1".to_string()));
+    assert!(r.get(&key("os::Host:1", "n"), 1_000_000, 32).unwrap().is_none(), "and no cell was written");
+    peer.retire("os::Host:1").unwrap();
+    assert!(!peer.nodes().contains(&"os::Host:1".to_string()));
     peer.poll().unwrap(); seat.take();
-    assert!(seat.replica.get("os::Doc:1").is_none(), "gone reached the seat");
+    assert!(seat.replica.get("os::Host:1").is_none(), "gone reached the seat");
 }
 
 #[test]
@@ -95,11 +95,11 @@ fn a_burst_of_changes_to_one_entity_is_one_event_pushed_with_no_subscription() {
     let mut seat = Seat::start("d", vec![1, 2], false);
     let mut peer = seat.peer(Some(params()));
     open(&mut seat, &mut peer);
-    for i in 0..500 { peer.publish("os::Doc:1", "n", &json!(i)).unwrap(); }
+    for i in 0..500 { peer.publish("os::Host:1", "n", &json!(i)).unwrap(); }
     peer.poll().unwrap();
     let (_, _, ops) = seat.take();
     assert_eq!(ops, 2, "500 changes of one entity went as one val and the end of its round, with no subscription");
-    assert_eq!(seat.replica.get("os::Doc:1").unwrap().props["n"], json!(499));
+    assert_eq!(seat.replica.get("os::Host:1").unwrap().props["n"], json!(499));
 }
 
 #[test]
@@ -109,7 +109,7 @@ fn a_seat_that_stops_acknowledging_ends_the_loop_as_overloaded() {
     open(&mut seat, &mut peer);
     seat.sub("os::");
     peer.poll().unwrap();
-    peer.publish("os::Doc:1", "n", &json!(1)).unwrap();
+    peer.publish("os::Host:1", "n", &json!(1)).unwrap();
     peer.poll().unwrap();                       // a frame is out and the seat takes nothing
     std::thread::sleep(std::time::Duration::from_millis(150));
     let e = peer.poll().unwrap_err();
