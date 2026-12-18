@@ -11,7 +11,7 @@ Between a seat and a local peer, shared state lives in a **cell table**: one slo
 - **Reclamation covers one case.** 4b reclaims removed entities only. Cells of live entities nobody reads any more are not freed. (Scoping the subscription to three props per message cut the cost per message from about twenty cells to three; it did not remove the growth.)
 - **Every peer carries the machinery.** Seqlock reads, epoch, the ack cell, spills (4c) and the retry of cells that did not fit are in the seat's driver and in each peer (`Reclaim` is called from seven crates and the seat).
 
-What a reader wants is the current state of what it subscribed to. v1's frames already say that (`sub`, `val`, `resync`); the shared-memory fast path is the only part that does not.
+What a reader wants is the current state of what its peer exports. v1 delivers what a reader subscribed to (`sub`, `val`, `resync`); v2 pushes every change of what the peer exports (below).
 
 ## 2. The model
 
@@ -21,7 +21,7 @@ What a reader wants is the current state of what it subscribed to. v1's frames a
 - **Resync by replay.** On connect, on reconnect and when the owner's `epoch` changed, the receiver sends `resync {have}` (the revision it holds per entity; empty on first join); the owner sends a `val` with the CURRENT value for each exported entity whose revision differs from `have` (all of them after an epoch change), then every later change follows as it happens. This is the rule v1 already has for a page; shared memory takes it instead of "read the table". `pause` (a hidden page) is unchanged and unused by peers.
 - **Writes and the change feed are untouched** (section 5).
 
-What moves from the seat's `peers.rs`: `publish()` (writes cells for every subscribed entity every turn) becomes "send a coalesced `val` for each subscribed entity that changed" and `follow()` (scans the peer's table and calls `feed_val`) becomes "apply an incoming `val` with `feed_val`". The seat's driver today sends no `val`, `resync` or `pause` over a peer link (I found none in `peers.rs`): the ops exist in the codec and are used by pages, not by peers.
+What moves from the seat's `peers.rs`: `publish()` (writes cells for every subscribed entity every turn) becomes "send a coalesced `val` for each exported entity that changed" and `follow()` (scans the peer's table and calls `feed_val`) becomes "apply an incoming `val` with `feed_val`". The seat's driver today sends no `val`, `resync` or `pause` over a peer link (I found none in `peers.rs`): the ops exist in the codec and are used by pages, not by peers.
 
 ## 2b. Push all: what a peer exports (operator, 2026-12-18)
 
@@ -30,7 +30,7 @@ What moves from the seat's `peers.rs`: `publish()` (writes cells for every subsc
 - A peer that joins gets the current state of everything exported (the replay of section 2) and then the changes.
 - **Reading a foreign entity** is a read of the replica and never creates a subscription. Before the first `val` of an entity it is the reasoned null `pending`; once the owner's state is replayed and the owner exports no such entity it is `absent`.
 - An entity may carry several classes (`parents`), and what a receiver does with it is its own: a peer that serves every entity carrying a class (the head peer and the class Reactor) reads the replica for `parents` and needs no subscription by class.
-- **Not decided (the operator's):** whether an entity that carries an exported class only in its `parents` (not as its own class) is exported, and whether a replica needs a cap while exports are unbounded (decision 8 held that subscriptions were the pin; with push all, the exported classes are).
+- **Decided (the operator's):** an entity is exported by its OWN class (`EXPORT <Class>` in the peer's pack, docs/frames.md), never by a class only in its `parents`. Open: whether a replica needs a cap while exports are unbounded (decision 8 held that subscriptions were the pin; with push all, the exported classes are).
 
 ## 2c. A commit is one group (operator, 2026-12-18; built in graphlink-core 0.2.0: `Owner::commit`, `Op::End`, the replica's held groups; the seat's driver does not speak it yet)
 
@@ -52,7 +52,7 @@ A reader that stops reading must not make the owner's memory grow without limit.
 - It sends only while the transport has room: `pending_bytes` is zero, or below the bound of the next paragraph. What does not go stays in the set (cost: one entry per dirty key; the value is read from the owner's state when the frame is made, so the set holds keys, not values; the bench's version held values, which is why it queued 0.34 MB for 300 keys).
 - A write request (`wr`), its answer (`res`), `page`, `bye` and the rest are NOT coalescible (each is one event). They go through the same queue and obey the bound.
 
-**The bound (decided).** Coalescing bounds the dirty set by the number of subscribed keys, not by the number of changes. The encoded `pending` buffer has its own bound, because a stalled reader could otherwise take frames for ever:
+**The bound (decided).** Coalescing bounds the dirty set by the number of exported keys, not by the number of changes. The encoded `pending` buffer has its own bound, because a stalled reader could otherwise take frames for ever:
 - While `pending_bytes` is at or above the bound, the owner **stops encoding from the dirty set**. The queue stops growing and the set keeps absorbing changes (the latest value per `(eid, prop)` is read when a frame is made, so nothing is lost). One-shot ops (`wr`, `res`, `page`, `bye`, ...) still queue; they are few.
 - **A reader with nonempty frames outstanding and no acknowledgement of another nonempty frame for `stall` seconds is stalled**: the owner sends `bye {why: "overloaded"}`; the reader must reconnect and resync by replay. ACK-only frames are sequenced but do not occupy the window or require a reply; acknowledging only those frames does not reset the stall clock.
 - **The limits are tight in bytes and generous in time.** The reader is on the same machine, but a slow reader is not only CPU starvation (the seat reads its rings between turns of its one loop; a peer may sit in a blocking call). A stall costs the owner only the keys, so the byte bound can be small; dropping the link costs a full replay, so the time is long.
@@ -91,7 +91,7 @@ A frame must fit the ring: `Shm::send` returns an error when `4 + body.len() > r
   4. `graphlink-bridge/src/lib.rs`: it translates TCP frames to cells and back; with both sides events it forwards frames (renumbered) and drops the cell code.
   5. Out of this repository: membrama's peer (the first user of 4b), the packs' declarations of `slots`, `key_cap`, `val_cap` (unused by v2 links).
   6. When every item above has released a v2 build and one release cycle has passed: remove v1, `cells.rs`, `Reclaim`, and sections 2 to 4c of `docs/shared-memory.md` (**decision 5**).
-- **Tests the implementation must carry** (written first): a change of an exported entity reaches a linked peer that never subscribed; an entity that is not exported is never sent; a peer that joins late gets the current state of everything exported; a foreign read is `pending` before the first `val` and never subscribes; a replica converges to the owner's state after any order of changes, a kill -9 of either end, and a resync; 100,000 durable entities with a 3-prop subscription leave the replica's memory flat and an `unsub` frees it; a stalled reader never grows the owner past the bound; coalescing yields the same final state as sending every change; a v1-only peer on a v2 seat still works.
+- **Tests the implementation must carry** (written first): a change of an exported entity reaches a linked peer that never subscribed; an entity that is not exported is never sent; a peer that joins late gets the current state of everything exported; a foreign read is `pending` before the first `val` and never subscribes; a replica converges to the owner's state after any order of changes, a kill -9 of either end, and a resync; 100,000 durable exported entities leave the replica's memory bounded by what the reader holds; a stalled reader never grows the owner past the bound; coalescing yields the same final state as sending every change; a v1-only peer on a v2 seat still works.
 
 ## 7. What the benchmark did NOT measure
 
