@@ -43,9 +43,14 @@ pub enum Op {
     Sub { target: Target, props: Option<Vec<String>>, limit: Option<u64> },
     Unsub { target: Target },
     /// `rid` names the `read` this answers; a pushed value has none
-    Val { id: String, r: f64, rid: Option<String>, body: ValBody },
+    /// `t`: the round this value belongs to (docs/events-v2.md 2c); the receiver holds a round's values until its `End`. A value that answers a `read` has none.
+    Val { id: String, r: f64, t: Option<u64>, rid: Option<String>, body: ValBody },
+    /// closes the group of `Val`s of round `t`
+    End { t: u64 },
     Read { id: String, props: Vec<String>, rid: String },
     Wr { wid: String, id: String, prop: String, value: J },
+    /// what one setter run wrote to the owner's entities, applied by the owner as one run (all or none); answered by one `Res`
+    WrBatch { wid: String, writes: Vec<(String, String, J)> },
     /// `refused: None` is `ok`
     Res { wid: String, refused: Option<String> },
     Bye { why: String },
@@ -179,9 +184,19 @@ impl Op {
                     else if m.get("gone").and_then(J::as_bool) == Some(true) { ValBody::Gone }
                     else if let Some(why) = m.get("refused").and_then(J::as_str) { ValBody::Refused(why.to_string()) }
                     else { return Err("`val` needs `props`, `gone` or `refused`".into()); };
-                Op::Val { id: text(m, name, "id")?, r: number(m, name, "r")?, rid: m.get("rid").and_then(J::as_str).map(str::to_string), body }
+                Op::Val { id: text(m, name, "id")?, r: number(m, name, "r")?, t: m.get("t").and_then(J::as_u64), rid: m.get("rid").and_then(J::as_str).map(str::to_string), body }
             }
+            "end" => Op::End { t: m.get("t").and_then(J::as_u64).ok_or("`end` needs `t` (a non-negative integer)")? },
             "read" => Op::Read { id: text(m, name, "id")?, props: strings(m.get("props").unwrap_or(&J::Null), name, "props")?, rid: text(m, name, "rid")? },
+            "wr" if m.contains_key("writes") => {
+                let list = m.get("writes").and_then(J::as_array).ok_or("`wr` `writes` is a list")?;
+                let mut writes = Vec::with_capacity(list.len());
+                for w in list {
+                    let o = w.as_object().ok_or("a write is an object {id, prop, value}")?;
+                    writes.push((text(o, name, "id")?, text(o, name, "prop")?, o.get("value").cloned().ok_or("a write needs `value`")?));
+                }
+                Op::WrBatch { wid: text(m, name, "wid")?, writes }
+            }
             "wr" => Op::Wr { wid: text(m, name, "wid")?, id: text(m, name, "id")?, prop: text(m, name, "prop")?, value: m.get("value").cloned().ok_or("`wr` needs `value`")? },
             "res" => {
                 let refused = match (m.get("refused").and_then(J::as_str), m.get("ok").and_then(J::as_bool)) {
@@ -252,14 +267,21 @@ impl Op {
                 op("sub", &mut m)
             }
             Op::Unsub { target } => { put_target(&mut m, target); op("unsub", &mut m) }
-            Op::Val { id, r, rid, body } => {
+            Op::Val { id, r, t, rid, body } => {
                 m.insert("id".into(), json!(id)); m.insert("r".into(), json!(r));
+                if let Some(t) = t { m.insert("t".into(), json!(t)); }
                 if let Some(q) = rid { m.insert("rid".into(), json!(q)); }
                 match body { ValBody::Props(p) => { m.insert("props".into(), p.clone()); } ValBody::Gone => { m.insert("gone".into(), json!(true)); } ValBody::Refused(w) => { m.insert("refused".into(), json!(w)); } }
                 op("val", &mut m)
             }
+            Op::End { t } => { m.insert("t".into(), json!(t)); op("end", &mut m) }
             Op::Read { id, props, rid } => { m.insert("id".into(), json!(id)); m.insert("props".into(), json!(props)); m.insert("rid".into(), json!(rid)); op("read", &mut m) }
             Op::Wr { wid, id, prop, value } => { m.insert("wid".into(), json!(wid)); m.insert("id".into(), json!(id)); m.insert("prop".into(), json!(prop)); m.insert("value".into(), value.clone()); op("wr", &mut m) }
+            Op::WrBatch { wid, writes } => {
+                m.insert("wid".into(), json!(wid));
+                m.insert("writes".into(), J::Array(writes.iter().map(|(id, prop, value)| json!({"id": id, "prop": prop, "value": value})).collect()));
+                op("wr", &mut m)
+            }
             Op::Res { wid, refused } => {
                 m.insert("wid".into(), json!(wid));
                 match refused { Some(w) => { m.insert("refused".into(), json!(w)); } None => { m.insert("ok".into(), json!(true)); } }

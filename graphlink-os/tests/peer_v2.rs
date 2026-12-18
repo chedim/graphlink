@@ -2,7 +2,6 @@
 //! against a v1 seat it falls back to the cell table, against a v2 seat it publishes coalesced `val` events for what the seat subscribed to and makes no cell, it owes the seat an ack, and a seat
 //! that stops acknowledging ends the loop as `overloaded`. The test plays the seat over the real rings (no tests/common: the seat here may make no cell table, as a v2 seat will).
 use graphlink_os::peer::{Numbers, Peer};
-use graphlink_core::coalesce::{Owner, OwnerLimits, State};
 use graphlink_core::frame::{Op, Target};
 use graphlink_core::link::{Event, Link, Me};
 use graphlink_core::replica::{ReaderLimits, Replica};
@@ -10,8 +9,7 @@ use graphlink_core::transport::Transport;
 use graphlink_shm::cells::{Cells, CellsReader};
 use graphlink_shm::v2::V2Params;
 use graphlink_shm::{remove_region, Shm};
-use serde_json::{json, Map, Value as J};
-use std::collections::BTreeMap;
+use serde_json::json;
 
 const NUMBERS: Numbers = Numbers { slots: 128, key_cap: 128, val_cap: 4096, epoch: 1, spins: 1_000_000, depth: 32 };
 const NS: &str = "os";
@@ -93,17 +91,14 @@ fn against_a_v2_seat_with_no_cell_table_it_publishes_events_for_what_was_subscri
 }
 
 #[test]
-fn a_burst_of_changes_to_one_entity_is_one_event_and_nothing_is_sent_before_the_seat_subscribes() {
+fn a_burst_of_changes_to_one_entity_is_one_event_pushed_with_no_subscription() {
     let mut seat = Seat::start("d", vec![1, 2], false);
     let mut peer = seat.peer(Some(params()));
     open(&mut seat, &mut peer);
     for i in 0..500 { peer.publish("os::Doc:1", "n", &json!(i)).unwrap(); }
     peer.poll().unwrap();
-    assert_eq!(seat.take().2, 0, "no subscription, no op");
-    seat.sub("os::");
-    peer.poll().unwrap();
     let (_, _, ops) = seat.take();
-    assert_eq!(ops, 1, "500 changes of one entity went as one val");
+    assert_eq!(ops, 2, "500 changes of one entity went as one val and the end of its round, with no subscription");
     assert_eq!(seat.replica.get("os::Doc:1").unwrap().props["n"], json!(499));
 }
 

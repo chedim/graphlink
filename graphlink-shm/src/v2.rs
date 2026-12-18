@@ -1,4 +1,4 @@
-//! A peer's side of protocol v2 (docs/events-v2.md): what the peer owns goes to the seat as coalesced `val` events (only for what the seat subscribed to, bounded by the numbers the peer's owner
+//! A peer's side of protocol v2 (docs/events-v2.md): what the peer owns goes to the seat as coalesced `val` events (every change of what it publishes, pushed with no subscription, bounded by the numbers the peer's owner
 //! declared), what the seat sends is kept in a replica the peer reads, an ack is owed for frames taken even when there is nothing to say, and a seat that stops acknowledging is dropped as
 //! `overloaded`. Every peer crate had its own copy of the cell code; this is the one copy of the events code. Sans-I/O except for the rings it is handed.
 use std::collections::BTreeMap;
@@ -45,7 +45,9 @@ impl V2Params {
 struct World { ents: BTreeMap<String, (f64, Map<String, J>)>, rev: f64 }
 impl State for World {
     fn entity(&self, eid: &str) -> Option<(f64, Map<String, J>)> { self.ents.get(eid).cloned() }
-    fn ids_under(&self, prefix: &str) -> Vec<String> { self.ents.range(prefix.to_string()..).take_while(|(k, _)| k.starts_with(prefix)).map(|(k, _)| k.clone()).collect() }
+    /// a peer publishes only what it means to show: everything in its world is exported
+    fn is_exported(&self, _eid: &str) -> bool { true }
+    fn exported_ids(&self) -> Vec<String> { self.ents.keys().cloned().collect() }
 }
 
 pub struct Side {
@@ -53,6 +55,8 @@ pub struct Side {
     owner: Owner,
     replica: Replica,
     t0: Instant,
+    /// the number of the next round (one per `drive`)
+    round: u64,
 }
 
 impl Side {
@@ -63,24 +67,23 @@ impl Side {
             owner: Owner::new(OwnerLimits { queue_bytes: p.queue_bytes, window: p.window, stall_s: p.stall_s, frame_limit }, version, now),
             replica: Replica::new(ReaderLimits { reassembly_bytes: p.reassembly_bytes }),
             t0: Instant::now(),
+            round: 1,
         }
     }
 
     /// Seconds since this side was made: the clock `drive_now` uses.
     pub fn now(&self) -> f64 { self.t0.elapsed().as_secs_f64() }
 
-    /// An op from the seat: its subscriptions and resync go to the owner half, its `val`s and `chunk`s to the replica; anything else is not this side's.
+    /// An op from the seat: its resync goes to the owner half, its `val`s, `end`s and `chunk`s to the replica; anything else is not this side's.
     pub fn on_op(&mut self, op: &Op) {
         match op {
-            Op::Sub { target, props, .. } => self.owner.sub(target.clone(), props.clone(), &self.world),
-            Op::Unsub { target } => self.owner.unsub(target),
             Op::Resync { have } => self.owner.resync(have, &self.world),
-            Op::Val { .. } | Op::Chunk { .. } => { self.replica.apply(op); }
+            Op::Val { .. } | Op::End { .. } | Op::Chunk { .. } => { self.replica.apply(op); }
             _ => {}
         }
     }
 
-    /// Set one prop of an entity this peer owns (the seat sees it if it subscribed). An unchanged value is not a change.
+    /// Set one prop of an entity this peer owns (the seat is pushed it at the next `drive`). An unchanged value is not a change.
     pub fn publish(&mut self, eid: &str, prop: &str, value: &J) {
         if self.world.ents.get(eid).and_then(|(_, m)| m.get(prop)) == Some(value) { return; }
         self.world.rev += 1.0;
@@ -114,6 +117,7 @@ impl Side {
 
     pub fn drive(&mut self, ctl: &mut Shm, link: &mut Link, now: f64, _took: bool) -> Result<(), String> {
         let io = |e: String| format!("the control rings: {e}");
+        self.owner.commit(self.round); self.round += 1;
         let frames = self.owner.pump(&self.world, link, ctl.pending_bytes(), now);
         for f in frames { ctl.send(&f).map_err(io)?; }
         if link.ack_due() && link.is_open() { let f = link.ack_frame()?; ctl.send(&f).map_err(io)?; }

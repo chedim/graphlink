@@ -20,7 +20,6 @@ impl World {
 }
 impl State for World {
     fn entity(&self, eid: &str) -> Option<(f64, Map<String, J>)> { self.ents.get(eid).cloned() }
-    fn ids_under(&self, prefix: &str) -> Vec<String> { self.ents.keys().filter(|k| k.starts_with(prefix)).cloned().collect() }
     fn is_exported(&self, eid: &str) -> bool { self.exported.contains(eid) }
     fn exported_ids(&self) -> Vec<String> { self.exported.iter().filter(|e| self.ents.contains_key(*e)).cloned().collect() }
 }
@@ -197,4 +196,22 @@ fn a_write_batch_and_the_group_ops_survive_encode_then_decode() {
         Op::End { t: 7 },
     ] };
     assert_eq!(Frame::decode(&f.encode()).unwrap(), f);
+}
+
+#[test]
+fn a_reader_that_does_not_keep_up_costs_one_entry_per_entity_not_one_per_round() {
+    let (mut ol, mut rl) = connect();
+    let mut w = World::default();
+    w.set("o::A:1", "v", json!(0)); w.export("o::A:1");
+    let mut owner = Owner::new(limits(2_000), 2, 0.0);
+    owner.join(&w);
+    let mut rep = replica();
+    deliver(&pump_all(&mut owner, &w, &mut ol), &mut rl, &mut rep);
+    for t in 1..=1_000u64 { w.set("o::A:1", "v", json!(t)); owner.changed("o::A:1"); owner.commit(t); }
+    let frames = pump_all(&mut owner, &w, &mut ol);
+    let all = ops(&frames);
+    assert_eq!(all.iter().filter(|o| matches!(o, Op::Val { .. })).count(), 1, "one val for a thousand rounds");
+    assert!(matches!(all.last(), Some(Op::End { t: 1_000 })), "tagged with the latest round");
+    deliver(&frames, &mut rl, &mut rep);
+    assert_eq!(rep.get("o::A:1").unwrap().props["v"], json!(1_000));
 }

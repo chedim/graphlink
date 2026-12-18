@@ -507,7 +507,7 @@ fn with_a_seat_name_the_bridge_says_it_to_the_remote_and_the_remote_reads_the_se
         if let Ok(Some(f)) = tcp.recv() {
             let (ev, reply) = link.receive(f);
             if let Some(r) = reply { tcp.send(&r).unwrap(); }
-            for e in ev { if let Event::Op(Op::Val { id, body: graphlink_core::frame::ValBody::Props(p), .. }) = e { if p["power"] == json!("off") { got = Some(Frame { v: 1, n: 0, ack: 0, ops: vec![Op::Val { id, r: 0.0, rid: None, body: graphlink_core::frame::ValBody::Props(p) }] }); } } }
+            for e in ev { if let Event::Op(Op::Val { id, body: graphlink_core::frame::ValBody::Props(p), .. }) = e { if p["power"] == json!("off") { got = Some(Frame { v: 1, n: 0, ack: 0, ops: vec![Op::Val { id, r: 0.0, t: None, rid: None, body: graphlink_core::frame::ValBody::Props(p) }] }); } } }
         }
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -605,7 +605,7 @@ fn fake_front(ns: &str, node: (&str, &str, J)) -> (String, std::sync::Arc<std::s
                     let (evs, reply) = link.receive(f);
                     if let Some(r) = reply { let _ = tcp.send(&r); }
                     let mut out = vec![];
-                    for e in evs { if let Event::Op(Op::Sub { target: Target::Id(i), .. }) = e { if i == id { let mut m = serde_json::Map::new(); m.insert(prop.clone(), value.clone()); out.push(Op::Val { id: id.clone(), r: 1.0, rid: None, body: graphlink_core::frame::ValBody::Props(J::Object(m)) }); } } }
+                    for e in evs { if let Event::Op(Op::Sub { target: Target::Id(i), .. }) = e { if i == id { let mut m = serde_json::Map::new(); m.insert(prop.clone(), value.clone()); out.push(Op::Val { id: id.clone(), r: 1.0, t: None, rid: None, body: graphlink_core::frame::ValBody::Props(J::Object(m)) }); } } }
                     if !out.is_empty() { if let Ok(f) = link.send(out) { let _ = tcp.send(&f); } }
                 }
                 Ok(None) => { if tcp.is_closed() { return; } }
