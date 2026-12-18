@@ -16,12 +16,31 @@ What a reader wants is the current state of what it subscribed to. v1's frames a
 ## 2. The model
 
 - **Ordered frames over the control rings.** One ring per direction, as now (`graphlink_shm::Shm`, a `Transport`; the frame is a 4-byte length and JSON text). Frames are numbered (`n`) and acknowledged (`ack`) by `graphlink_core::order` as today. No cell table, no `-sc` / `-pc` regions.
-- **State moves as `val` ops** (already in `docs/frames.md`): `val {id, r, props | gone | refused}`, pushed by the owner for what the other side subscribed to. `r` is the entity's revision; `gone` and `refused` are the existing bodies. `sub` / `unsub` (id or prefix, `props?`, `limit?`) are unchanged.
-- **Each side keeps a replica in its own memory of ONLY what it subscribed to**: a map `eid -> {prop -> (value, r)}` fed by incoming `val`s. A `props` body merges into the entity, `gone` removes it, `refused` marks it. An `unsub` frees the entity's replica. The memory of a link is therefore the size of its subscriptions, never of the history of the owner.
-- **Resync by replay.** On connect, on reconnect and when the owner's `epoch` changed, the subscriber sends its `sub`s and a `resync {have}`; the owner sends a `val` with the CURRENT value for each subscribed entity whose revision differs from `have` (all of them after an epoch change), then the live ones follow. This is the rule v1 already has for a page; shared memory takes it instead of "read the table". `pause` (a hidden page) is unchanged and unused by peers.
+- **State moves as `val` ops** (already in `docs/frames.md`): `val {id, r, props | gone | refused}`, pushed by the owner for every change of every entity it EXPORTS (section 2b), to every peer linked to it. `r` is the entity's revision; `gone` and `refused` are the existing bodies. No peer subscribes: `sub` / `unsub` are the v1 rules and are not used to deliver in v2.
+- **Each side keeps a replica in its own memory of what the other side exports**: a map `eid -> {prop -> (value, r)}` fed by incoming `val`s. A `props` body merges into the entity, `gone` removes it, `refused` marks it. The memory of a link is therefore the size of what the owner exports, never of the history of the owner.
+- **Resync by replay.** On connect, on reconnect and when the owner's `epoch` changed, the receiver sends `resync {have}` (the revision it holds per entity; empty on first join); the owner sends a `val` with the CURRENT value for each exported entity whose revision differs from `have` (all of them after an epoch change), then every later change follows as it happens. This is the rule v1 already has for a page; shared memory takes it instead of "read the table". `pause` (a hidden page) is unchanged and unused by peers.
 - **Writes and the change feed are untouched** (section 5).
 
 What moves from the seat's `peers.rs`: `publish()` (writes cells for every subscribed entity every turn) becomes "send a coalesced `val` for each subscribed entity that changed" and `follow()` (scans the peer's table and calls `feed_val`) becomes "apply an incoming `val` with `feed_val`". The seat's driver today sends no `val`, `resync` or `pause` over a peer link (I found none in `peers.rs`): the ops exist in the codec and are used by pages, not by peers.
+
+## 2b. Push all: what a peer exports (operator, 2026-12-18)
+
+- A peer **exports** the classes its packs name in their header with `EXPORT <Class>` (cliffhanger, `docs/c1f-layers.md` "Header lines"; the pack that exports a class owns it). The entities of an exported class are visible to other peers; everything else the peer owns is never sent. No other mechanism declares visibility.
+- The owner **pushes every change of an exported entity** to every peer linked to it, with no subscription and no request: a changed value is a `val` (coalesced, section 3). A receiver never asks for a value to start receiving it.
+- A peer that joins gets the current state of everything exported (the replay of section 2) and then the changes.
+- **Reading a foreign entity** is a read of the replica and never creates a subscription. Before the first `val` of an entity it is the reasoned null `pending`; once the owner's state is replayed and the owner exports no such entity it is `absent`.
+- An entity may carry several classes (`parents`), and what a receiver does with it is its own: a peer that serves every entity carrying a class (the head peer and the class Reactor) reads the replica for `parents` and needs no subscription by class.
+- **Not decided (the operator's):** whether an entity that carries an exported class only in its `parents` (not as its own class) is exported, and whether a replica needs a cap while exports are unbounded (decision 8 held that subscriptions were the pin; with push all, the exported classes are).
+
+## 2c. A commit is one group (operator, 2026-12-18; designed, not built)
+
+The engine (cliffvm) commits a setter run whole or not at all and a round is the commit of its cascade (`babyseat docs/waves.md` 5f and 6). The link carries that and reads no meaning:
+
+- **Groups.** The owner sends what a quiet round changed in exported entities as `val`s carrying the round number `t`, closed by `end {t}`. The receiver holds a group's `val`s and applies them together in one of its rounds, so no reader sees half a setter's writes. A group may span frames and chunks; `end` closes it. A lost or never-closed group is dropped at a resync.
+- **An undone run sends nothing.** Its restored cells equal what was last sent to the link; the dirty set skips a key whose current value is the one last sent.
+- **Batches.** `wr` takes `writes: [{id, prop, value}]`: the writes one setter run made to this owner's entities. The owner applies them as one setter run (all or none) and `res` answers the batch: `ok`, or `refused` with the reason. The link never retries a part.
+- **No shared transaction.** A refusal after the sender's run committed is the sender's receipt; the link keeps no two-phase state.
+- **Conflicts** (`res` carrying `r`, a batch carrying the revisions it read) are `waves.md` section 4 and not needed for the above.
 
 ## 3. Sender-side coalescing (required) and its bound
 
@@ -72,7 +91,7 @@ A frame must fit the ring: `Shm::send` returns an error when `4 + body.len() > r
   4. `graphlink-bridge/src/lib.rs`: it translates TCP frames to cells and back; with both sides events it forwards frames (renumbered) and drops the cell code.
   5. Out of this repository: membrama's peer (the first user of 4b), the packs' declarations of `slots`, `key_cap`, `val_cap` (unused by v2 links).
   6. When every item above has released a v2 build and one release cycle has passed: remove v1, `cells.rs`, `Reclaim`, and sections 2 to 4c of `docs/shared-memory.md` (**decision 5**).
-- **Tests the implementation must carry** (written first): a replica converges to the owner's state after any order of changes, a kill -9 of either end, and a resync; 100,000 durable entities with a 3-prop subscription leave the replica's memory flat and an `unsub` frees it; a stalled reader never grows the owner past the bound; coalescing yields the same final state as sending every change; a v1-only peer on a v2 seat still works.
+- **Tests the implementation must carry** (written first): a change of an exported entity reaches a linked peer that never subscribed; an entity that is not exported is never sent; a peer that joins late gets the current state of everything exported; a foreign read is `pending` before the first `val` and never subscribes; a replica converges to the owner's state after any order of changes, a kill -9 of either end, and a resync; 100,000 durable entities with a 3-prop subscription leave the replica's memory flat and an `unsub` frees it; a stalled reader never grows the owner past the bound; coalescing yields the same final state as sending every change; a v1-only peer on a v2 seat still works.
 
 ## 7. What the benchmark did NOT measure
 
@@ -89,6 +108,7 @@ From `docs/shm-bench.md`: only two processes on one Apple-silicon Mac, not idle 
 5. **When v1 is removed.** After every listed component has a v2 release plus one release cycle. The date, if the operator wants one, is theirs.
 6. **The window of unacknowledged frames.** It is the owner's signal for the bound; declared per peer (`window`), no default.
 7. **The stalled-reader time: 60 seconds** without the reader's `ack` advancing; a named parameter (`stall`), derived from `ack` (no new op).
-8. **A cap on a replica's memory per peer.** None first (subscriptions are the pin, and `sub.limit` already refuses a prefix that matches too much); measure before choosing.
+8. **A cap on a replica's memory per peer.** None first; measure before choosing. (With push all the pin is the owner's export set, section 2b.)
+9. **What an owner exports: the classes its packs `EXPORT`** (section 2b; operator, 2026-12-18). Open inside it: entities that carry an exported class only in `parents`.
 
 **Numbers declared by the owner of each peer:** `queue_bytes`, `window`, `reassembly_bytes` and `stall_s`, with no defaults. **Built in this tree:** negotiation, the core coalescer and replica, and the v2 side used by `graphlink-os`, `graphlink-react`, `graphlink-claude`, `graphlink-openai`, `graphlink-anthropic` and `graphlink-store-bridge`; they fall back to v1. **Not built:** the engine's migration (section 6, step 2), `graphlink-bridge` v2 (step 4), the removal of v1, and the measurements of section 7.

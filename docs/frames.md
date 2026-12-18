@@ -19,9 +19,10 @@ The unit of ordering is the **frame**, a JSON object (the CBOR encoding for devi
 | `failed` | `support`, `why` | the answer to a `hello` with no version in common; `support` is what the sender speaks; the sender closes after it |
 | `sub` | `id` or `prefix`, `props?`, `limit?` | subscribe; a prefix is bounded by `limit` and REFUSED, not truncated, when more match |
 | `unsub` | `id` or `prefix` | drop |
-| `val` | `id`, `r`, `rid?`, then `props` or `gone` or `refused` | the current value of a node; `r` its revision; `rid` names the `read` it answers (a pushed value has none) |
+| `end` | `t` | closes the group of `val`s of round `t` (designed, not built): the receiver applies the group in one round of its own |
+| `val` | `id`, `r`, `t?`, `rid?`, then `props` or `gone` or `refused` | the current value of a node; `r` its revision; `rid` names the `read` it answers (a pushed value has none) |
 | `read` | `id`, `props`, `rid` | read once, no subscription; answered by a `val` carrying `rid` |
-| `wr` | `wid`, `id`, `prop`, `value` | forwarded write request |
+| `wr` | `wid`, then `id`, `prop`, `value`, or `writes: [{id, prop, value}]` | forwarded write request; the batch form is one setter run's writes to the owner, applied atomically (designed, not built) |
 | `res` | `wid`, then `ok` or `refused` | the answer to a `wr` |
 | `bye` | `why` | close |
 | `q` | `qid`, `prefix` or `class` (exactly one), `after?`, `limit?` | a paged query: the entities under a prefix or of a class, after the id `after` |
@@ -49,6 +50,7 @@ Protocol 3 adds one optional field to `hello`: `seek`, the namespace the sender 
 - **A frame that is not a JSON object with an `ops` array, or an op that is not an object with an `op` string, or a known op with a required field missing or of the wrong type, is a decode error** (the receiver closes the link with `bye`).
 - **Version negotiation.** A `hello` lists every version its sender speaks in `support`. The receiver picks the HIGHEST version both speak and writes every later frame in that version. If there is none, it answers `failed` with its own `support` and closes; the sender may retry with a version from that list. The `hello` itself is written in the highest version its sender speaks, so a peer that speaks only older versions can still decode it (a `hello` is decodable by every version: it is the one op whose shape never changes).
 - Version 1 remains the default. Version 2 is offered by configured peers (`support: [1, 2]`); its event transport and migration status are in [events-v2.md](events-v2.md).
+- **Delivery differs by version.** In v1 a peer receives what it subscribed to (`sub`, `unsub`). In v2 the owner pushes every change of every entity it exports to every linked peer, with no subscription: [events-v2.md](events-v2.md) section 2b.
 
 ## Ordering (`n` and `ack`)
 
