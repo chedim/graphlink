@@ -26,6 +26,8 @@ pub struct Job {
     started: f64,
     finished: Option<f64>,
     deadline: Option<Instant>,
+    /// how long the program may run: what the seat is told to wait (`wait_s`) while it does
+    timeout_s: f64,
     spawn_result: Option<J>,
     stop_result: Option<J>,
     signal_result: Option<J>,
@@ -175,7 +177,7 @@ impl Jobs {
         self.map.insert(key.to_string(), Job {
             argv, cwd, secrets, child: Some(child), pid: Some(pid), stdin, out, err, stdout_to,
             status: "running".into(), timed_out: false, stopped: false, rc: None, started, finished: None,
-            deadline: Some(Instant::now() + Duration::from_secs_f64(timeout_s)),
+            deadline: Some(Instant::now() + Duration::from_secs_f64(timeout_s)), timeout_s,
             spawn_result: Some(receipt(value.get("id").and_then(J::as_str).unwrap_or(""), "ok", &format!("started pid {pid}"))),
             stop_result: None, signal_result: None, stdin_result: None, refused: None,
         });
@@ -262,14 +264,17 @@ impl Jobs {
                 .set("status", j.status.clone())
                 .set("running", j.child.is_some())
                 .set("started", j.started)
-                .set("finished", j.finished)
-                .set("output", cut_middle(&out_s, self.out_cap))
-                .set("errors", cut_middle(&err_s, self.out_cap))
-                .set("output_bytes", out_s.len() as u64)
-                .set("errors_bytes", err_s.len() as u64)
                 .set("refused", j.refused.clone().map(J::String).unwrap_or(J::Null));
+            // what a program has not produced yet is not published: the seat reads it as pending (the names are listed by `meta_node`), and `wait_s` says how long it may take
+            if j.child.is_some() { n = n.set("wait_s", j.timeout_s); } else {
+                n = n.set("finished", j.finished)
+                    .set("output", cut_middle(&out_s, self.out_cap))
+                    .set("errors", cut_middle(&err_s, self.out_cap))
+                    .set("output_bytes", out_s.len() as u64)
+                    .set("errors_bytes", err_s.len() as u64);
+                if let Some(c) = j.rc { n = n.set("rc", c); }
+            }
             if let Some(p) = j.pid { n = n.set("pid", p); }
-            if let Some(c) = j.rc { n = n.set("rc", c); }
             if let Some(p) = &j.stdout_to { n = n.set("stdout_to", p.clone()); }
             for (k, v) in [("spawn_result", &j.spawn_result), ("stop_result", &j.stop_result), ("signal_result", &j.signal_result), ("stdin_result", &j.stdin_result)] {
                 if let Some(v) = v { n = n.set(k, v.clone()); }
@@ -346,6 +351,19 @@ mod tests {
         assert!(j.exec("x", "spawn", &json!({"id":"1","cmd":"echo hi"}), 1.0).is_some(), "a string cmd is refused: no shell");
         assert!(j.exec("x", "spawn", &json!({"id":"1","argv":[]}), 1.0).is_some());
         assert!(j.exec("x", "frobnicate", &json!({}), 1.0).is_some());
+    }
+
+    #[test]
+    fn a_running_program_withholds_what_it_has_not_produced_and_says_how_long_it_may_take() {
+        let mut j = jobs();
+        assert!(j.exec("w", "spawn", &json!({"id":"1","argv":["/bin/sleep","0.4"],"timeout_s":40.0}), 1.0).is_none());
+        let names = |j: &Jobs| -> Vec<String> { j.nodes("os", 1.0).into_iter().find(|n| n.eid == "os::Process:w").unwrap().props.into_iter().map(|(k, _)| k).collect() };
+        for n in ["output", "errors", "rc", "finished", "output_bytes", "errors_bytes"] { assert!(!names(&j).contains(&n.to_string()), "{n} is not there while it runs"); }
+        assert_eq!(prop(&j, "w", "status"), "running");
+        assert_eq!(prop(&j, "w", "wait_s"), 40.0, "the owner says how long its answer may take");
+        for _ in 0..100 { j.reap(1.0); if prop(&j, "w", "status") != "running" { break; } std::thread::sleep(Duration::from_millis(20)); }
+        for n in ["output", "errors", "rc", "finished"] { assert!(names(&j).contains(&n.to_string()), "{n} is there once it has ended"); }
+        assert!(!names(&j).contains(&"wait_s".to_string()), "nothing is awaited any more");
     }
 
     #[test]

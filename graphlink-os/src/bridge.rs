@@ -103,9 +103,11 @@ A Process is one-shot: after it exits it takes no more writes, so use a new key 
 pub fn meta_node(ns: &str, node: &Node) -> Option<(String, J)> {
     let rest = node.eid.strip_prefix(&format!("{ns}::"))?;
     let (class, _key) = rest.split_once(':')?;
+    let mut properties: Vec<&str> = node.props.iter().map(|(k, _)| k.as_str()).collect();
+    if class == "Process" { for n in ["output", "errors", "finished"] { if !properties.contains(&n) { properties.push(n); } } }   // a running program has not produced them: the seat reads them as pending
     let setters: Vec<J> = if class == "Process" { ["spawn", "stop", "signal", "stdin"].iter().map(|v| serde_json::json!({"name": v, "prop": v})).collect() } else { vec![] };
     Some((format!("{ns}::#meta:{rest}"), serde_json::json!({
-        "class": class, "parents": [class], "properties": node.props.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), "getters": [], "setters": setters,
+        "class": class, "parents": [class], "properties": properties, "getters": [], "setters": setters,
     })))
 }
 
@@ -132,7 +134,7 @@ mod tests {
         assert_eq!(id, "os::#meta:Process:k");
         assert_eq!(m["class"], "Process");
         assert_eq!(m["parents"], json!(["Process"]));
-        assert_eq!(m["properties"], json!(["status", "rc", "observed_at"]));
+        assert_eq!(m["properties"], json!(["status", "rc", "observed_at", "output", "errors", "finished"]), "the names of what a running program has not produced are listed too: the seat reads them as pending");
         assert_eq!(m["getters"], json!([]));
         // a Process is the one entity with setters: the verbs the model writes
         assert_eq!(m["setters"], json!([{"name": "spawn", "prop": "spawn"}, {"name": "stop", "prop": "stop"}, {"name": "signal", "prop": "signal"}, {"name": "stdin", "prop": "stdin"}]));
