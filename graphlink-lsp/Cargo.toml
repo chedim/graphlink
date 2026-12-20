@@ -1,0 +1,22 @@
+[package]
+name = "graphlink-lsp"
+version.workspace = true
+edition.workspace = true
+description = "graphlink-lsp: language servers (LSP over stdio) as a GraphLink peer: a watched file's diagnostics and outline as entities of the seat (docs/lsp.md)"
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "graphlink-lsp"
+path = "src/main.rs"
+
+[dependencies]
+graphlink-core = { workspace = true }
+graphlink-shm = { workspace = true }
+graphlink-os = { path = "../graphlink-os", version = "0.1.30" }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }

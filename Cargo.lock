@@ -229,6 +229,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "graphlink-lsp"
+version = "0.1.30"
+dependencies = [
+ "graphlink-core",
+ "graphlink-os",
+ "graphlink-shm",
+ "serde_json",
+]
+
+[[package]]
 name = "graphlink-macros"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
