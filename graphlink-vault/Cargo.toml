@@ -1,0 +1,31 @@
+[package]
+name = "graphlink-vault"
+version.workspace = true
+edition.workspace = true
+description = "graphlink-vault: secrets for GraphLink peers: a write-only Secret entity over the safest store the machine has (docs/vault.md)"
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+
+
+[target.'cfg(target_os = "macos")'.dependencies.keyring]
+version = "3"
+default-features = false
+features = ["apple-native"]
+
+[target.'cfg(target_os = "windows")'.dependencies.keyring]
+version = "3"
+default-features = false
+features = ["windows-native"]
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies.keyring]
+version = "3"
+default-features = false
+features = ["sync-secret-service", "crypto-rust"]

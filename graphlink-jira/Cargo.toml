@@ -1,0 +1,24 @@
+[package]
+name = "graphlink-jira"
+version.workspace = true
+edition.workspace = true
+description = "graphlink-jira: the issues of a Jira site as entities of a GraphLink seat: watch, read, edit, comment, move (docs/jira.md)"
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "graphlink-jira"
+path = "src/main.rs"
+
+[dependencies]
+graphlink-core = { workspace = true }
+graphlink-shm = { workspace = true }
+graphlink-os = { path = "../graphlink-os", version = "0.1.30" }
+graphlink-vault = { path = "../graphlink-vault", version = "0.1.30" }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+ureq = { version = "3", default-features = false, features = ["rustls"] }
