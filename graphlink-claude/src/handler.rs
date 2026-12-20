@@ -1,7 +1,6 @@
-//! The turn handler (docs/claude-peer.md): the seat's chat requests answered by `claude` children, one child per turn (the mid of the request id `<mid>-<n>`).
+//! The request handler (docs/claude-peer.md): each of the seat's chat requests is answered by a `claude` child of its own, which remembers nothing of any other.
 //! Sans-I/O like the peer: `tick` is called by whoever owns the thread and never blocks (except at the end of a child, for as long as `term_wait` allows).
-//! Round 1 starts the child; a round that ends in tool calls leaves the child HOLDING them (the MCP shim waits); round n+1, whose last messages are the tool results, hands them
-//! to the held calls and the child goes on; the next text or tool call is Reply n+1.
+//! The request's messages are the child's one user message; its first tool call ends the run and is the reply, and the seat's next request carries the result.
 use crate::peer::{Peer, Seen};
 use crate::session::{Ev, Session};
 use graphlink_core::frame::Target;
@@ -54,21 +53,13 @@ pub fn cut(text: &str, cap: usize) -> Vec<String> {
     out
 }
 
-struct Round { n: u32, rid: String, text: String, published: Vec<String>, usage: BTreeMap<String, J>, done: bool }
-impl Round {
-    fn new(n: u32, rid: String) -> Round { Round { n, rid, text: String::new(), published: Vec::new(), usage: BTreeMap::new(), done: false } }
-}
-
 struct Active {
     session: Session,
     req: String,
-    round: Round,
-    /// the calls the shim holds in this step: its ids
-    held: Vec<u64>,
-    /// the same calls as the reply says them: name and arguments, in the order they arrived
-    calls: Vec<J>,
-    /// the round ended in tool calls and the child waits for their results
-    awaiting: bool,
+    rid: String,
+    text: String,
+    published: Vec<String>,
+    usage: BTreeMap<String, J>,
     closed: u8,
     tail: String,
 }
@@ -91,11 +82,7 @@ pub struct Handler {
 /// the characters kept at each end of a tool result handed to the CLI: the number the seat's door used (`mc_w_cap`, 8192, operator 2026-11-13), moved here
 const RESULT_CAP: usize = 8192;
 
-/// how long, before a new round re-arms, the peer waits for a second tool call of the step a CLI made two calls in: it arrives while the first is held (child -> shim -> the peer), and is errored. The measured CLI
-/// calls one at a time, so this window sees nothing on the usual path (an operator's number, flagged).
-const LATE_CALL_WINDOW: Duration = Duration::from_millis(50);
-
-struct Req { rid: String, mid: String, n: u32, model: Option<String>, system: String, user: Option<String>, specs: Vec<J>, results: Vec<String> }
+struct Req { rid: String, model: Option<String>, system: String, user: Option<String>, specs: Vec<J> }
 enum Read { Wait, Aborted, Failed(String), Ready(Req) }
 
 /// The alias the CLI runs for the model a request names: none or `claude` is the owner's `--model`; another of `MODELS` is itself; anything else is refused.
@@ -124,26 +111,32 @@ macro_rules! maybe {
 
 fn read_request(peer: &Peer, eid: &str, rid: &str) -> Result<Read, String> {
     if truthy(peer.read(eid, "abort")?.as_ref()) { return Ok(Read::Aborted); }
-    let Some((mid, n)) = rid.rsplit_once('-').and_then(|(m, n)| n.parse::<u32>().ok().map(|n| (m.to_string(), n))) else {
-        return Ok(Read::Failed(format!("the request id {rid} is not <turn>-<round>")));
-    };
     let ids = need!(peer, eid, "messages");
-    let mut msgs: Vec<(String, String)> = Vec::new();
+    // what the model is shown: the system messages, and every other message in order as ONE user message
+    let (mut system, mut said, mut asked) = (Vec::new(), Vec::new(), false);
     for mid_ in ids.as_array().into_iter().flatten().filter_map(J::as_str) {
         let role = need!(peer, mid_, "role"); let content = need!(peer, mid_, "content");
         let Some(text) = content.as_str() else { return Ok(Read::Failed(format!("{mid_} content: it must be a string"))) };
-        msgs.push((role.as_str().unwrap_or("").to_string(), text.to_string()));
+        match role.as_str().unwrap_or("") {
+            "system" => system.push(text.to_string()),
+            "assistant" => {
+                if !text.is_empty() { said.push(text.to_string()); }
+                for c in maybe!(peer, mid_, "tool_calls").as_ref().and_then(J::as_array).into_iter().flatten() {
+                    let f = if c["function"].is_object() { &c["function"] } else { c };
+                    said.push(format!("You called {} with {}", f["name"].as_str().unwrap_or(""), f["arguments"]));
+                }
+            }
+            "tool" => said.push(format!("The result of that call:\n{}", crate::cap::cap_result(text, RESULT_CAP))),
+            role => { asked |= role == "user"; said.push(text.to_string()); }
+        }
     }
     let mut specs = Vec::new();
     if let Some(ids) = maybe!(peer, eid, "tools") {
         for tid in ids.as_array().into_iter().flatten().filter_map(J::as_str) { specs.push(need!(peer, tid, "spec")); }
     }
     let model = match maybe!(peer, eid, "model") { None | Some(J::Null) => None, Some(J::String(m)) => Some(m), Some(other) => return Ok(Read::Failed(format!("{eid} model: it must be a string, not {other}"))) };
-    let system = msgs.iter().filter(|(r, _)| r == "system").map(|(_, t)| t.as_str()).collect::<Vec<_>>().join("\n\n");
-    let user = msgs.iter().rev().find(|(r, _)| r == "user").map(|(_, t)| t.clone());
-    let mut results: Vec<String> = msgs.iter().rev().take_while(|(r, _)| r == "tool").map(|(_, t)| t.clone()).collect();
-    results.reverse();
-    Ok(Read::Ready(Req { rid: rid.to_string(), mid, n, model, system, user, specs, results }))
+    let user = asked.then(|| said.join("\n\n"));
+    Ok(Read::Ready(Req { rid: rid.to_string(), model, system: system.join("\n\n"), user, specs }))
 }
 
 impl Handler {
@@ -184,7 +177,7 @@ impl Handler {
         // an abort of the request a run is on
         let aborted: Vec<String> = self.active.iter().filter(|(_, a)| peer.read(&a.req, "abort").ok().flatten().as_ref().map(|v| truthy(Some(v))).unwrap_or(false)).map(|(m, _)| m.clone()).collect();
         for m in aborted {
-            if let Some(a) = self.active.get(&m) { if !a.round.done { let rid = a.round.rid.clone(); self.finish(peer, &rid, "aborted", None, None, None, None)?; } }
+            if let Some(a) = self.active.get(&m) { let rid = a.rid.clone(); self.finish(peer, &rid, "aborted", None, None, None, None)?; }
             self.end(&m);
         }
         for (eid, rid) in ids {
@@ -205,46 +198,17 @@ impl Handler {
 
     fn mark(&mut self, eid: &str, rid: &str) { self.started.insert(eid.to_string()); self.finished.insert(eid.to_string(), rid.to_string()); }
 
-    /// A request that is complete: round 1 starts the child, a later round answers the calls it holds.
+    /// A request that is complete: its own child is started.
     fn begin(&mut self, peer: &mut Peer, eid: &str, req: Req) -> Result<(), String> {
-        if req.n == 1 {
-            if self.active.contains_key(&req.mid) { return Err(format!("the turn {} already has a run", req.mid)); }
-            let Some(user) = req.user.clone() else { return Err("the first round has no user message".into()) };
-            let mut cfg = self.cfg.clone();
-            cfg.model = alias(&self.cfg.model, req.model.as_deref())?;
-            let session = Session::spawn(&cfg, &req.system, &user, req.specs.clone())?;
-            self.start_round(peer, &req.rid)?;
-            self.active.insert(req.mid.clone(), Active { session, req: eid.to_string(), round: Round::new(1, req.rid.clone()), held: Vec::new(), calls: Vec::new(), awaiting: false, closed: 0, tail: String::new() });
-            return Ok(());
-        }
-        let Some(a) = self.active.get_mut(&req.mid) else {
-            return Err(format!("no run for the turn {}: a held tool call lives only in the run this peer started (it may have been restarted), so round {} cannot continue it", req.mid, req.n));
-        };
-        if !a.awaiting || a.round.n + 1 != req.n { return Err(format!("round {} does not follow round {} of the turn {}", req.n, a.round.n, req.mid)); }
-        if req.results.len() != a.held.len() {
-            return Err(format!("round {} ends with {} tool results but the run holds {} calls", req.n, req.results.len(), a.held.len()));
-        }
-        // A CLI that called two tools at once (not the measured one) sent the second call while the first was held: it belongs to the step that just ended, so it is errored, never held in this new
-        // round. The measured CLI sends its next call only AFTER its first result, so nothing is pending here; give a brief window for a concurrent one to arrive (child -> shim -> us) before re-arming.
-        let until = Instant::now() + LATE_CALL_WINDOW;
-        loop {
-            let ev = { let a = self.active.get_mut(&req.mid).expect("active"); a.session.rx.try_recv() };
-            match ev {
-                Ok(ev) => { self.event(peer, &req.mid, ev)?; }
-                Err(_) => { if Instant::now() >= until { break; } std::thread::sleep(Duration::from_millis(2)); }
-            }
-        }
-        let a = self.active.get_mut(&req.mid).expect("active");
-        for (id, text) in a.held.iter().zip(req.results.iter()) { a.session.answer(*id, &crate::cap::cap_result(text, RESULT_CAP), false)?; }
-        a.held.clear(); a.calls.clear(); a.awaiting = false;
-        a.req = eid.to_string(); a.round = Round::new(req.n, req.rid.clone());
-        self.start_round(peer, &req.rid)
-    }
-
-    fn start_round(&self, peer: &mut Peer, rid: &str) -> Result<(), String> {
-        let r = self.reply(rid);
+        let Some(user) = req.user else { return Err("the request has no user message".into()) };
+        let mut cfg = self.cfg.clone();
+        cfg.model = alias(&self.cfg.model, req.model.as_deref())?;
+        let session = Session::spawn(&cfg, &req.system, &user, req.specs)?;
+        let r = self.reply(&req.rid);
         peer.publish(&r, "chunks", &json!(0))?;
-        peer.publish(&r, "state", &json!("running"))
+        peer.publish(&r, "state", &json!("running"))?;
+        self.active.insert(req.rid.clone(), Active { session, req: eid.to_string(), rid: req.rid, text: String::new(), published: Vec::new(), usage: BTreeMap::new(), closed: 0, tail: String::new() });
+        Ok(())
     }
 
     /// The last words of a reply. `state` is written last: the seat reads the rest once it says done.
@@ -307,7 +271,7 @@ impl Handler {
     fn event(&mut self, peer: &mut Peer, mid: &str, ev: Ev) -> Result<bool, String> {
         let cap = (peer.val_cap() as usize).saturating_sub(CBOR_TEXT_HEADER);
         let a = self.active.get_mut(mid).expect("active");
-        let rid = a.round.rid.clone();
+        let rid = a.rid.clone();
         match ev {
             Ev::Err(line) => {
                 a.tail.push_str(&line); a.tail.push('\n');
@@ -317,7 +281,6 @@ impl Handler {
             Ev::Closed => {
                 a.closed += 1;
                 if a.closed < 2 { return Ok(false); }
-                if a.round.done { return Ok(true); }   // it ended while waiting for a result: the next request says there is no run
                 let rc = wait_code(&mut a.session.child, self.cfg.term_wait);
                 let tail = a.tail.trim().to_string();
                 let why = match rc {
@@ -325,46 +288,41 @@ impl Handler {
                     Some(n) => format!("claude failed (rc {n}): {tail}"),
                     None => format!("claude ended without an exit code (killed by a signal): {tail}"),
                 };
-                let n = a.round.published.len();
+                let n = a.published.len();
                 self.finish(peer, &rid, "error", Some(n), None, None, Some(&why))?;
                 Ok(true)
             }
-            Ev::Call { id, .. } if a.round.done && !a.awaiting => { let _ = a.session.answer(id, "this run has ended", true); Ok(false) }
-            // the CLI calls MCP tools one at a time (measured), so a call that comes while the round has already ended with the first one is not the usual: it is answered at once with what to do, never held
-            Ev::Call { id, .. } if a.round.done => { let _ = a.session.answer(id, "this run takes one tool call at a time: its first call of this step is being run; call this tool again after that result", true); Ok(false) }
-            Ev::Call { id, name, args } => {
-                a.held.push(id);
-                a.calls.push(json!({"name": name, "arguments": if args.is_null() { json!({}) } else { args }}));
-                self.maybe_calls(peer, mid, cap)
+            // the first tool call is the reply: the run is over, the seat runs the tool
+            Ev::Call { name, args } => {
+                let call = json!({"name": name, "arguments": if args.is_null() { json!({}) } else { args }});
+                let (n, usage) = (a.published.len(), usage_of(&a.usage));
+                self.finish(peer, &rid, "done", Some(n), usage, Some(("tool_calls", vec![call])), None)?;
+                self.end(mid);
+                Ok(false)
             }
             Ev::Out(line) => {
                 let Ok(v) = serde_json::from_str::<J>(&line) else { return Ok(false) };
                 match v["type"].as_str() {
                     Some("assistant") => {
                         let msg = &v["message"];
-                        if let Some(id) = msg["id"].as_str() { if msg["usage"].is_object() { a.round.usage.insert(id.to_string(), msg["usage"].clone()); } }
+                        if let Some(id) = msg["id"].as_str() { if msg["usage"].is_object() { a.usage.insert(id.to_string(), msg["usage"].clone()); } }
                         for b in msg["content"].as_array().into_iter().flatten() {
-                            match b["type"].as_str() {
-                                Some("text") => { let t = b["text"].as_str().unwrap_or(""); if !t.is_empty() { if !a.round.text.is_empty() { a.round.text.push_str("\n\n"); } a.round.text.push_str(t); } }
-                                _ => {}
-                            }
+                            if b["type"] == "text" { let t = b["text"].as_str().unwrap_or(""); if !t.is_empty() { if !a.text.is_empty() { a.text.push_str("\n\n"); } a.text.push_str(t); } }
                         }
                         if let Err(e) = self.publish_text(peer, mid, cap) { self.finish(peer, &rid, "error", None, None, None, Some(&e))?; return Ok(true); }
-                        self.maybe_calls(peer, mid, cap)
+                        Ok(false)
                     }
                     Some("result") => {
-                        if a.round.done { return Ok(false); }
                         if v["is_error"] == json!(true) {
                             let why = format!("claude reported an error: {}", v["result"].as_str().filter(|s| !s.is_empty()).or(v["subtype"].as_str()).unwrap_or("no reason given"));
-                            let n = a.round.published.len();
+                            let n = a.published.len();
                             self.finish(peer, &rid, "error", Some(n), None, None, Some(&why))?;
                             return Ok(true);
                         }
-                        if a.round.text.is_empty() { if let Some(t) = v["result"].as_str() { a.round.text = t.to_string(); } }
+                        if a.text.is_empty() { if let Some(t) = v["result"].as_str() { a.text = t.to_string(); } }
                         if let Err(e) = self.publish_text(peer, mid, cap) { self.finish(peer, &rid, "error", None, None, None, Some(&e))?; return Ok(true); }
                         let a = self.active.get_mut(mid).expect("active");
-                        a.round.done = true;
-                        let (n, usage) = (a.round.published.len(), usage_of(&a.round.usage));
+                        let (n, usage) = (a.published.len(), usage_of(&a.usage));
                         self.finish(peer, &rid, "done", Some(n), usage, Some(("stop", Vec::new())), None)?;
                         Ok(true)
                     }
@@ -374,32 +332,20 @@ impl Handler {
         }
     }
 
-    /// The round's text into chunk cells (the one being filled is rewritten as it grows); more than the four chunks the seat reads is an error.
+    /// The reply's text into chunk cells (the one being filled is rewritten as it grows); more than the four chunks the seat reads is an error.
     fn publish_text(&mut self, peer: &mut Peer, mid: &str, cap: usize) -> Result<(), String> {
         let a = self.active.get_mut(mid).expect("active");
-        let pieces = cut(&a.round.text, cap);
-        if pieces.len() > MAX_CHUNKS { return Err(format!("the reply is {} bytes: more than the {MAX_CHUNKS} chunks of {cap} bytes the seat reads", a.round.text.len())); }
-        let rid = a.round.rid.clone();
+        let pieces = cut(&a.text, cap);
+        if pieces.len() > MAX_CHUNKS { return Err(format!("the reply is {} bytes: more than the {MAX_CHUNKS} chunks of {cap} bytes the seat reads", a.text.len())); }
+        let rid = a.rid.clone();
         for (k, p) in pieces.iter().enumerate() {
-            if a.round.published.get(k) != Some(p) {
+            if a.published.get(k) != Some(p) {
                 peer.publish(&format!("{}::Chunk:{rid}:{k}", self.cfg.ns), "text", &json!(p))?;
-                if a.round.published.len() <= k { a.round.published.push(p.clone()); } else { a.round.published[k] = p.clone(); }
+                if a.published.len() <= k { a.published.push(p.clone()); } else { a.published[k] = p.clone(); }
             }
         }
-        let n = a.round.published.len();
+        let n = a.published.len();
         peer.publish(&format!("{}::Reply:{rid}", self.cfg.ns), "chunks", &json!(n))
-    }
-
-    /// The round ends with the FIRST tool call the shim holds: the CLI calls MCP tools one at a time (with two `tool_use` blocks in one message the second call comes only after the first
-    /// was answered), so waiting for every announced call waits for ever. The seat runs the call and its next round carries the result; the second call is that round's.
-    fn maybe_calls(&mut self, peer: &mut Peer, mid: &str, _cap: usize) -> Result<bool, String> {
-        let a = self.active.get_mut(mid).expect("active");
-        if a.round.done || a.held.is_empty() { return Ok(false); }
-        a.round.done = true; a.awaiting = true;
-        let calls = std::mem::take(&mut a.calls);
-        let (rid, n, usage) = (a.round.rid.clone(), a.round.published.len(), usage_of(&a.round.usage));
-        self.finish(peer, &rid, "done", Some(n), usage, Some(("tool_calls", calls)), None)?;
-        Ok(false)
     }
 }
 
@@ -412,8 +358,8 @@ fn wait_code(child: &mut std::process::Child, wait: Duration) -> Option<i32> {
     }
 }
 
-/// The usage of a round: `read` the tokens the model read fresh (input, and written to the prompt cache), `loaded` the tokens served from the prompt cache, `generated` the
-/// output tokens; each only when the CLI said it. Summed over the round's assistant messages (one per message id). None when no message carried usage.
+/// The usage of a run: `read` the tokens the model read fresh (input, and written to the prompt cache), `loaded` the tokens served from the prompt cache, `generated` the
+/// output tokens; each only when the CLI said it. Summed over the run's assistant messages (one per message id). None when no message carried usage.
 pub fn usage_of(by_message: &BTreeMap<String, J>) -> Option<J> {
     let (mut read, mut loaded, mut gen) = (None::<u64>, None::<u64>, None::<u64>);
     let add = |slot: &mut Option<u64>, v: Option<u64>| if let Some(v) = v { *slot = Some(slot.unwrap_or(0) + v); };

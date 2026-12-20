@@ -58,47 +58,10 @@ elif mode == "tool":
     s, tools = start()
     assistant([{"type": "text", "text": "checking"}, {"type": "tool_use", "id": "tu1", "name": "mcp__seat__echo", "input": {"text": "ping"}}], "m1")
     s.send("tools/call", {"name": "echo", "arguments": {"text": "ping"}})
-    r = s.recv()["result"]["content"][0]["text"]
-    emit({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tu1", "content": r}]}})
-    assistant([{"type": "text", "text": "got: " + r + " [tools: " + ",".join(tools) + "]"}], "m2", usage=(11, 13))
-    result("got: " + r, usage=(99, 99))
-elif mode == "toolsize":
-    # the same call as "tool", but the reply says only what the child was handed: its length, both ends and whether a line says something was left out (the reply is chunked, so the result is not echoed)
-    s, tools = start()
-    assistant([{"type": "text", "text": "checking"}, {"type": "tool_use", "id": "tu1", "name": "mcp__seat__echo", "input": {"text": "ping"}}], "m1")
-    s.send("tools/call", {"name": "echo", "arguments": {"text": "ping"}})
-    r = s.recv()["result"]["content"][0]["text"]
-    summary = "len=%d head=%s tail=%s cut=%s" % (len(r), r[:3], r[-3:], "left out" in r)
-    assistant([{"type": "text", "text": summary}], "m2", usage=(1, 1))
-    result(summary, usage=(1, 1))
-elif mode == "two":
-    s, tools = start()
-    assistant([{"type": "tool_use", "id": "tu1", "name": "mcp__seat__echo", "input": {"text": "a"}}, {"type": "tool_use", "id": "tu2", "name": "mcp__seat__other", "input": {"n": 2}}], "m1")
-    # the real CLI calls MCP tools ONE AT A TIME (measured: with two tool_use blocks in one message the second tools/call came only after the first was answered, with or without
-    # readOnlyHint): the first call, its result, then the second
-    s.send("tools/call", {"name": "echo", "arguments": {"text": "a"}}); r1 = s.recv()["result"]["content"][0]["text"]
-    s.send("tools/call", {"name": "other", "arguments": {"n": 2}}); r2 = s.recv()["result"]["content"][0]["text"]
-    assistant([{"type": "text", "text": "got: " + r1 + "|" + r2}], "m2")
-    result("done")
-elif mode == "twoat":
-    # a CLI that did call both at once (not the measured one): the second call arrives while the first is held
-    s, tools = start()
-    assistant([{"type": "tool_use", "id": "tu1", "name": "mcp__seat__echo", "input": {"text": "a"}}, {"type": "tool_use", "id": "tu2", "name": "mcp__seat__other", "input": {"n": 2}}], "m1")
-    i1 = s.send("tools/call", {"name": "echo", "arguments": {"text": "a"}}); i2 = s.send("tools/call", {"name": "other", "arguments": {"n": 2}})
-    got = {}
-    for _ in range(2):
-        r = s.recv(); got[r["id"]] = r["result"]
-    t1 = got[i1]["content"][0]["text"]; t2 = got[i2]["content"][0]["text"]
-    assistant([{"type": "text", "text": "got: " + t1 + "|" + t2 + "|errs=" + str(int(bool(got[i1].get("isError"))) + int(bool(got[i2].get("isError"))))}], "m2")
-    result("done")
+    s.recv()   # never answered: the peer ends the run
 elif mode == "hang":
     assistant([{"type": "text", "text": "thinking"}], "m1")
     time.sleep(3600)
-elif mode == "holdtool":
-    s, tools = start()
-    assistant([{"type": "tool_use", "id": "tu1", "name": "mcp__seat__echo", "input": {"text": "x"}}], "m1")
-    s.send("tools/call", {"name": "echo", "arguments": {"text": "x"}})
-    s.recv()   # waits for ever when the seat never answers
 elif mode == "fail":
     sys.stderr.write("boom: no auth\n"); sys.exit(3)
 elif mode == "keyleak":

@@ -1,8 +1,8 @@
 //! The stdio MCP server Claude Code spawns (`graphlink-claude mcp --socket <path>`), named `seat` in the config the peer hands the child. It speaks newline-delimited JSON-RPC on
-//! stdin/stdout and nothing else: the tools come from the peer and each call is HELD until the peer answers it, over a local unix socket (JSON lines both ways):
+//! stdin/stdout and nothing else: the tools come from the peer, over a local unix socket (JSON lines):
 //!   shim -> peer  `{"op":"list","id":n}`  -> `{"id":n,"tools":[<OpenAI function specs>]}`
-//!   shim -> peer  `{"op":"call","id":n,"name":..,"arguments":{..}}`  -> later `{"id":n,"text":"..","error":false}`
-//! There is no network and no timeout here: a call lasts as long as the seat takes to run the tool (the peer ends the child when the seat retires the turn).
+//!   shim -> peer  `{"op":"call","name":..,"arguments":{..}}`  -> no answer: the peer ends the run at a call
+//! There is no network here.
 use serde_json::{json, Value as J};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -72,14 +72,9 @@ pub fn run(socket: &str) -> Result<(), String> {
                 Err(e) => say(rpc_error(&id, -32603, &e)),
             },
             "tools/call" => {
-                // a call is held on its own thread: Claude makes several in one step and they are answered in any order
-                let (ask, say, out) = (ask.clone(), say.clone(), ());
-                let _ = out;
-                let name = req["params"]["name"].clone(); let args = req["params"]["arguments"].clone();
-                std::thread::spawn(move || match ask(json!({"op": "call", "name": name, "arguments": if args.is_null() { json!({}) } else { args }})) {
-                    Ok(m) => say(rpc_result(&id, json!({"content": [{"type": "text", "text": m["text"].as_str().unwrap_or("")}], "isError": m["error"] == json!(true)}))),
-                    Err(e) => say(rpc_error(&id, -32603, &e)),
-                });
+                let args = req["params"]["arguments"].clone();
+                let call = json!({"op": "call", "name": req["params"]["name"], "arguments": if args.is_null() { json!({}) } else { args }});
+                if let Err(e) = writeln!(writer.lock().unwrap(), "{call}") { say(rpc_error(&id, -32603, &format!("the peer: {e}"))); }
             }
             _ => say(rpc_error(&id, -32601, &format!("method not found: {method}"))),
         }

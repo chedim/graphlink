@@ -1,21 +1,20 @@
-//! One `claude` child for one turn, and the local socket its MCP shim reaches the peer by. Threads only move bytes into a channel (`Ev`); the handler decides.
+//! One `claude` child for one request, and the local socket its MCP shim reaches the peer by. Threads only move bytes into a channel (`Ev`); the handler decides.
 use crate::handler::{Auth, Config};
 use serde_json::{json, Value as J};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::DirBuilderExt;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-/// What happened to the child: a line of its stdout or stderr, a stream that closed (two of them: the child is over), a tool call the shim holds.
-pub enum Ev { Out(String), Err(String), Closed, Call { id: u64, name: String, args: J } }
+/// What happened to the child: a line of its stdout or stderr, a stream that closed (two of them: the child is over), a tool call the shim passed on.
+pub enum Ev { Out(String), Err(String), Closed, Call { name: String, args: J } }
 
 pub struct Session {
     pub child: Child,
     pub rx: Receiver<Ev>,
-    writer: Arc<Mutex<Option<UnixStream>>>,
     dir: PathBuf,
 }
 
@@ -28,7 +27,7 @@ pub fn env_removed(auth: Auth) -> Vec<&'static str> {
 }
 
 /// The child's arguments: the flags of the seat's own claude rung (packs/chat_turn.c1f, `argv`), less `--include-partial-messages` (the peer reads whole messages) and
-/// `--max-turns` (the seat ends a turn by not writing the next round), plus the model alias.
+/// `--max-turns`, plus the model alias.
 pub fn argv(cfg: &Config, mcp_json: &str, system: &str) -> Vec<String> {
     let mut a: Vec<String> = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--tools", "", "--strict-mcp-config", "--mcp-config"].iter().map(|s| s.to_string()).collect();
     a.push(mcp_json.to_string());
@@ -66,20 +65,17 @@ impl Session {
         if sock_s.len() > 100 { return Err(fail(format!("the socket path {sock_s} is too long for a unix socket: set TMPDIR to a shorter folder"))); }
         let listener = UnixListener::bind(&sock).map_err(|e| fail(format!("cannot bind {sock_s}: {e}")))?;
         let (tx, rx) = channel();
-        let writer: Arc<Mutex<Option<UnixStream>>> = Arc::new(Mutex::new(None));
-        let (w2, tx2, specs) = (writer.clone(), tx.clone(), Arc::new(specs));
+        let (tx2, specs) = (tx.clone(), Arc::new(specs));
         std::thread::spawn(move || {
             for conn in listener.incoming() {
                 let Ok(conn) = conn else { continue };
-                let Ok(clone) = conn.try_clone() else { continue };
-                *w2.lock().unwrap() = Some(clone);
+                let Ok(mut writer) = conn.try_clone() else { continue };
                 for line in BufReader::new(conn).lines() {
                     let Ok(line) = line else { break };
                     let Ok(m) = serde_json::from_str::<J>(&line) else { continue };
-                    let Some(id) = m["id"].as_u64() else { continue };
                     match m["op"].as_str() {
-                        Some("list") => { if let Some(s) = w2.lock().unwrap().as_mut() { let _ = writeln!(s, "{}", json!({"id": id, "tools": *specs})); } }
-                        Some("call") => { let _ = tx2.send(Ev::Call { id, name: m["name"].as_str().unwrap_or("").to_string(), args: m["arguments"].clone() }); }
+                        Some("list") => { let _ = writeln!(writer, "{}", json!({"id": m["id"], "tools": *specs})); }
+                        Some("call") => { let _ = tx2.send(Ev::Call { name: m["name"].as_str().unwrap_or("").to_string(), args: m["arguments"].clone() }); }
                         _ => {}
                     }
                 }
@@ -99,14 +95,7 @@ impl Session {
         }
         pump(child.stdout.take().expect("piped"), tx.clone(), Ev::Out);
         pump(child.stderr.take().expect("piped"), tx, Ev::Err);
-        Ok(Session { child, rx, writer, dir })
-    }
-
-    /// The result of a held call, for the shim to hand to Claude.
-    pub fn answer(&self, id: u64, text: &str, error: bool) -> Result<(), String> {
-        let mut g = self.writer.lock().unwrap();
-        let Some(s) = g.as_mut() else { return Err("the tool shim is not connected".into()) };
-        writeln!(s, "{}", json!({"id": id, "text": text, "error": error})).map_err(|e| format!("the tool shim: {e}"))
+        Ok(Session { child, rx, dir })
     }
 
     /// SIGTERM, never SIGKILL.

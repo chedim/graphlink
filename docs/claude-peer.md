@@ -12,27 +12,33 @@ A GraphLink peer, in the contract of the local model peer membrama (`src/peer.rs
 
 The seat writes `membrane::LlmTool:door:<i>.spec` (OpenAI function specs), `membrane::LlmMsg:<mid>:<i>` {role, content, tool_calls?} and last `membrane::LlmRequest:<mid>-<n>` {server, messages, tools, settings}. `settings` is not read (the seat may write it empty); `max_new` and `enable_thinking` play no part. The peer answers with `<ns>::Reply:<rid>` and `<ns>::Chunk:<rid>:<k>` (`rid` is `<mid>-<n>`):
 
-- `Reply.state` is `running`, then `done`, `error` or `aborted` (written last, after the rest). `chunks` says how many chunk nodes exist; `Chunk.text` holds the round's text, each at most `val_cap - 3` bytes (the CBOR header), cut on a character; the seat reads up to four, so a longer text is an `error` that says so.
+- `Reply.state` is `running`, then `done`, `error` or `aborted` (written last, after the rest). `chunks` says how many chunk nodes exist; `Chunk.text` holds the reply's text, each at most `val_cap - 3` bytes (the CBOR header), cut on a character; the seat reads up to four, so a longer text is an `error` that says so.
 - `finish` is `stop`, or `tool_calls` with `tool_calls` `[{name, arguments}]` (bare tool names, the seat's own).
-- `usage` is `{read, loaded, generated}`, summed over the round's assistant messages: `read` is `input_tokens + cache_creation_input_tokens` (what the model read fresh), `loaded` is `cache_read_input_tokens` (served from the prompt cache), `generated` is `output_tokens`. A key whose count the CLI did not give is left out, and with no usage at all there is no `usage` cell. The CLI's final `result` usage is not used: it is the whole run's, not the round's.
+- `usage` is `{read, loaded, generated}`, summed over the run's assistant messages: `read` is `input_tokens + cache_creation_input_tokens` (what the model read fresh), `loaded` is `cache_read_input_tokens` (served from the prompt cache), `generated` is `output_tokens`. A key whose count the CLI did not give is left out, and with no usage at all there is no `usage` cell. The CLI's final `result` usage is not used.
 - The namespace is the `--ns` the owner gives: the seat must read `<ns>::Reply:` for it (`packs/chat_membrama.c1f` reads the literal `membrama::Reply:`; the generic peer rung reads the entry's `ns`).
 
-## The model: one child per turn, a held tool call
+## The model: one request, one child
 
-Round 1 starts one `claude` child for the turn:
+**Every request is a fresh `claude` run that remembers nothing.** The seat sends what the model needs each time, so the peer keeps no conversation: the request id is only a name.
 
 ```
 claude -p --input-format stream-json --output-format stream-json --verbose --tools '' --strict-mcp-config --mcp-config <json> \
-       --allowedTools 'mcp__seat__*' --setting-sources '' --no-session-persistence --model <alias> --system-prompt <the system messages of round 1>
+       --allowedTools 'mcp__seat__*' --setting-sources '' --no-session-persistence --model <alias> --system-prompt <the system messages>
 ```
 
-These are the flags of the seat's claude rung, less `--include-partial-messages` (the peer reads whole messages, not deltas) and `--max-turns` (the seat ends a turn by not writing the next round), plus `--model`. Claude's built-in tools are off. The user message of round 1 goes on stdin as one stream-json line and the pipe is closed. `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` is set, as the rung does.
+These are the flags of the seat's claude rung, less `--include-partial-messages` (the peer reads whole messages, not deltas) and `--max-turns`, plus `--model`. Claude's built-in tools are off. `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` is set, as the rung does.
 
-The seat's tools reach the child as a stdio MCP server named `seat`: `graphlink-claude mcp --socket <path>`, which Claude spawns, linked to the peer by a unix socket in a folder (mode 0700) under the temporary directory. No network, no door call. When Claude calls a tool the shim HOLDS the call (no timeout of its own). The peer ends the round with the FIRST call the shim holds: `finish` is `tool_calls` and the Reply carries that one call. The CLI calls MCP tools one at a time (measured on the real CLI, claude 2.1.327: with two `tool_use` blocks in one message the second `tools/call` came only after the first was answered, with or without `readOnlyHint` on the tools), so waiting for every announced call waited for ever; a step with two tool calls is two rounds. A call that does come while the round has already ended is answered at once with an error that tells the model to call it again after the first result. The seat runs them and writes round n+1, whose last messages are the tool results; the peer gives result i to held call i (the count must match, one result per held call: one, else an `error` reply) and the child goes on; its next text or tool call is Reply n+1. The history of earlier rounds is not sent again: the child has it. A round n+1 for a turn this peer has no run for (it was restarted) is an `error` reply, not a guess.
+The request's other messages go on stdin as ONE user message (one stream-json line, then the pipe is closed), in the order the request lists them, a blank line between them: a user message as it is; an assistant message as its text, then `You called <name> with <arguments as JSON>` for each of its `tool_calls`; a tool message as `The result of that call:` and the result below it. A request with no user message is an `error` reply.
 
-**A tool result is capped on its way to the child** (`graphlink-claude/src/cap.rs`, #1143, operator 2026-11-24): the Claude CLI refuses a tool result over its own limit and the model then gets nothing, so the limit is kept here, where the result is handed to the held call, and not in the seat's door. A result of at most twice 8192 characters comes whole; a longer one is its first 8192 and last 8192 characters with a line between them that says how many characters were left out and how long the whole is. Characters are counted, not bytes. The seat keeps the whole result; only the copy for the CLI is cut. 8192 is the number the seat's door used before (`mc_w_cap`), moved here; it is not measured against the CLI's own limit. Tests: `graphlink-claude/tests/cap.rs`, `tests/turn.rs` (`a_tool_result_over_the_cap_reaches_the_child_as_its_head_and_tail`).
+**A tool result is capped** (`graphlink-claude/src/cap.rs`, #1143, operator 2026-11-24): a result of at most twice 8192 characters comes whole; a longer one is its first 8192 and last 8192 characters with a line between them that says how many characters were left out and how long the whole is. Characters are counted, not bytes. Only the copy for the CLI is cut.
 
-Built: the held call. The stateless replay fallback is **not** built.
+The seat's tools reach the child as a stdio MCP server named `seat`: `graphlink-claude mcp --socket <path>`, which Claude spawns, linked to the peer by a unix socket in a folder (mode 0700) under the temporary directory. No network, no door call. **The first tool call ends the run:** `finish` is `tool_calls`, the Reply carries that one call, and the child gets a SIGTERM. The shim never answers a call; the seat runs the tool, and its next request carries the result. A text answer ends the run with `finish` `stop`.
+
+## Ending
+
+`abort` set on a request, the retire of the request a run is on, and the seat's end of the rings going (or `GRAPHLINK_PARENT`, else the starting process, with `--die-with-parent`) all end the child with SIGTERM, never SIGKILL, and it is reaped; after `--term-wait-ms` a child still there is left and said on stderr. When the seat retires a request, its Reply and Chunk nodes are retired.
+
+A child that exits non-zero, or ends without a result line or a tool call, is an `error` reply that carries the end of its stderr (2000 bytes); a `result` line with `is_error` is an `error` reply. The API key, if it appears in an error text, is replaced by `[key]`.
 
 ## Ending
 
@@ -46,11 +52,11 @@ A child that exits non-zero, or ends without a result line, is an `error` reply 
 
 ## Numbers
 
-All required on the command line, no default: `--slots`, `--key-cap`, `--val-cap`, `--epoch`, `--spins`, `--depth` (the regions and their reading, equal to the seat's `peers` fact), `--nap-ms` (the loop's nap), `--term-wait-ms` (how long to wait for a child after SIGTERM), and `--model` (the alias). There is no blocked-tool-call timeout and no `--max-turns`. Constants in the code, not options: four chunks (what the seat reads) and 2000 bytes of stderr in an error.
+All required on the command line, no default: `--slots`, `--key-cap`, `--val-cap`, `--epoch`, `--spins`, `--depth` (the regions and their reading, equal to the seat's `peers` fact), `--nap-ms` (the loop's nap), `--term-wait-ms` (how long to wait for a child after SIGTERM), and `--model` (the alias). There is no `--max-turns`. Constants in the code, not options: four chunks (what the seat reads) and 2000 bytes of stderr in an error.
 
 ## Not verified
 
-- The real CLI's behaviour beyond the one measured fact above (tool calls come one at a time): that `claude -p` with these flags starts the MCP server from `--mcp-config`, lists the tools, holds a call for as long as it takes (the measured test held one for 15 s), and prints `assistant` lines with `tool_use` blocks before it calls (formerly the round ended on counting them: a CLI that prints them after the call, or one block per line late, would end a round early or late).
+- That the real CLI prints the `assistant` line with its `tool_use` block before it calls: if it calls first, that run's `usage` is missing.
 - That a live `result` line, the usage fields and the `is_error` shape are what the fake prints.
 - That a SIGTERM to the child ends its MCP server too (the shim also ends when its stdin or the socket closes).
 - A socket path over 100 bytes (a long `TMPDIR`) is refused with a message.
@@ -65,7 +71,7 @@ Once the link is open the peer publishes ONE node of its own, `<ns>::Models:main
 
 A seat that reads this node routes those names to the peer while its link is up, with no `cloud_models` entry per model (membrane: `packs/chat_membrama.c1f`, `mb_entry`).
 
-A request names its model as `membrane::LlmRequest:<rid>.model` (round 1 decides; later rounds continue the same child):
+A request names its model as `membrane::LlmRequest:<rid>.model`:
 
 | `model` | the child runs with |
 |---|---|

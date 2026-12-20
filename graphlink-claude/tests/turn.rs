@@ -1,5 +1,5 @@
 //! The turn over shared memory: the seat writes messages, tools and a request; the peer runs a `claude` child (tests/fake_claude.py: NOT the real CLI) and
-//! publishes Reply and Chunk nodes. A round that ends in tool calls is answered by the seat's next request, whose last message is the tool's result.
+//! publishes Reply and Chunk nodes. Every request is a run of its own; the run ends at its first tool call, and the seat's next request carries the result.
 mod common;
 use common::{cell, logged, Rig, KEY};
 use graphlink_claude::handler::Auth;
@@ -53,7 +53,7 @@ fn the_child_is_started_with_the_flags_of_the_seats_claude_rung_and_nothing_else
 }
 
 #[test]
-fn a_tool_call_ends_the_round_and_the_next_request_carries_the_result_into_the_same_run() {
+fn a_tool_call_ends_the_run_and_the_reply_carries_that_one_call() {
     let mut rig = Rig::new("t1");
     rig.seat.round1("c/t1", "tool t1", &["echo"]);
     rig.until_state("c/t1-1", "done");
@@ -61,101 +61,45 @@ fn a_tool_call_ends_the_round_and_the_next_request_carries_the_result_into_the_s
     assert_eq!(cell(&r, "claude::Reply:c/t1-1", "finish"), Some(json!("tool_calls")));
     assert_eq!(cell(&r, "claude::Reply:c/t1-1", "tool_calls"), Some(json!([{"name": "echo", "arguments": {"text": "ping"}}])));
     assert_eq!(text(&r, "c/t1-1"), "checking");
-    // the seat runs the tool and writes round 2: the same messages, the assistant's calls, the tool's result last
-    rig.seat.assistant_calls("c/t1", 2, json!([{"type": "function", "function": {"name": "echo", "arguments": {"text": "ping"}}}]));
-    rig.seat.msg("c/t1", 3, "tool", "PONG");
-    rig.seat.request("c/t1", 2, 4, 1);
-    rig.until_state("c/t1-2", "done");
-    let r = rig.seat.reader();
-    assert_eq!(text(&r, "c/t1-2"), "got: PONG [tools: echo]", "the child continued with the result as the tool's result");
-    assert_eq!(cell(&r, "claude::Reply:c/t1-2", "finish"), Some(json!("stop")));
-    assert_eq!(cell(&r, "claude::Reply:c/t1-2", "usage"), Some(json!({"read": 11, "generated": 13})));
+    let pid = logged("t1")["pid"].as_i64().unwrap();
+    rig.until("the child is gone", |_| !alive(pid));
 }
 
 #[test]
-fn a_tool_result_over_the_cap_reaches_the_child_as_its_head_and_tail() {
-    // the CLI refuses a result over its own limit and the model then gets nothing: the child is handed the first and last 8192 characters and a line that says what was left out (src/cap.rs)
-    let mut rig = Rig::new("tcap");
-    rig.seat.round1("c/tcap", "toolsize tcap", &["echo"]);
-    rig.until_state("c/tcap-1", "done");
-    let big = format!("{}{}{}", "A".repeat(8192), "m".repeat(30_000), "Z".repeat(8192));
-    rig.seat.assistant_calls("c/tcap", 2, json!([{"type": "function", "function": {"name": "echo", "arguments": {"text": "ping"}}}]));
-    rig.seat.msg("c/tcap", 3, "tool", &big);
-    rig.seat.request("c/tcap", 2, 4, 1);
-    rig.until_state("c/tcap-2", "done");
-    let r = rig.seat.reader();
-    let got = text(&r, "c/tcap-2");
-    let len: usize = got.strip_prefix("len=").and_then(|x| x.split(' ').next()).and_then(|x| x.parse().ok()).expect("the length the child saw");
-    assert!(len < 16_700 && len > 16_384, "the child saw the two ends and a line, not the whole {}: {got}", big.len());
-    assert!(got.contains("head=AAA") && got.contains("tail=ZZZ") && got.contains("cut=True"), "{got}");
-}
-
-#[test]
-fn several_tool_uses_of_one_step_are_each_their_own_round_because_the_cli_calls_one_tool_at_a_time() {
-    // measured on the real CLI: with two tool_use blocks in one message the second call comes only after the first was answered. A peer that waited for both before ending the round
-    // waited for ever (turns that took 30 minutes on a seat): the round ends on the first held call, the seat runs it, and the second call is the next round's
+fn the_next_request_is_a_fresh_run_that_is_given_the_call_and_its_result_as_text() {
     let mut rig = Rig::new("t2");
-    rig.seat.round1("c/t2", "two t2", &["echo", "other"]);
-    rig.until_state("c/t2-1", "done");
-    let r = rig.seat.reader();
-    let calls = cell(&r, "claude::Reply:c/t2-1", "tool_calls").unwrap();
-    assert_eq!(calls.as_array().unwrap().len(), 1, "one call in round 1: {calls}");
-    assert_eq!(calls[0]["name"], "echo");
-    rig.seat.assistant_calls("c/t2", 2, json!([]));
-    rig.seat.msg("c/t2", 3, "tool", "result-of-echo");
-    rig.seat.request("c/t2", 2, 4, 1);
-    rig.until_state("c/t2-2", "done");
-    let r = rig.seat.reader();
-    let calls = cell(&r, "claude::Reply:c/t2-2", "tool_calls").unwrap();
-    assert_eq!(calls.as_array().unwrap().len(), 1, "one call in round 2: {calls}");
-    assert_eq!(calls[0]["name"], "other");
-    rig.seat.assistant_calls("c/t2", 4, json!([]));
-    rig.seat.msg("c/t2", 5, "tool", "result-of-other");
-    rig.seat.request("c/t2", 3, 6, 1);
-    rig.until_state("c/t2-3", "done");
-    assert_eq!(text(&rig.seat.reader(), "c/t2-3"), "got: result-of-echo|result-of-other");
+    rig.seat.msg("c/t2", 0, "system", "S");
+    rig.seat.msg("c/t2", 1, "user", "plain t2");
+    rig.seat.assistant_calls("c/t2", 2, json!([{"type": "function", "function": {"name": "echo", "arguments": {"text": "ping"}}}]));
+    rig.seat.msg("c/t2", 3, "tool", "PONG");
+    rig.seat.tools(&["echo"]);
+    rig.seat.request("c/t2", 7, 4, 1);   // nothing of it was seen before: any request is a run
+    rig.until_state("c/t2-7", "done");
+    assert_eq!(logged("t2")["user"], json!("plain t2\n\nYou called echo with {\"text\":\"ping\"}\n\nThe result of that call:\nPONG"));
 }
 
 #[test]
-fn a_cli_that_calls_two_tools_at_once_gets_an_error_for_the_second_and_can_call_it_again() {
-    // not the measured CLI, but a later one might: the call that comes while the round is over is answered at once with an error that says what to do, never held for ever
-    let mut rig = Rig::new("t4");
-    rig.seat.round1("c/t4", "twoat t4", &["echo", "other"]);
-    rig.until_state("c/t4-1", "done");
-    let calls = cell(&rig.seat.reader(), "claude::Reply:c/t4-1", "tool_calls").unwrap();
-    assert_eq!(calls.as_array().unwrap().len(), 1, "{calls}");
-    rig.seat.assistant_calls("c/t4", 2, json!([]));
-    rig.seat.msg("c/t4", 3, "tool", "result-of-echo");
-    rig.seat.request("c/t4", 2, 4, 1);
-    rig.until_state("c/t4-2", "done");
-    // which of the two calls reaches the peer first is not fixed (two threads of the shim): exactly one of them is held and gets the result, the other is answered at once with the error
-    let said = text(&rig.seat.reader(), "c/t4-2");
-    assert!(said.contains("result-of-") && said.contains("takes one tool call at a time") && said.ends_with("|errs=1"), "one call got the result, the other the error: {said}");
+fn a_tool_result_over_the_cap_is_given_as_its_head_and_tail() {
+    let mut rig = Rig::new("tcap");
+    let big = format!("{}{}{}", "A".repeat(8192), "m".repeat(30_000), "Z".repeat(8192));
+    rig.seat.msg("c/tcap", 0, "system", "S");
+    rig.seat.msg("c/tcap", 1, "user", "plain tcap");
+    rig.seat.msg("c/tcap", 2, "tool", &big);
+    rig.seat.tools(&["echo"]);
+    rig.seat.request("c/tcap", 1, 3, 1);
+    rig.until_state("c/tcap-1", "done");
+    let got = logged("tcap")["user"].as_str().unwrap().to_string();
+    assert!(got.len() < 16_700 && got.contains("AAA") && got.ends_with("ZZZ") && got.contains("left out"), "{}", got.len());
 }
 
 #[test]
-fn a_second_round_with_the_wrong_number_of_results_is_an_error() {
-    let mut rig = Rig::new("t3");
-    rig.seat.round1("c/t3", "tool t3", &["echo"]);
-    rig.until_state("c/t3-1", "done");
-    rig.seat.assistant_calls("c/t3", 2, json!([]));
-    rig.seat.msg("c/t3", 3, "tool", "one");
-    rig.seat.msg("c/t3", 4, "tool", "two");
-    rig.seat.request("c/t3", 2, 5, 1);
-    rig.until_state("c/t3-2", "error");
-    assert!(cell(&rig.seat.reader(), "claude::Reply:c/t3-2", "error").unwrap().as_str().unwrap().contains("2"), "names the count of results");
-}
-
-#[test]
-fn a_later_round_with_no_run_for_the_turn_is_an_error_not_a_guess() {
+fn a_request_with_no_user_message_is_an_error() {
     let mut rig = Rig::new("n1");
-    // the peer never saw round 1 (it was restarted): only round 2 is there
-    rig.seat.msg("c/n1", 0, "system", "S"); rig.seat.msg("c/n1", 1, "user", "plain n1"); rig.seat.tools(&["echo"]);
-    rig.seat.assistant_calls("c/n1", 2, json!([]));
-    rig.seat.msg("c/n1", 3, "tool", "r");
-    rig.seat.request("c/n1", 2, 4, 1);
-    rig.until_state("c/n1-2", "error");
-    assert!(cell(&rig.seat.reader(), "claude::Reply:c/n1-2", "error").unwrap().as_str().unwrap().contains("no run"));
+    rig.seat.msg("c/n1", 0, "system", "S");
+    rig.seat.tools(&["echo"]);
+    rig.seat.request("c/n1", 1, 1, 1);
+    rig.until_state("c/n1-1", "error");
+    assert!(cell(&rig.seat.reader(), "claude::Reply:c/n1-1", "error").unwrap().as_str().unwrap().contains("no user message"));
 }
 
 #[test]
@@ -190,12 +134,12 @@ fn retiring_the_request_retires_the_reply_and_its_chunks() {
 }
 
 #[test]
-fn retiring_the_request_of_a_run_waiting_for_a_tool_result_ends_the_child() {
+fn retiring_the_request_of_a_run_ends_the_child() {
     let mut rig = Rig::new("r2");
-    rig.seat.round1("c/r2", "holdtool r2", &["echo"]);
-    rig.until_state("c/r2-1", "done");
+    rig.seat.round1("c/r2", "hang r2", &["echo"]);
+    rig.until("the text so far", |r| text(r, "c/r2-1") == "thinking");
     let pid = logged("r2")["pid"].as_i64().unwrap();
-    assert!(alive(pid), "the child holds the call");
+    assert!(alive(pid));
     rig.seat.retire("membrane::LlmRequest:c/r2-1");
     rig.until("the child is gone", |_| !alive(pid));
 }
