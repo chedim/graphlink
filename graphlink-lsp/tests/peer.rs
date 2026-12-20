@@ -79,3 +79,16 @@ fn a_write_that_cannot_be_taken_is_refused_in_its_receipt_with_the_reason() {
     assert_eq!(by("w4"), None, "a complete one is taken");
     assert!(by("w5").unwrap().contains("already served"), "{refusals:?}");
 }
+
+#[test]
+fn a_server_made_by_two_separate_writes_exists_once_it_has_both_exts_and_argv() {
+    let (mut seat, mut b, _d) = rig("twowrites", 4);
+    seat.write("w1", "lsp::Server:py", "argv", json!(["pyright-langserver", "--stdio"]));
+    run(&mut seat, &mut b, 10);
+    assert!(cell(&seat.reader(), "lsp::Server:py", "state").is_none(), "half a server is not a server yet");
+    seat.write("w2", "lsp::Server:py", "exts", json!(["py"]));
+    run(&mut seat, &mut b, 10);
+    assert_eq!(cell(&seat.reader(), "lsp::Server:py", "state"), Some(json!("idle")), "both are there: the server is made");
+    let refusals: Vec<Option<String>> = seat.events.iter().filter_map(|e| match e { graphlink_core::link::Event::Op(graphlink_core::frame::Op::Res { refused, .. }) => Some(refused.clone()), _ => None }).collect();
+    assert!(refusals.iter().all(Option::is_none), "neither write was refused: {refusals:?}");
+}

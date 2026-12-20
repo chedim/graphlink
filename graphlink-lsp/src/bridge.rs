@@ -15,12 +15,14 @@ pub struct LspBridge {
     warned: HashSet<String>,
     /// the props last published per eid: a node whose settled props did not move keeps its cells
     seen: HashMap<String, Vec<(String, J)>>,
+    /// a Server given only one of its two props so far (the seat may write them one by one): it is made when it has both
+    drafts: HashMap<String, (Option<Vec<String>>, Option<Vec<String>>)>,
 }
 
 fn strings(v: &J) -> Option<Vec<String>> { v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()) }
 
 impl LspBridge {
-    pub fn new(peer: Peer, ns: &str, lsp: Lsp) -> LspBridge { LspBridge { peer, ns: ns.to_string(), lsp, warned: HashSet::new(), seen: HashMap::new() } }
+    pub fn new(peer: Peer, ns: &str, lsp: Lsp) -> LspBridge { LspBridge { peer, ns: ns.to_string(), lsp, warned: HashSet::new(), seen: HashMap::new(), drafts: HashMap::new() } }
 
     pub fn tick(&mut self, now: f64) -> Result<(), String> {
         let seen = self.peer.before();
@@ -50,9 +52,17 @@ impl LspBridge {
                 let p = &value["props"];
                 (strings(&p["exts"]).unwrap_or_default(), strings(&p["argv"]).unwrap_or_default())
             } else if prop == "exts" || prop == "argv" {
-                let Some(c) = cur else { return Some(format!("{id} does not exist: create it with exts and argv")) };
                 let v = match strings(value) { Some(v) => v, None => return Some(format!("{id}.{prop} is a list of texts")) };
-                if prop == "exts" { (v, c.argv) } else { (c.exts, v) }
+                match cur {
+                    Some(c) => if prop == "exts" { (v, c.argv) } else { (c.exts, v) },
+                    None => {
+                        // not made yet: this is one of the two writes that make it
+                        let d = self.drafts.entry(name.to_string()).or_default();
+                        if prop == "exts" { d.0 = Some(v); } else { d.1 = Some(v); }
+                        let (e, a) = (d.0.clone(), d.1.clone());
+                        match (e, a) { (Some(e), Some(a)) => { self.drafts.remove(name); (e, a) } _ => return None }
+                    }
+                }
             } else {
                 return Some(format!("{id} is read-only but for exts and argv: its state, command and error are readings"));
             };
