@@ -74,7 +74,7 @@ pub struct Handler {
     reclaim_warned: bool,
 }
 
-struct Req { rid: String, msgs: Vec<Msg>, specs: Vec<J>, max_new: Option<u64> }
+struct Req { rid: String, msgs: Vec<Msg>, specs: Vec<J>, max_new: Option<u64>, model: Option<String> }
 enum Read { Wait, Aborted, Failed(String), Ready(Req) }
 enum Next { Go, Over, Kill }
 
@@ -106,8 +106,10 @@ fn read_request(peer: &Peer, eid: &str, rid: &str) -> Result<Read, String> {
     if let Some(ids) = maybe!(peer, eid, "tools") {
         for tid in ids.as_array().into_iter().flatten().filter_map(J::as_str) { specs.push(need!(peer, tid, "spec")); }
     }
-    let max_new = maybe!(peer, eid, "settings").and_then(|s| s["max_new"].as_u64());
-    Ok(Read::Ready(Req { rid: rid.to_string(), msgs, specs, max_new }))
+    let settings = maybe!(peer, eid, "settings");
+    let max_new = settings.as_ref().and_then(|s| s["max_new"].as_u64());
+    let model = settings.as_ref().and_then(|s| s["model"].as_str()).filter(|m| !m.is_empty()).map(String::from);
+    Ok(Read::Ready(Req { rid: rid.to_string(), msgs, specs, max_new, model }))
 }
 
 impl Handler {
@@ -167,7 +169,7 @@ impl Handler {
 
     /// A request that is complete: its call starts.
     fn begin(&mut self, peer: &mut Peer, eid: &str, req: Req) -> Result<(), String> {
-        let body = build_body(&self.cfg.model, &req.msgs, &req.specs, req.max_new)?;
+        let body = build_body(req.model.as_deref().unwrap_or(&self.cfg.model), &req.msgs, &req.specs, req.max_new)?;
         let key = self.key()?;
         let url = format!("{}/chat/completions", self.cfg.base_url.trim_end_matches('/'));
         let run = Run::spawn(&self.cfg.curl_bin, &url, key.as_deref(), &body.to_string())?;

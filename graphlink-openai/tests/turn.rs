@@ -174,3 +174,17 @@ fn a_reply_cut_by_the_servers_length_limit_says_so_in_finish() {
     rig.until_state("c/l1-1", "done");
     assert_eq!(cell(&rig.seat.reader(), "openai::Reply:c/l1-1", "finish"), Some(json!("length")));
 }
+
+#[test]
+fn the_requests_settings_model_is_the_model_asked_and_the_command_line_model_is_the_default() {
+    let api = FakeApi::start(vec![Reply::Sse(vec![delta("a"), finish("stop")]), Reply::Sse(vec![delta("b"), finish("stop")])]);
+    let mut rig = Rig::new("t9", &api.base_url());
+    rig.seat.msg("c/t9", 0, "user", "hi");
+    rig.seat.request("c/t9", 1, 1, 0, json!({"model": "other-model"}));
+    rig.until_state("c/t9-1", "done");
+    assert_eq!(api.requests()[0].body["model"], json!("other-model"), "the seat's pick wins");
+    rig.seat.msg("c/t9", 1, "user", "again");
+    rig.seat.request("c/t9", 2, 2, 0, json!({}));
+    rig.until_state("c/t9-2", "done");
+    assert_ne!(api.requests()[1].body["model"], json!("other-model"), "no pick: the command line's model");
+}
