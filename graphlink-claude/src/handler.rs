@@ -1,6 +1,6 @@
 //! The request handler (docs/claude-peer.md): each of the seat's chat requests is answered by a `claude` child of its own, which remembers nothing of any other.
 //! Sans-I/O like the peer: `tick` is called by whoever owns the thread and never blocks (except at the end of a child, for as long as `term_wait` allows).
-//! The request's messages are the child's one user message; its first tool call ends the run and is the reply, and the seat's next request carries the result.
+//! The request's messages are the child's one user message; its first message with tool calls ends the run and those calls are the reply; the seat's next request carries the results.
 use crate::peer::{Peer, Seen};
 use crate::session::{Ev, Session};
 use graphlink_core::frame::Target;
@@ -58,6 +58,7 @@ struct Active {
     req: String,
     rid: String,
     text: String,
+    calls: Vec<J>,
     published: Vec<String>,
     usage: BTreeMap<String, J>,
     closed: u8,
@@ -207,7 +208,7 @@ impl Handler {
         let r = self.reply(&req.rid);
         peer.publish(&r, "chunks", &json!(0))?;
         peer.publish(&r, "state", &json!("running"))?;
-        self.active.insert(req.rid.clone(), Active { session, req: eid.to_string(), rid: req.rid, text: String::new(), published: Vec::new(), usage: BTreeMap::new(), closed: 0, tail: String::new() });
+        self.active.insert(req.rid.clone(), Active { session, req: eid.to_string(), rid: req.rid, text: String::new(), calls: Vec::new(), published: Vec::new(), usage: BTreeMap::new(), closed: 0, tail: String::new() });
         Ok(())
     }
 
@@ -292,14 +293,6 @@ impl Handler {
                 self.finish(peer, &rid, "error", Some(n), None, None, Some(&why))?;
                 Ok(true)
             }
-            // the first tool call is the reply: the run is over, the seat runs the tool
-            Ev::Call { name, args } => {
-                let call = json!({"name": name, "arguments": if args.is_null() { json!({}) } else { args }});
-                let (n, usage) = (a.published.len(), usage_of(&a.usage));
-                self.finish(peer, &rid, "done", Some(n), usage, Some(("tool_calls", vec![call])), None)?;
-                self.end(mid);
-                Ok(false)
-            }
             Ev::Out(line) => {
                 let Ok(v) = serde_json::from_str::<J>(&line) else { return Ok(false) };
                 match v["type"].as_str() {
@@ -307,9 +300,18 @@ impl Handler {
                         let msg = &v["message"];
                         if let Some(id) = msg["id"].as_str() { if msg["usage"].is_object() { a.usage.insert(id.to_string(), msg["usage"].clone()); } }
                         for b in msg["content"].as_array().into_iter().flatten() {
+                            if b["type"] == "tool_use" { let n = b["name"].as_str().unwrap_or(""); a.calls.push(json!({"name": n.strip_prefix("mcp__seat__").unwrap_or(n), "arguments": b["input"]})); }
                             if b["type"] == "text" { let t = b["text"].as_str().unwrap_or(""); if !t.is_empty() { if !a.text.is_empty() { a.text.push_str("\n\n"); } a.text.push_str(t); } }
                         }
                         if let Err(e) = self.publish_text(peer, mid, cap) { self.finish(peer, &rid, "error", None, None, None, Some(&e))?; return Ok(true); }
+                        Ok(false)
+                    }
+                    // the message is complete: its tool calls are the reply, the run is over and the seat runs the tools
+                    Some("stream_event") if v["event"]["type"] == "message_stop" && !a.calls.is_empty() => {
+                        let calls = std::mem::take(&mut a.calls);
+                        let (n, usage) = (a.published.len(), usage_of(&a.usage));
+                        self.finish(peer, &rid, "done", Some(n), usage, Some(("tool_calls", calls)), None)?;
+                        self.end(mid);
                         Ok(false)
                     }
                     Some("result") => {

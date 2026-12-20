@@ -9,8 +9,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
-/// What happened to the child: a line of its stdout or stderr, a stream that closed (two of them: the child is over), a tool call the shim passed on.
-pub enum Ev { Out(String), Err(String), Closed, Call { name: String, args: J } }
+/// What happened to the child: a line of its stdout or stderr, a stream that closed (two of them: the child is over).
+pub enum Ev { Out(String), Err(String), Closed }
 
 pub struct Session {
     pub child: Child,
@@ -26,10 +26,10 @@ pub fn env_removed(auth: Auth) -> Vec<&'static str> {
     v
 }
 
-/// The child's arguments: the flags of the seat's own claude rung (packs/chat_turn.c1f, `argv`), less `--include-partial-messages` (the peer reads whole messages) and
+/// The child's arguments: the flags of the seat's own claude rung (packs/chat_turn.c1f, `argv`), less
 /// `--max-turns`, plus the model alias.
 pub fn argv(cfg: &Config, mcp_json: &str, system: &str) -> Vec<String> {
-    let mut a: Vec<String> = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--tools", "", "--strict-mcp-config", "--mcp-config"].iter().map(|s| s.to_string()).collect();
+    let mut a: Vec<String> = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--tools", "", "--strict-mcp-config", "--mcp-config"].iter().map(|s| s.to_string()).collect();
     a.push(mcp_json.to_string());
     for s in ["--allowedTools", "mcp__seat__*", "--setting-sources", "", "--no-session-persistence", "--model"] { a.push(s.to_string()); }
     a.push(cfg.model.clone());
@@ -65,7 +65,7 @@ impl Session {
         if sock_s.len() > 100 { return Err(fail(format!("the socket path {sock_s} is too long for a unix socket: set TMPDIR to a shorter folder"))); }
         let listener = UnixListener::bind(&sock).map_err(|e| fail(format!("cannot bind {sock_s}: {e}")))?;
         let (tx, rx) = channel();
-        let (tx2, specs) = (tx.clone(), Arc::new(specs));
+        let specs = Arc::new(specs);
         std::thread::spawn(move || {
             for conn in listener.incoming() {
                 let Ok(conn) = conn else { continue };
@@ -75,7 +75,6 @@ impl Session {
                     let Ok(m) = serde_json::from_str::<J>(&line) else { continue };
                     match m["op"].as_str() {
                         Some("list") => { let _ = writeln!(writer, "{}", json!({"id": m["id"], "tools": *specs})); }
-                        Some("call") => { let _ = tx2.send(Ev::Call { name: m["name"].as_str().unwrap_or("").to_string(), args: m["arguments"].clone() }); }
                         _ => {}
                     }
                 }

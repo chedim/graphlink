@@ -1,10 +1,10 @@
-//! The stdio MCP server Claude Code spawns (`graphlink-claude mcp --socket <path>`): it lists the seat's tools and hands each call to the peer over the local socket.
+//! The stdio MCP server Claude Code spawns (`graphlink-claude mcp --socket <path>`): it lists the seat's tools from the peer over the local socket, and never answers a call.
 use serde_json::{json, Value as J};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
 use std::process::{Command, Stdio};
 
-/// a peer end of the socket: serves the tools list, hands out calls, answers when told
+/// a peer end of the socket: serves the tools list, records anything else it is sent
 fn serve_socket(path: &str, tools: J) -> (std::sync::mpsc::Receiver<J>, std::sync::Arc<std::sync::Mutex<Option<std::os::unix::net::UnixStream>>>) {
     let l = UnixListener::bind(path).unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -25,7 +25,7 @@ fn serve_socket(path: &str, tools: J) -> (std::sync::mpsc::Receiver<J>, std::syn
 }
 
 #[test]
-fn the_shim_speaks_mcp_lists_the_tools_and_hands_a_call_to_the_peer_without_answering_it() {
+fn the_shim_speaks_mcp_lists_the_tools_and_never_answers_a_call() {
     let dir = std::env::temp_dir().join(format!("gc-mcp-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let sock = dir.join("s").to_string_lossy().to_string();
@@ -46,10 +46,10 @@ fn the_shim_speaks_mcp_lists_the_tools_and_hands_a_call_to_the_peer_without_answ
     let r = read();
     assert_eq!(r["result"]["tools"], json!([{"name": "echo", "description": "d", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}}]));
     ask(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "echo", "arguments": {"text": "hi"}}}));
-    let c = calls.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
-    assert_eq!((c["name"].clone(), c["arguments"].clone()), (json!("echo"), json!({"text": "hi"})));
     ask(json!({"jsonrpc": "2.0", "id": 5, "method": "nothing/known"}));
-    assert_eq!(read()["error"]["code"], json!(-32601));
+    let r = read();
+    assert_eq!((r["id"].clone(), r["error"]["code"].clone()), (json!(5), json!(-32601)), "the call before it got no answer");
+    assert!(calls.try_recv().is_err(), "the peer reads the calls from the child, not from the shim");
     drop(ask);
     drop(stdin);
     let _ = child.wait();   // stdin closed: the shim ends

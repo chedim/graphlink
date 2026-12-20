@@ -1,7 +1,7 @@
 //! The stdio MCP server Claude Code spawns (`graphlink-claude mcp --socket <path>`), named `seat` in the config the peer hands the child. It speaks newline-delimited JSON-RPC on
 //! stdin/stdout and nothing else: the tools come from the peer, over a local unix socket (JSON lines):
 //!   shim -> peer  `{"op":"list","id":n}`  -> `{"id":n,"tools":[<OpenAI function specs>]}`
-//!   shim -> peer  `{"op":"call","name":..,"arguments":{..}}`  -> no answer: the peer ends the run at a call
+//! A `tools/call` is never answered: the peer reads the calls in the child's own output and ends the run.
 //! There is no network here.
 use serde_json::{json, Value as J};
 use std::collections::HashMap;
@@ -71,11 +71,7 @@ pub fn run(socket: &str) -> Result<(), String> {
                 }
                 Err(e) => say(rpc_error(&id, -32603, &e)),
             },
-            "tools/call" => {
-                let args = req["params"]["arguments"].clone();
-                let call = json!({"op": "call", "name": req["params"]["name"], "arguments": if args.is_null() { json!({}) } else { args }});
-                if let Err(e) = writeln!(writer.lock().unwrap(), "{call}") { say(rpc_error(&id, -32603, &format!("the peer: {e}"))); }
-            }
+            "tools/call" => {}
             _ => say(rpc_error(&id, -32601, &format!("method not found: {method}"))),
         }
     }

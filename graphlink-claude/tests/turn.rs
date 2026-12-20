@@ -44,8 +44,8 @@ fn the_child_is_started_with_the_flags_of_the_seats_claude_rung_and_nothing_else
     for (f, v) in [("--input-format", "stream-json"), ("--output-format", "stream-json"), ("--tools", ""), ("--allowedTools", "mcp__seat__*"), ("--setting-sources", ""), ("--model", "sonnet"), ("--system-prompt", "You are the graph.")] {
         assert_eq!(argv[flag(f) + 1], v, "{f}");
     }
-    for f in ["--verbose", "--strict-mcp-config", "--no-session-persistence"] { flag(f); }
-    assert!(!argv.contains(&"--max-turns") && !argv.contains(&"--include-partial-messages"), "{argv:?}");
+    for f in ["--verbose", "--include-partial-messages", "--strict-mcp-config", "--no-session-persistence"] { flag(f); }
+    assert!(!argv.contains(&"--max-turns"), "{argv:?}");
     assert!(!argv.contains(&"--bare") && !argv.contains(&"--dangerously-skip-permissions"));
     assert_eq!(l["user"], json!("plain p2"), "the user message is on stdin");
     let cfg: J = serde_json::from_str(argv[flag("--mcp-config") + 1]).unwrap();
@@ -53,13 +53,13 @@ fn the_child_is_started_with_the_flags_of_the_seats_claude_rung_and_nothing_else
 }
 
 #[test]
-fn a_tool_call_ends_the_run_and_the_reply_carries_that_one_call() {
+fn a_message_with_tool_calls_ends_the_run_and_the_reply_carries_all_of_them() {
     let mut rig = Rig::new("t1");
     rig.seat.round1("c/t1", "tool t1", &["echo"]);
     rig.until_state("c/t1-1", "done");
     let r = rig.seat.reader();
     assert_eq!(cell(&r, "claude::Reply:c/t1-1", "finish"), Some(json!("tool_calls")));
-    assert_eq!(cell(&r, "claude::Reply:c/t1-1", "tool_calls"), Some(json!([{"name": "echo", "arguments": {"text": "ping"}}])));
+    assert_eq!(cell(&r, "claude::Reply:c/t1-1", "tool_calls"), Some(json!([{"name": "echo", "arguments": {"text": "ping"}}, {"name": "echo", "arguments": {"text": "pong"}}])));
     assert_eq!(text(&r, "c/t1-1"), "checking");
     let pid = logged("t1")["pid"].as_i64().unwrap();
     rig.until("the child is gone", |_| !alive(pid));

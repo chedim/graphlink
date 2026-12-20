@@ -26,13 +26,13 @@ claude -p --input-format stream-json --output-format stream-json --verbose --too
        --allowedTools 'mcp__seat__*' --setting-sources '' --no-session-persistence --model <alias> --system-prompt <the system messages>
 ```
 
-These are the flags of the seat's claude rung, less `--include-partial-messages` (the peer reads whole messages, not deltas) and `--max-turns`, plus `--model`. Claude's built-in tools are off. `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` is set, as the rung does.
+These are the flags of the seat's claude rung, less `--max-turns`, plus `--model`. `--include-partial-messages` is there for the `message_stop` that ends a message with tool calls. Claude's built-in tools are off. `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` is set, as the rung does.
 
 The request's other messages go on stdin as ONE user message (one stream-json line, then the pipe is closed), in the order the request lists them, a blank line between them: a user message as it is; an assistant message as its text, then `You called <name> with <arguments as JSON>` for each of its `tool_calls`; a tool message as `The result of that call:` and the result below it. A request with no user message is an `error` reply.
 
 **A tool result is capped** (`graphlink-claude/src/cap.rs`, #1143, operator 2026-11-24): a result of at most twice 8192 characters comes whole; a longer one is its first 8192 and last 8192 characters with a line between them that says how many characters were left out and how long the whole is. Characters are counted, not bytes. Only the copy for the CLI is cut.
 
-The seat's tools reach the child as a stdio MCP server named `seat`: `graphlink-claude mcp --socket <path>`, which Claude spawns, linked to the peer by a unix socket in a folder (mode 0700) under the temporary directory. No network, no door call. **The first tool call ends the run:** `finish` is `tool_calls`, the Reply carries that one call, and the child gets a SIGTERM. The shim never answers a call; the seat runs the tool, and its next request carries the result. A text answer ends the run with `finish` `stop`.
+The seat's tools reach the child as a stdio MCP server named `seat`: `graphlink-claude mcp --socket <path>`, which Claude spawns, linked to the peer by a unix socket in a folder (mode 0700) under the temporary directory. No network, no door call. **The first message with tool calls ends the run:** when the child's `message_stop` arrives (`--include-partial-messages`), `finish` is `tool_calls`, the Reply carries every call of that message in order, and the child gets a SIGTERM. The shim never answers a call; the seat runs the tools, and its next request carries the results. A text answer ends the run with `finish` `stop`.
 
 ## Ending
 

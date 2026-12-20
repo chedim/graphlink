@@ -56,8 +56,12 @@ if mode == "plain":
     result("hello from claude")
 elif mode == "tool":
     s, tools = start()
-    assistant([{"type": "text", "text": "checking"}, {"type": "tool_use", "id": "tu1", "name": "mcp__seat__echo", "input": {"text": "ping"}}], "m1")
+    # as the real CLI with --include-partial-messages: one assistant line per block of the same message, then message_stop
+    assistant([{"type": "text", "text": "checking"}], "m1")
+    for i, t in enumerate(["ping", "pong"]):
+        assistant([{"type": "tool_use", "id": f"tu{i}", "name": "mcp__seat__echo", "input": {"text": t}}], "m1")
     s.send("tools/call", {"name": "echo", "arguments": {"text": "ping"}})
+    emit({"type": "stream_event", "event": {"type": "message_stop"}})
     s.recv()   # never answered: the peer ends the run
 elif mode == "hang":
     assistant([{"type": "text", "text": "thinking"}], "m1")
