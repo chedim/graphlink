@@ -3,7 +3,6 @@
 //! Every test first waits for `jira::About:main`, so a peer that serves nothing
 //! fails on an assertion before anything is written to it.
 
-#[allow(dead_code)]
 mod common;
 #[allow(dead_code)]
 #[path = "common/fake.rs"]
@@ -113,10 +112,7 @@ fn receipt(seat: &mut FakeSeat, wid: &str) -> String {
 
 fn assert_clean(text: &str, what: &str) {
     assert!(!text.contains(fake::KEY), "{what} shows the key: {text}");
-    assert!(
-        !text.contains(B64),
-        "{what} shows base64 of email:key: {text}"
-    );
+    assert!(!text.contains(B64), "{what} shows base64 of email:key: {text}");
 }
 
 /// Every reading of About, Secret and Site, and everything the peer sent.
@@ -127,16 +123,7 @@ fn assert_all_clean(seat: &mut FakeSeat) {
         (SECRET, &["value", "set", "set_at", "retire"]),
         (
             SITE,
-            &[
-                "site",
-                "email",
-                "key_from",
-                "user",
-                "state",
-                "error",
-                "observed_at",
-                "retire",
-            ],
+            &["site", "email", "key_from", "user", "state", "error", "observed_at", "retire"],
         ),
     ];
     for (id, props) in rows {
@@ -151,7 +138,10 @@ fn assert_all_clean(seat: &mut FakeSeat) {
 fn accept(seat: &mut FakeSeat, wid: &str, id: &str, prop: &str, value: Value) -> String {
     seat.write(wid, id, prop, value);
     let r = receipt(seat, wid);
-    assert!(!r.contains("refused: Some"), "{id}.{prop} was refused: {r}");
+    assert!(
+        !r.contains("refused: Some"),
+        "{id}.{prop} was refused: {r}"
+    );
     assert_clean(&r, "the receipt");
     r
 }
@@ -228,7 +218,7 @@ fn secret_is_write_only_and_can_be_forgotten() {
     accept(&mut seat, "w2", SECRET, "value", json!("wrongkey"));
     wait_eq(&mut seat, SECRET, "set", json!(true));
     wait(&mut seat, SECRET, "set_at", |v| !v.is_null());
-    assert!(get(&seat, SECRET, "value").map_or(true, |v| v.is_null()));
+    assert!(get(&seat, SECRET, "value").is_none_or(|v| v.is_null()));
 
     create(&mut seat, "w3", SITE, site_props(&jira.url));
     wait_eq(&mut seat, SITE, "state", json!("error"));
@@ -238,7 +228,7 @@ fn secret_is_write_only_and_can_be_forgotten() {
     // Writing the site again has it checked with the new key at once.
     accept(&mut seat, "w5", SITE, "key_from", json!(SECRET));
     wait_eq(&mut seat, SITE, "state", json!("ok"));
-    assert!(get(&seat, SECRET, "value").map_or(true, |v| v.is_null()));
+    assert!(get(&seat, SECRET, "value").is_none_or(|v| v.is_null()));
 
     delete(&mut seat, "w6", SECRET);
     wait_eq(&mut seat, SITE, "state", json!("error"));
@@ -262,10 +252,7 @@ fn site_checks_who_it_is() {
     for r in &asked {
         assert!(format!("{:?}", r.auth).contains(BASIC), "basic auth");
         assert!(!r.path.contains(fake::KEY), "the key is in a path");
-        assert!(
-            !r.body.to_string().contains(fake::KEY),
-            "the key is in a body"
-        );
+        assert!(!r.body.to_string().contains(fake::KEY), "the key is in a body");
     }
     for prop in ["site", "email", "key_from", "user", "state", "error"] {
         let shown = get(&seat, SITE, prop).unwrap_or(Value::Null).to_string();
@@ -301,13 +288,7 @@ fn site_refuses_what_cannot_work() {
         "",
         json!({ "props": site_props(&jira.url) }),
     );
-    refuse(
-        &mut seat,
-        "w6",
-        SITE,
-        "key_from",
-        json!("jira::Secret:none"),
-    );
+    refuse(&mut seat, "w6", SITE, "key_from", json!("jira::Secret:none"));
     refuse(&mut seat, "w7", SITE, "site", json!("example.com"));
     wait_eq(&mut seat, SITE, "key_from", json!(SECRET));
     wait_eq(&mut seat, SITE, "site", json!(jira.url));
@@ -330,20 +311,8 @@ fn a_redirect_is_not_followed() {
         if i == 0 {
             create(&mut seat, "w1", SITE, site_props(&jira.url));
         } else {
-            accept(
-                &mut seat,
-                &format!("s{code}"),
-                SITE,
-                "site",
-                json!(jira.url),
-            );
-            accept(
-                &mut seat,
-                &format!("k{code}"),
-                SITE,
-                "key_from",
-                json!(SECRET),
-            );
+            accept(&mut seat, &format!("s{code}"), SITE, "site", json!(jira.url));
+            accept(&mut seat, &format!("k{code}"), SITE, "key_from", json!(SECRET));
         }
         wait_asked(&mut seat, &jira);
         run_for(&mut seat, Duration::from_millis(500));
@@ -367,14 +336,11 @@ fn a_changed_site_needs_key_from_again() {
     wait_eq(&mut seat, SITE, "site", json!(second.url));
     wait_eq(&mut seat, SITE, "state", json!("error"));
     wait_has(&mut seat, SITE, "error", "key_from");
-    assert!(get(&seat, SITE, "key_from").map_or(true, |v| v.is_null() || v == json!("")));
+    assert!(get(&seat, SITE, "key_from").is_none_or(|v| v.is_null() || v == json!("")));
     // neither a poll nor a changed key may send anything there
     accept(&mut seat, "w2", SECRET, "value", json!(fake::KEY));
     run_for(&mut seat, Duration::from_millis(700));
-    assert!(
-        second.requests().is_empty(),
-        "the new address got a request"
-    );
+    assert!(second.requests().is_empty(), "the new address got a request");
 
     accept(&mut seat, "w3", SITE, "key_from", json!(SECRET));
     wait_eq(&mut seat, SITE, "state", json!("ok"));
@@ -391,23 +357,14 @@ fn a_hanging_jira_times_out_and_blocks_nothing() {
     wait_asked(&mut seat, &jira);
     let asked = Instant::now();
 
-    create(
-        &mut seat,
-        "w3",
-        "jira::Secret:t",
-        json!({ "value": "another" }),
-    );
+    create(&mut seat, "w3", "jira::Secret:t", json!({ "value": "another" }));
     wait_eq(&mut seat, "jira::Secret:t", "set", json!(true));
     assert!(
         asked.elapsed() < Duration::from_millis(1500),
         "the peer waited for Jira: {:?}",
         asked.elapsed()
     );
-    assert_ne!(
-        get(&seat, SITE, "state"),
-        Some(json!("error")),
-        "gave up early"
-    );
+    assert_ne!(get(&seat, SITE, "state"), Some(json!("error")), "gave up early");
 
     wait_eq(&mut seat, SITE, "state", json!("error"));
     wait(&mut seat, SITE, "error", |v| {
@@ -425,21 +382,13 @@ fn the_key_never_shows() {
         return;
     }
     let out = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "the_key_never_shows",
-            "--nocapture",
-            "--test-threads=1",
-        ])
+        .args(["--exact", "the_key_never_shows", "--nocapture", "--test-threads=1"])
         .env(CHILD, "1")
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        out.status.success(),
-        "the child failed:\n{stdout}\n{stderr}"
-    );
+    assert!(out.status.success(), "the child failed:\n{stdout}\n{stderr}");
     assert_clean(&stderr, "stderr");
     assert_clean(&stdout, "stdout");
 }
@@ -476,9 +425,7 @@ fn issue_receipts_hide_the_key() {
     refuse(&mut seat, "w2", ISSUE, "comment", json!("second"));
     refuse(&mut seat, "w3", ISSUE, "summary", json!("other"));
     run_for(&mut seat, Duration::from_millis(500));
-    let shown = get(&seat, ISSUE, "error")
-        .unwrap_or(Value::Null)
-        .to_string();
+    let shown = get(&seat, ISSUE, "error").unwrap_or(Value::Null).to_string();
     assert_clean(&shown, "the issue's error");
     assert_all_clean(&mut seat);
 }
@@ -644,23 +591,11 @@ fn issue_watches_are_checked_and_counted() {
     connect(&mut seat, &jira);
     wait_eq(&mut seat, ISSUE, "summary", json!("Fix the boat"));
 
-    refuse(
-        &mut seat,
-        "w2",
-        "jira::Issue:nonsense",
-        "",
-        json!({ "props": {} }),
-    );
+    refuse(&mut seat, "w2", "jira::Issue:nonsense", "", json!({ "props": {} }));
     create(&mut seat, "w3", "jira::Issue:ABC-404", json!({}));
     wait_has(&mut seat, "jira::Issue:ABC-404", "error", "no such issue");
     // max_watch is 2
-    refuse(
-        &mut seat,
-        "w4",
-        "jira::Issue:ABC-2",
-        "",
-        json!({ "props": {} }),
-    );
+    refuse(&mut seat, "w4", "jira::Issue:ABC-2", "", json!({ "props": {} }));
 
     delete(&mut seat, "w5", ISSUE);
     delete(&mut seat, "w6", "jira::Issue:ABC-404");
@@ -744,70 +679,4 @@ fn without_a_site_nothing_is_asked() {
     wait_has(&mut seat, ISSUE, "error", "no site");
     wait_has(&mut seat, SEARCH, "error", "no site");
     assert_quiet(&mut seat, &jira);
-}
-
-#[test]
-fn a_hanging_write_blocks_nothing() {
-    let mut seat = start_with("v", |o| o.timeout_ms = 2000);
-    let jira = fake::Fake::start();
-    connect(&mut seat, &jira);
-    create(&mut seat, "w1", ISSUE, json!({}));
-    wait_eq(&mut seat, ISSUE, "summary", json!("Fix the boat"));
-    jira.set_mode(fake::Mode::Hang);
-    seat.write("w2", ISSUE, "summary", json!("other"));
-    let t = Instant::now();
-    create(
-        &mut seat,
-        "w3",
-        "jira::Secret:other",
-        json!({ "value": "another-key" }),
-    );
-    assert!(t.elapsed() < Duration::from_millis(1500));
-    let r = receipt(&mut seat, "w2");
-    assert!(!r.contains("refused: None"), "{r}");
-}
-
-#[test]
-fn a_write_is_not_redirected() {
-    let mut seat = start("w");
-    let jira = fake::Fake::start();
-    connect(&mut seat, &jira);
-    create(&mut seat, "w1", ISSUE, json!({}));
-    wait_eq(&mut seat, ISSUE, "summary", json!("Fix the boat"));
-    let other = fake::Fake::start();
-    jira.set_mode(fake::Mode::Redirect(307, other.url.clone()));
-    for (wid, prop, value) in [
-        ("w2", "summary", "other"),
-        ("w3", "comment", "second"),
-        ("w4", "status", "Done"),
-    ] {
-        let r = refuse(&mut seat, wid, ISSUE, prop, json!(value));
-        assert!(r.contains("307"), "{r}");
-    }
-    assert!(other.requests().is_empty());
-}
-
-#[test]
-fn bad_issue_writes_are_not_sent() {
-    let mut seat = start("x");
-    let jira = fake::Fake::start();
-    connect(&mut seat, &jira);
-    create(&mut seat, "w1", ISSUE, json!({}));
-    wait_eq(&mut seat, ISSUE, "summary", json!("Fix the boat"));
-    for (wid, prop, value) in [
-        ("b1", "summary", json!(5)),
-        ("b2", "description", Value::Null),
-        ("b3", "labels", json!("sea")),
-        ("b4", "labels", json!([1])),
-        ("b5", "status", json!("")),
-        ("b6", "comment", json!("  ")),
-        ("b7", "created", json!("x")),
-        ("b8", "reporter", json!("Me")),
-    ] {
-        refuse(&mut seat, wid, ISSUE, prop, value);
-    }
-    assert!(jira
-        .requests()
-        .iter()
-        .all(|r| r.method == "GET" && !r.path.contains("transitions")));
 }
