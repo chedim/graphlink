@@ -5,6 +5,9 @@ use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 
 pub const KEY: &str = "testkey";
+pub const EMAIL: &str = "me@example.com";
+/// `Basic base64(EMAIL:KEY)`
+const AUTH: &str = "Basic bWVAZXhhbXBsZS5jb206dGVzdGtleQ==";
 
 #[derive(Clone, Debug)]
 pub struct Req { pub method: String, pub path: String, pub body: J, pub auth: String }
@@ -63,14 +66,18 @@ impl Fake {
 }
 
 fn route(r: &Req, issues: &Arc<Mutex<J>>) -> (u16, J) {
-    if r.auth != format!("Bearer {KEY}") { return (401, json!({"errorMessages": ["You are not authenticated"]})); }
+    if r.auth != AUTH { return (401, json!({"errorMessages": ["You are not authenticated"]})); }
     let (path, query) = r.path.split_once('?').unwrap_or((&r.path, ""));
     let mut is = issues.lock().unwrap();
     if path == "/rest/api/2/myself" { return (200, json!({"displayName": "Test User"})); }
-    if path == "/rest/api/2/search" {
-        let jql = query.split('&').find_map(|kv| kv.strip_prefix("jql=")).unwrap_or("").replace("%20", " ").replace('+', " ");
-        let keys: Vec<String> = if jql.contains("project = ABC") { is.as_object().unwrap().keys().cloned().collect() } else { vec![] };
-        return (200, json!({"total": keys.len(), "issues": keys.iter().map(|k| json!({"key": k})).collect::<Vec<_>>()}));
+    if path == "/rest/api/2/search" { return (410, json!({"errorMessages": ["The requested API has been removed."]})); }
+    if path == "/rest/api/2/search/jql" {
+        let get = |name: &str| query.split('&').find_map(|kv| kv.strip_prefix(name).and_then(|v| v.strip_prefix('='))).unwrap_or("").replace("%20", " ").replace("%3D", "=").replace('+', " ");
+        let max = get("maxResults").parse::<usize>().unwrap_or(50);
+        let all: Vec<String> = if get("jql").contains("project = ABC") { is.as_object().unwrap().keys().cloned().collect() } else { vec![] };
+        let with_key = get("fields").contains("key");
+        let issues: Vec<J> = all.iter().take(max).map(|k| if with_key { json!({"key": k}) } else { json!({"id": "1000"}) }).collect();
+        return (200, json!({"issues": issues, "isLast": all.len() <= max}));
     }
     let Some(rest) = path.strip_prefix("/rest/api/2/issue/") else { return (404, json!({"errorMessages": ["no route"]})) };
     let (key, tail) = rest.split_once('/').unwrap_or((rest, ""));
