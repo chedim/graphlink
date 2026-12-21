@@ -23,6 +23,8 @@ What a reader wants is the current state of what it subscribed to. v1's frames a
 
 What moves from the seat's `peers.rs`: `publish()` (writes cells for every subscribed entity every turn) becomes "send a coalesced `val` for each subscribed entity that changed" and `follow()` (scans the peer's table and calls `feed_val`) becomes "apply an incoming `val` with `feed_val`". The seat's driver today sends no `val`, `resync` or `pause` over a peer link (I found none in `peers.rs`): the ops exist in the codec and are used by pages, not by peers.
 
+A subscription to an id that does not exist yet is kept: nothing is said, and the value is sent once the entity exists (a seat asks for a model's reply before the model has written it). The exception is a `<ns>::#meta:` id of a thing that does not exist, which is answered `gone` and not kept.
+
 ## 3. Sender-side coalescing (required) and its bound
 
 A reader that stops reading must not make the owner's memory grow without limit. The measurement (`docs/shm-bench.md`): `Shm::send` never blocks; when the ring is full it queues the rest in the sender's `pending` buffer, which has **no bound** (`pending_bytes` reports it). A burst of 10,000 changes of 1 KB over 300 keys to a reader that read once a millisecond queued **10.9 MB** over a 256 KiB ring; with the owner keeping the latest value per key and sending only when the ring had room, **0.34 MB**, 837 frames instead of 10,000, and the owner finished issuing the burst in 12 ms instead of 59.

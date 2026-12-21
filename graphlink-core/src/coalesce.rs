@@ -58,11 +58,12 @@ impl Owner {
     fn matches(&self, eid: &str) -> bool { self.subs.iter().any(|s| match &s.target { Target::Id(i) => i == eid, Target::Prefix(p) => eid.starts_with(p.as_str()) }) }
 
     /// The reader subscribed: every entity it names that exists is dirty (its current value is sent).
-    /// One subscribes only to what exists or to an external getter (a reserved `<ns>::#list:...` id the owner computes on demand; a `#meta:` id is published only for what exists, so it follows the entity): an id subscription to anything else is told gone and is not kept.
+    /// An id that does not exist yet is kept and sent when it does (the seat asks for a reply before the model has written it: the read stays pending). The one exception is a `#meta:` id of a
+    /// thing that does not exist: the owner publishes a meta only for what exists, so it is told gone and not kept.
     pub fn sub(&mut self, target: Target, props: Option<Vec<String>>, state: &dyn State) {
         if let Target::Id(i) = &target {
-            let reserved = i.split_once("::").map_or(false, |(_, rest)| rest.starts_with('#') && !rest.starts_with("#meta:"));
-            if !reserved && state.entity(i).is_none() { self.refused.insert(i.clone()); return; }
+            let meta = i.split_once("::").map_or(false, |(_, rest)| rest.starts_with("#meta:"));
+            if meta && state.entity(i).is_none() { self.refused.insert(i.clone()); return; }
         }
         let ids = match &target { Target::Id(i) => vec![i.clone()], Target::Prefix(p) => state.ids_under(p) };
         self.subs.push(SubSpec { target, props });
