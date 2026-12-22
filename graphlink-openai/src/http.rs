@@ -26,6 +26,7 @@ pub fn curl_config(url: &str, key: Option<&str>, body_file: &str) -> String {
     c.push_str(&format!("url = {}\nrequest = \"POST\"\n", quoted(url)));
     c.push_str("header = \"Content-Type: application/json\"\nheader = \"Accept: text/event-stream\"\nheader = \"Expect:\"\n");
     if let Some(k) = key { c.push_str(&format!("header = {}\n", quoted(&format!("Authorization: Bearer {k}")))); }
+    c.push_str("speed-limit = 1\nspeed-time = 120\n");   // no data for 120 s ends the call (curl rc 28); a long answer that keeps arriving is not cut
     c.push_str(&format!("data-binary = {}\n", quoted(&format!("@{body_file}"))));
     c.push_str(&format!("write-out = {}\n", quoted(&format!("\n{STATUS_MARK}%{{http_code}}\n"))));
     c

@@ -85,3 +85,10 @@ fn usage_leaves_out_what_the_server_did_not_say() {
     assert_eq!(usage_of(&json!({})), None);
     assert_eq!(usage_of(&json!({"prompt_tokens": 2, "prompt_tokens_details": {"cached_tokens": 5}})), Some(json!({"read": 0, "loaded": 5})));
 }
+
+#[test]
+fn a_stalled_call_ends_after_120_seconds_without_data_and_a_long_answer_is_never_cut() {
+    let cfg = curl_config("http://h/x", None, "/b");
+    assert!(cfg.contains("speed-limit = 1\n") && cfg.contains("speed-time = 120\n"), "{cfg}");
+    assert!(!cfg.contains("max-time"), "{cfg}");
+}

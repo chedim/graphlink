@@ -32,7 +32,7 @@ No HTTP library is built in (nothing new to compile or fetch), like graphlink-cl
 
 ## Ending
 
-`abort` set on the request a call is on, the retire of that request, and the seat's end of the rings going (or `GRAPHLINK_PARENT`, else the starting process, with `--die-with-parent`) all end the call with SIGTERM to its curl, never SIGKILL; the curl is reaped, and after `--term-wait-ms` one still there is left and said on stderr. When the seat retires a request, its Reply and Chunk nodes are retired. There is no timeout of the call's own: a server that never answers holds the call until the seat aborts it.
+`abort` set on the request a call is on, the retire of that request, and the seat's end of the rings going (or `GRAPHLINK_PARENT`, else the starting process, with `--die-with-parent`) all end the call with SIGTERM to its curl, never SIGKILL; the curl is reaped, and after `--term-wait-ms` one still there is left and said on stderr. When the seat retires a request, its Reply and Chunk nodes are retired. **A call that gets no data for 120 seconds ends** (curl's `speed-limit` 1 byte per second over `speed-time` 120 seconds, a stall and not a total limit: a long answer that keeps arriving is never cut): the reply is an error (`curl failed (rc 28)`), and the seat asks again as for any error answer.
 
 ## Authentication
 
