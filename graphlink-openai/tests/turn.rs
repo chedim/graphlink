@@ -188,3 +188,25 @@ fn the_requests_settings_model_is_the_model_asked_and_the_command_line_model_is_
     rig.until_state("c/t9-2", "done");
     assert_ne!(api.requests()[1].body["model"], json!("other-model"), "no pick: the command line's model");
 }
+
+#[test]
+fn a_schema_in_the_settings_is_the_response_format_of_the_call() {
+    let api = FakeApi::start(vec![Reply::Sse(vec![delta("[]"), finish("stop")])]);
+    let mut rig = Rig::new("s1", &api.base_url());
+    rig.seat.msg("c/s1", 0, "user", "hi");
+    let schema = json!({"type": "array", "items": {"type": "array", "items": {"type": "string"}}});
+    rig.seat.request("c/s1", 1, 1, 0, json!({"schema": schema}));
+    rig.until_state("c/s1-1", "done");
+    let b = &api.requests()[0].body;
+    assert_eq!(b["response_format"], json!({"type": "json_schema", "json_schema": {"name": "answer", "strict": true, "schema": schema}}), "{b}");
+}
+
+#[test]
+fn with_no_schema_the_body_has_no_response_format() {
+    let api = FakeApi::start(vec![Reply::Sse(vec![delta("ok"), finish("stop")])]);
+    let mut rig = Rig::new("s2", &api.base_url());
+    rig.seat.msg("c/s2", 0, "user", "hi");
+    rig.seat.request("c/s2", 1, 1, 0, json!({"max_new": 5}));
+    rig.until_state("c/s2-1", "done");
+    assert!(api.requests()[0].body.get("response_format").is_none());
+}
