@@ -74,7 +74,7 @@ pub struct Handler {
     reclaim_warned: bool,
 }
 
-struct Req { rid: String, msgs: Vec<Msg>, specs: Vec<J>, max_new: Option<u64>, model: Option<String>, schema: Option<J> }
+struct Req { rid: String, msgs: Vec<Msg>, specs: Vec<J>, max_new: Option<u64>, model: Option<String>, schema: Option<J>, effort: Option<String> }
 enum Read { Wait, Aborted, Failed(String), Ready(Req) }
 enum Next { Go, Over, Kill }
 
@@ -110,7 +110,8 @@ fn read_request(peer: &Peer, eid: &str, rid: &str) -> Result<Read, String> {
     let max_new = settings.as_ref().and_then(|s| s["max_new"].as_u64());
     let model = settings.as_ref().and_then(|s| s["model"].as_str()).filter(|m| !m.is_empty()).map(String::from);
     let schema = settings.as_ref().map(|s| s["schema"].clone()).filter(|s| s.is_object());
-    Ok(Read::Ready(Req { rid: rid.to_string(), msgs, specs, max_new, model, schema }))
+    let effort = settings.as_ref().and_then(|s| s["reasoning_effort"].as_str()).filter(|m| !m.is_empty()).map(String::from);
+    Ok(Read::Ready(Req { rid: rid.to_string(), msgs, specs, max_new, model, schema, effort }))
 }
 
 impl Handler {
@@ -171,6 +172,7 @@ impl Handler {
     /// A request that is complete: its call starts.
     fn begin(&mut self, peer: &mut Peer, eid: &str, req: Req) -> Result<(), String> {
         let mut body = build_body(req.model.as_deref().unwrap_or(&self.cfg.model), &req.msgs, &req.specs, req.max_new)?;
+        if let Some(e) = &req.effort { body["reasoning_effort"] = json!(e); }
         if let Some(schema) = &req.schema { body["response_format"] = json!({"type": "json_schema", "json_schema": {"name": "answer", "strict": true, "schema": schema}}); }
         let key = self.key()?;
         let url = format!("{}/chat/completions", self.cfg.base_url.trim_end_matches('/'));

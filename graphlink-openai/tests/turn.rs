@@ -210,3 +210,16 @@ fn with_no_schema_the_body_has_no_response_format() {
     rig.until_state("c/s2-1", "done");
     assert!(api.requests()[0].body.get("response_format").is_none());
 }
+
+#[test]
+fn a_reasoning_effort_in_the_settings_is_passed_to_the_server_and_absent_otherwise() {
+    let api = FakeApi::start(vec![Reply::Sse(vec![delta("[]"), finish("stop")]), Reply::Sse(vec![delta("[]"), finish("stop")])]);
+    let mut rig = Rig::new("s3", &api.base_url());
+    rig.seat.msg("c/s3", 0, "user", "hi");
+    rig.seat.request("c/s3", 1, 1, 0, json!({"reasoning_effort": "none"}));
+    rig.until_state("c/s3-1", "done");
+    assert_eq!(api.requests()[0].body["reasoning_effort"], json!("none"));
+    rig.seat.request("c/s3", 2, 1, 0, json!({}));
+    rig.until_state("c/s3-2", "done");
+    assert!(api.requests()[1].body.get("reasoning_effort").is_none());
+}
