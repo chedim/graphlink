@@ -16,6 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config   # the vault peer's keyring
       - uses: Swatinem/rust-cache@v2
       - run: cargo publish --workspace --dry-run
 
@@ -30,6 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config   # the vault peer's keyring
       - uses: Swatinem/rust-cache@v2
       - name: the version, and whether it is already released
         id: v
