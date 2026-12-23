@@ -18,5 +18,5 @@ path = "src/main.rs"
 [dependencies]
 graphlink-core = { workspace = true }
 graphlink-shm = { workspace = true }
-graphlink-os = { path = "../graphlink-os", version = "0.3.0" }
+graphlink-os = { path = "../graphlink-os", version = "0.3.1" }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
