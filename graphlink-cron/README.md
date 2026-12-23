@@ -1,0 +1,13 @@
+# graphlink-cron
+
+Timers as a graph on a GraphLink seat, joined over shared memory. The peer EXPOSES the graph; the seat EDITS it; the peer arms and fires the timers (docs/entity-api.md in membrane). It replaces the cliffvm driver verb `Cron.arm = {id, at}`; there is no arm verb.
+
+`graphlink-cron serve --peer <name> ...` owns a namespace (`cron` by default). A timer is the entity `cron::Cron:<name>`. What the old driver took is all it takes: ONE epoch second, `at`, and it fires once (the schedule itself, `*/5 * * * *` or `@every 30s`, is the seat's `cron.c1f` pack: it writes the next `at` after each firing).
+
+- **Arm** a timer by creating `cron::Cron:<name>` with `{at}` (epoch seconds, a number), or by writing `at` of the entity. A second write of `at` replaces the first and clears the last firing. An `at` already past fires at the next turn.
+- **Disarm** a timer by writing `at` null, or by deleting the entity.
+- **Read** what happened from the entity: `at` (what is armed for), `armed` (true until it fires), and the receipt the old driver gave, null until it has fired: `status` (`ok`), `rc` (0), `fired` (the epoch second of the turn that fired it; it may be later than `at`).
+- The peer fires with the clock its program gives the bridge (`Bridge::tick(now)`): the seat's wall clock in `serve`, a number in a test. No thread waits, and a restart forgets the armed timers (the seat arms them again from its entities).
+- The region numbers are the owner's: none has a default.
+
+Tests: `tests/timers.rs` (a fake seat with an injected clock, the same rig as graphlink-fs).
