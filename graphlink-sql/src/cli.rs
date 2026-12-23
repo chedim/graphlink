@@ -15,7 +15,7 @@ pub struct Serve {
     pub v2: Option<graphlink_shm::v2::V2Params>,
 }
 
-const VALUED: [&str; 15] = ["--peer", "--ns", "--db", "--mode", "--slots", "--key-cap", "--val-cap", "--epoch", "--spins", "--depth", "--nap-ms", "--token-file", "--queue-bytes", "--window", "--max-subs"];
+const VALUED: [&str; 16] = ["--peer", "--ns", "--db", "--mode", "--slots", "--key-cap", "--val-cap", "--epoch", "--spins", "--depth", "--nap-ms", "--token-file", "--queue-bytes", "--window", "--stall-s", "--reassembly-bytes"];
 
 pub fn parse(args: &[String]) -> Result<Serve, String> {
     let mut got: HashMap<&str, &str> = HashMap::new();
@@ -42,4 +42,14 @@ pub fn parse(args: &[String]) -> Result<Serve, String> {
         numbers: Numbers { slots: num(&got, "--slots")?, key_cap: num(&got, "--key-cap")?, val_cap: num(&got, "--val-cap")?, epoch: num(&got, "--epoch")?, spins: num(&got, "--spins")?, depth: num(&got, "--depth")? },
         nap_ms: num(&got, "--nap-ms")?, die_with_parent, token_file: got.get("--token-file").map(|v| v.to_string()),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn the_version_2_options_are_taken_like_every_peers() {
+        let a: Vec<String> = ["--peer", "p", "--db", "/tmp/x.db", "--slots", "1", "--key-cap", "128", "--val-cap", "9", "--epoch", "1", "--spins", "1", "--depth", "32", "--nap-ms", "5", "--queue-bytes", "1048576", "--window", "64", "--stall-s", "600", "--reassembly-bytes", "4194304"].iter().map(|s| s.to_string()).collect();
+        assert!(parse(&a).unwrap().v2.is_some(), "the four numbers make the link version 2");
+    }
 }
