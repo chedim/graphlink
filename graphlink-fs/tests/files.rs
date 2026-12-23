@@ -70,3 +70,34 @@ fn a_path_outside_the_root_is_refused_and_nothing_is_written() {
     for _ in 0..40 { b.tick(1_000.0).unwrap(); seat.pump(); }
     assert!(!root.parent().unwrap().join("escape.txt").exists());
 }
+
+#[test]
+fn an_append_act_adds_text_to_the_end_of_the_file_and_records_its_delivery() {
+    let root = dir("append");
+    std::fs::write(root.join("log.txt"), "a\n").unwrap();
+    let (mut seat, mut b) = rig("fs-append", &root);
+    seat.write("w1", "fs::File:log.txt", "", json!({"cls": "File", "props": {}}));
+    seat.write("w2", "fs::File:log.txt:append:1", "", json!({"cls": "Append", "props": {"text": "b\n"}}));
+    seat.write("w3", "fs::File:log.txt:append:2", "", json!({"cls": "Append", "props": {"text": "c\n"}}));
+    wait(&mut seat, &mut b, "fs::File:log.txt:append:2", "delivered", json!(true));
+    assert_eq!(std::fs::read_to_string(root.join("log.txt")).unwrap(), "a\nb\nc\n");
+    wait(&mut seat, &mut b, "fs::File:log.txt", "content", json!("a\nb\nc\n"));
+    seat.write("w4", "fs::File:log.txt:append:2", "", json!({"cls": "Append", "props": {"text": "c\n"}}));
+    for _ in 0..30 { b.tick(1_000.0).unwrap(); seat.pump(); }
+    assert_eq!(std::fs::read_to_string(root.join("log.txt")).unwrap(), "a\nb\nc\n", "a repeated act does nothing");
+}
+
+#[test]
+fn a_move_is_a_create_at_the_new_path_with_the_content_and_a_delete_of_the_old() {
+    let root = dir("move");
+    std::fs::write(root.join("old.txt"), "body").unwrap();
+    let (mut seat, mut b) = rig("fs-move", &root);
+    seat.write("w1", "fs::File:old.txt", "", json!({"cls": "File", "props": {}}));
+    wait(&mut seat, &mut b, "fs::File:old.txt", "content", json!("body"));
+    seat.write("w2", "fs::File:sub/new.txt", "", json!({"cls": "File", "props": {"content": "body"}}));
+    seat.write("w3", "fs::File:old.txt", "", J::Null);
+    wait(&mut seat, &mut b, "fs::File:sub/new.txt", "content", json!("body"));
+    for _ in 0..20 { b.tick(1_000.0).unwrap(); seat.pump(); }
+    assert!(!root.join("old.txt").exists(), "the old path is gone");
+    assert_eq!(std::fs::read_to_string(root.join("sub/new.txt")).unwrap(), "body");
+}
