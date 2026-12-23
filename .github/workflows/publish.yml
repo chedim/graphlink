@@ -52,7 +52,13 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
           [ -n "$CARGO_REGISTRY_TOKEN" ] || { echo "::error::the repository secret CARGO_REGISTRY_TOKEN is not set"; exit 1; }
-          cargo publish --workspace
+          # a run that stopped half way (crates.io limits new crates per hour) is run again: only the crates this version is not yet on crates.io are published
+          version="${{ steps.v.outputs.version }}"
+          todo=""
+          for p in $(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(" ".join(p["name"] for p in json.load(sys.stdin)["packages"]))'); do
+            if curl -sf "https://crates.io/api/v1/crates/$p/$version" -H 'User-Agent: graphlink-release' >/dev/null; then echo "$p $version is already published"; else todo="$todo -p $p"; fi
+          done
+          [ -z "$todo" ] || cargo publish $todo
       - name: the GitHub release
         if: steps.v.outputs.skip != 'true'
         env:
