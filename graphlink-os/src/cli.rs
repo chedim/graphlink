@@ -16,7 +16,7 @@ pub struct Serve {
     pub nap_ms: u64,
     /// The most processes mapped in one turn (a bounded collection): a host with more is capped, and the cap is reported.
     pub max_procs: usize,
-    /// The most managed processes at once (a bounded collection): a spawn over it is refused.
+    /// The most managed processes at once (a bounded collection): an attach over it is refused.
     pub max_jobs: usize,
     /// The most bytes of one process's stdout (and of its stderr) that are published: a longer output is cut in the middle and says so. The owner's number, no default.
     pub out_cap: usize,

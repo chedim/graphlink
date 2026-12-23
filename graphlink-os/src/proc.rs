@@ -1,6 +1,7 @@
-//! The Process component: the OS peer's existing `Process` entities made writable. A Process is a program launched by argv (never a shell), monitored by
-//! its status/pid/rc/output, and controlled by stop/signal/stdin. One entity per managed process under `<ns>::Process:<key>`; the observed processes
-//! (`Process:<pid>@<start>`) stay read-only beside them. The bridge forwards a seat write here and publishes the props back.
+//! The Process component: the OS peer's graph of programs (docs/entity-api.md). A `Process:<key>` entity DESCRIBES a program (argv, never a shell); creating it runs nothing.
+//! The program runs while it is a member of the collection `Processes:running` (the peer's reconcile: a key that enters `members` starts, one that leaves is SIGKILLed with its group).
+//! A signal is an entity `Process:<key>:signal:<n>` and input is `Process:<key>:stdin:<n>`: created, they are delivered, and say `delivered` and `result` on themselves.
+//! The process reads back as status/pid/rc/output. The observed processes (`Process:<pid>@<start>`) stay read-only beside them. The bridge forwards a seat write here and publishes the props back.
 use crate::observe::Node;
 use serde_json::{json, Value as J};
 use std::collections::BTreeMap;
@@ -9,30 +10,45 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-pub struct Job {
+/// What a Process entity describes (its birth props), kept until it is started.
+struct Spec {
     argv: Vec<String>,
     cwd: String,
+    timeout_s: f64,
+    stdin_text: Option<String>,
+    stdin_from: Option<J>,
+    stdout_to: Option<String>,
+    env_from: Vec<(String, String)>,
+}
+
+/// An act on a process (a signal, a line of input): an entity of its own with the outcome on itself.
+struct Act {
+    kind: &'static str,
+    n: String,
+    props: Vec<(String, J)>,
+}
+
+pub struct Job {
+    spec: Spec,
     child: Option<Child>,
     pid: Option<i32>,
     stdin: Option<ChildStdin>,
     out: Arc<Mutex<Vec<u8>>>,
     err: Arc<Mutex<Vec<u8>>>,
-    stdout_to: Option<String>,
     secrets: Vec<String>,
+    /// created (described, not attached), running, exited, stopped, timeout
     status: String,
     timed_out: bool,
     stopped: bool,
     rc: Option<i64>,
-    started: f64,
+    started: Option<f64>,
     finished: Option<f64>,
     deadline: Option<Instant>,
-    /// how long the program may run: what the seat is told to wait (`wait_s`) while it does
-    timeout_s: f64,
-    spawn_result: Option<J>,
-    stop_result: Option<J>,
-    signal_result: Option<J>,
-    stdin_result: Option<J>,
-    refused: Option<String>,
+    acts: Vec<Act>,
+}
+
+impl Job {
+    fn running(&self) -> bool { self.child.is_some() }
 }
 
 pub struct Jobs {
@@ -43,8 +59,6 @@ pub struct Jobs {
     /// How long a finished job (and its Process entity) is kept for reading. 0 keeps it for ever.
     keep_finished_s: f64,
 }
-
-fn receipt(id: &str, status: &str, head: &str) -> J { json!({"id": id, "status": status, "rc": if status == "ok" { 0 } else { 2 }, "head": head}) }
 
 fn drain(mut src: impl std::io::Read + Send + 'static, sink: Arc<Mutex<Vec<u8>>>) {
     let _ = std::thread::Builder::new().name("graphlink-os-proc".into()).spawn(move || {
@@ -79,70 +93,84 @@ impl Jobs {
     /// Change the finished-job retention window (seconds; 0 keeps them for ever).
     pub fn keep_finished_s(mut self, seconds: f64) -> Jobs { self.keep_finished_s = seconds; self }
 
-    /// A forwarded write to `<ns>::Process:<key>`: spawn / stop / signal / stdin. `None` accepted; `Some(why)` is the refusal receipt.
-    /// A Process entity is ONE-SHOT: once its program has exited (or timed out), every write is refused loudly, so the caller
-    /// makes a new entity for the next spawn instead of hiding a stale output under the old id. `retire` is the one exception:
-    /// it removes the finished entity (the bridge then retires its cells); a running one must be stopped first.
-    pub fn exec(&mut self, key: &str, prop: &str, value: &J, now: f64) -> Option<String> {
-        self.reap(now);
-        if let Some(j) = self.map.get(key) {
-            if j.finished.is_some() || j.child.is_none() {
-                if prop == "retire" { self.map.remove(key); return None; }
-                let rc = j.rc.map(|c| c.to_string()).unwrap_or_else(|| "none".into());
-                let why = format!("refused: Process {key} has finished (status {}, rc {rc}); a Process entity is one-shot: create a NEW Process:<key> for the next spawn and retire this one", j.status);
-                if let Some(j) = self.map.get_mut(key) { j.refused = Some(why.clone()); }
-                return Some(why);
-            }
-        }
-        let r = match prop {
-            "spawn" => self.spawn(key, value, now),
-            "stop" => self.stop(key, value),
-            "signal" => self.signal(key, value),
-            "stdin" => self.write_stdin(key, value),
-            "retire" => match self.map.get(key) {
-                Some(j) if j.child.is_some() => Err(format!("refused: Process {key} is still running; stop it before retiring it")),
-                Some(_) => { self.map.remove(key); Ok(()) }
-                None => Err(format!("refused: no Process {key} to retire")),
-            },
-            _ => Err(format!("Process {key}: .{prop} is not writable (spawn, stop, signal, stdin, retire)")),
+    /// A Process entity is created: it is only described (status `created`). `None` accepted; `Some(why)` is the refusal. An entity that exists is not created again.
+    pub fn create(&mut self, key: &str, props: &J) -> Option<String> {
+        if self.map.contains_key(key) { return Some(format!("refused: Process {key} exists (a Process is one-shot: use a new key for the next program)")); }
+        // tolerate a double-encoded object (some models send the props as a JSON string)
+        let parsed = if let J::String(s) = props { serde_json::from_str::<J>(s).ok().filter(|v| v.is_object()) } else { None };
+        let v = parsed.as_ref().unwrap_or(props);
+        let argv: Vec<String> = v.get("argv").and_then(J::as_array).map(|a| a.iter().filter_map(J::as_str).map(expand_home).collect()).unwrap_or_default();
+        if argv.is_empty() { return Some(format!("Process {key}: needs `argv` (a non-empty list of strings; there is no shell)")); }
+        let env_from = v.get("env_from").and_then(J::as_object).map(|o| o.iter().filter_map(|(k, var)| var.as_str().map(|x| (k.clone(), x.to_string()))).collect()).unwrap_or_default();
+        let spec = Spec {
+            argv,
+            cwd: expand_home(v.get("cwd").and_then(J::as_str).unwrap_or(".")),
+            timeout_s: v.get("timeout_s").and_then(J::as_f64).unwrap_or(self.run_timeout_s).max(0.05),
+            stdin_text: v.get("stdin").and_then(J::as_str).map(str::to_string),
+            stdin_from: v.get("stdin_from").cloned(),
+            stdout_to: v.get("stdout_to").and_then(J::as_str).map(expand_home),
+            env_from,
         };
-        match &r {
-            Err(why) => { if let Some(j) = self.map.get_mut(key) { j.refused = Some(why.clone()); } }
-            Ok(()) => { if let Some(j) = self.map.get_mut(key) { j.refused = None; } }
-        }
-        r.err()
+        self.map.insert(key.to_string(), Job { spec, child: None, pid: None, stdin: None, out: Default::default(), err: Default::default(), secrets: vec![], status: "created".into(), timed_out: false, stopped: false, rc: None, started: None, finished: None, deadline: None, acts: vec![] });
+        None
     }
 
-    fn spawn(&mut self, key: &str, value: &J, now: f64) -> Result<(), String> {
-        // tolerate a double-encoded object (some models send the spawn value as a JSON string)
-        let parsed = if let J::String(s) = value { serde_json::from_str::<J>(s).ok().filter(|v| v.is_object()) } else { None };
-        let value = parsed.as_ref().unwrap_or(value);
-        let argv: Vec<String> = value.get("argv").and_then(J::as_array).map(|a| a.iter().filter_map(J::as_str).map(expand_home).collect()).unwrap_or_default();
-        if argv.is_empty() { return Err(format!("Process {key}: spawn needs `argv` (a non-empty list of strings; there is no shell)")); }
-        if self.map.get(key).map(|j| j.child.is_some()).unwrap_or(false) { return Err(format!("Process {key} is running: stop it before spawning it again")); }
-        let running = self.map.values().filter(|j| j.child.is_some()).count();
-        if running >= self.cap { return Err("too many processes (the owner's max_jobs)".into()); }
-        let cwd = expand_home(value.get("cwd").and_then(J::as_str).unwrap_or("."));
-        let timeout_s = value.get("timeout_s").and_then(J::as_f64).unwrap_or(self.run_timeout_s).max(0.05);
-        let stdin_text = value.get("stdin").and_then(J::as_str).map(str::to_string);
-        let stdin_from = value.get("stdin_from");
-        let stdout_to = value.get("stdout_to").and_then(J::as_str).map(expand_home);
+    /// The Process entity is removed from the graph. A running one stays until it leaves `Processes:running`.
+    pub fn delete(&mut self, key: &str) -> Option<String> {
+        match self.map.get(key) {
+            Some(j) if j.running() => Some(format!("refused: Process {key} is running: remove it from Processes:running first")),
+            Some(_) => { self.map.remove(key); None }
+            None => None,
+        }
+    }
 
-        let mut cmd = Command::new(&argv[0]);
-        cmd.args(&argv[1..]).current_dir(&cwd);
+    /// The members of `Processes:running` are written: what enters runs, what leaves is killed. All or nothing: a refusal changes nothing.
+    pub fn set_members(&mut self, value: &J, now: f64) -> Option<String> {
+        self.reap(now);
+        let Some(list) = value.as_array() else { return Some("refused: Processes:running.members is a list of Process keys".into()) };
+        let Some(want) = list.iter().map(|k| k.as_str().map(str::to_string)).collect::<Option<Vec<String>>>() else { return Some("refused: Processes:running.members is a list of Process keys".into()) };
+        let mut start = vec![];
+        for k in &want {
+            match self.map.get(k) {
+                None => return Some(format!("refused: no Process {k}: create it before attaching it to Processes:running")),
+                Some(j) if j.running() => {}
+                Some(j) if j.status != "created" => return Some(format!("refused: Process {k} has finished (status {}); a Process is one-shot: create a new one", j.status)),
+                Some(_) => start.push(k.clone()),
+            }
+        }
+        let running = self.map.values().filter(|j| j.running()).count();
+        let leaving = self.map.iter().filter(|(k, j)| j.running() && !want.contains(k)).count();
+        if running - leaving + start.len() > self.cap { return Some("refused: too many processes (the owner's max_jobs)".into()); }
+        let gone: Vec<String> = self.map.iter().filter(|(k, j)| j.running() && !want.contains(k)).map(|(k, _)| k.clone()).collect();
+        for k in gone { self.kill(&k); }
+        for k in start { if let Err(why) = self.start(&k, now) { return Some(why); } }
+        None
+    }
+
+    /// The keys that run now: the members of `Processes:running`.
+    pub fn members(&self) -> Vec<String> { self.map.iter().filter(|(_, j)| j.running()).map(|(k, _)| k.clone()).collect() }
+
+    fn kill(&mut self, key: &str) {
+        if let Some(j) = self.map.get_mut(key) { if let Some(pid) = j.pid { unsafe { libc::kill(-pid, libc::SIGKILL); } j.stopped = true; } }
+    }
+
+    fn start(&mut self, key: &str, now: f64) -> Result<(), String> {
+        let j = self.map.get(key).ok_or_else(|| format!("no Process {key}"))?;
+        let sp = &j.spec;
+        let mut cmd = Command::new(&sp.argv[0]);
+        cmd.args(&sp.argv[1..]).current_dir(&sp.cwd);
         // stdout: a file (the output goes there) or piped and collected
-        let (out, err) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
-        if let Some(p) = &stdout_to {
+        if let Some(p) = &sp.stdout_to {
             let f = std::fs::File::create(p).map_err(|e| format!("Process {key}: stdout_to {p}: {e}"))?;
             cmd.stdout(Stdio::from(f));
         } else { cmd.stdout(Stdio::piped()); }
         cmd.stderr(Stdio::piped());
-        // stdin: a text, a finished Process's output, a file, or kept open for later `.stdin` writes
-        let initial: Option<Vec<u8>> = if let Some(t) = &stdin_text { let mut b = t.clone().into_bytes(); b.push(b'\n'); Some(b) } else { match stdin_from {
+        // stdin: a text, a finished Process's output, a file, or kept open for later `stdin` entities
+        let initial: Option<Vec<u8>> = if let Some(t) = &sp.stdin_text { let mut b = t.clone().into_bytes(); b.push(b'\n'); Some(b) } else { match &sp.stdin_from {
             Some(j) if j.get("process").and_then(J::as_str).is_some() => {
                 let p = j["process"].as_str().unwrap();
                 let src = self.map.get(p).ok_or_else(|| format!("Process {key}: stdin_from names no process {p:?}"))?;
-                if src.child.is_some() { return Err(format!("Process {key}: stdin_from {p:?} is still running: wait for it (or redirect its stdout_to a file)")); }
+                if src.running() { return Err(format!("Process {key}: stdin_from {p:?} is still running: wait for it (or redirect its stdout_to a file)")); }
                 Some(src.out.lock().unwrap_or_else(|e| e.into_inner()).clone())
             }
             Some(j) if j.get("file").and_then(J::as_str).is_some() => {
@@ -154,18 +182,17 @@ impl Jobs {
         cmd.stdin(Stdio::piped());
         // env_from: {CHILD_VAR: ENV_VAR} -- the values are read when the process starts and masked wherever they appear in the published output
         let mut secrets: Vec<String> = Vec::new();
-        if let Some(o) = value.get("env_from").and_then(J::as_object) {
-            for (k, var) in o {
-                let Some(var) = var.as_str() else { continue };
-                match std::env::var(var) {
-                    Ok(v) => { if v.chars().count() >= 16 { secrets.push(v.clone()); } cmd.env(k, v); }
-                    Err(_) => return Err(format!("Process {key}: environment variable {var} is not set (for {k})")),
-                }
+        for (k, var) in &sp.env_from {
+            match std::env::var(var) {
+                Ok(v) => { if v.chars().count() >= 16 { secrets.push(v.clone()); } cmd.env(k, v); }
+                Err(_) => return Err(format!("Process {key}: environment variable {var} is not set (for {k})")),
             }
         }
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-        let mut child = cmd.spawn().map_err(|e| format!("Process {key}: cannot start {:?}: {e}", argv[0]))?;
+        let mut child = cmd.spawn().map_err(|e| format!("Process {key}: cannot start {:?}: {e}", sp.argv[0]))?;
         let pid = child.id() as i32;
+        let timeout_s = sp.timeout_s;
+        let (out, err) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
         if let Some(o) = child.stdout.take() { drain(o, out.clone()); }
         if let Some(e) = child.stderr.take() { drain(e, err.clone()); }
         let mut stdin = child.stdin.take();
@@ -173,51 +200,41 @@ impl Jobs {
             if let Some(s) = stdin.as_mut() { let _ = s.write_all(&bytes); }
             stdin = None;   // end of input: the program sees EOF
         }
-        let started = now;
-        self.map.insert(key.to_string(), Job {
-            argv, cwd, secrets, child: Some(child), pid: Some(pid), stdin, out, err, stdout_to,
-            status: "running".into(), timed_out: false, stopped: false, rc: None, started, finished: None,
-            deadline: Some(Instant::now() + Duration::from_secs_f64(timeout_s)), timeout_s,
-            spawn_result: Some(receipt(value.get("id").and_then(J::as_str).unwrap_or(""), "ok", &format!("started pid {pid}"))),
-            stop_result: None, signal_result: None, stdin_result: None, refused: None,
-        });
+        let j = self.map.get_mut(key).unwrap();
+        j.child = Some(child); j.pid = Some(pid); j.stdin = stdin; j.out = out; j.err = err; j.secrets = secrets;
+        j.status = "running".into(); j.started = Some(now);
+        j.deadline = Some(Instant::now() + Duration::from_secs_f64(timeout_s));
         Ok(())
     }
 
-    fn pid_of(j: &Job) -> Result<i32, String> { j.pid.ok_or_else(|| "the process never started".into()) }
-
-    fn stop(&mut self, key: &str, value: &J) -> Result<(), String> {
-        let j = self.map.get_mut(key).ok_or_else(|| format!("no Process {key}: spawn it first"))?;
-        let id = value.get("id").and_then(J::as_str).unwrap_or("").to_string();
-        if j.child.is_none() { return Err(format!("Process {key} is not running")); }
-        let pid = Self::pid_of(j)?;
-        unsafe { libc::kill(-pid, libc::SIGKILL); }
-        j.stopped = true;
-        j.stop_result = Some(receipt(&id, "ok", "sent SIGKILL to the process group"));
-        Ok(())
-    }
-
-    fn signal(&mut self, key: &str, value: &J) -> Result<(), String> {
-        let j = self.map.get_mut(key).ok_or_else(|| format!("no Process {key}: spawn it first"))?;
-        let id = value.get("id").and_then(J::as_str).unwrap_or("").to_string();
-        let sig = value.get("sig").and_then(J::as_i64).or_else(|| value.get("signal").and_then(J::as_i64)).unwrap_or(libc::SIGTERM as i64) as i32;
-        if j.child.is_none() { return Err(format!("Process {key} is not running")); }
-        let pid = Self::pid_of(j)?;
-        let ok = unsafe { libc::kill(-pid, sig) } == 0;
-        j.signal_result = Some(receipt(&id, if ok { "ok" } else { "error" }, &format!("signal {sig} to the process group")));
-        if ok { Ok(()) } else { Err(format!("Process {key}: signal {sig}: {}", std::io::Error::last_os_error())) }
-    }
-
-    fn write_stdin(&mut self, key: &str, value: &J) -> Result<(), String> {
-        let j = self.map.get_mut(key).ok_or_else(|| format!("no Process {key}: spawn it first"))?;
-        let id = value.get("id").and_then(J::as_str).unwrap_or("").to_string();
-        let text = value.get("text").and_then(J::as_str).unwrap_or("");
-        match j.stdin.as_mut() {
-            Some(s) => { s.write_all(text.as_bytes()).and_then(|_| s.write_all(b"\n")).and_then(|_| s.flush()).map_err(|e| format!("Process {key}: stdin: {e}"))?; }
-            None => return Err(format!("Process {key}: its input is closed (spawn it with `stdin` absent to keep it open)")),
-        }
-        j.stdin_result = Some(receipt(&id, "ok", "wrote to the input"));
-        Ok(())
+    /// An act entity is created on a process (`kind` signal or stdin, `n` its name): it is delivered now and records `delivered` and `result` on itself. A write of an act that
+    /// exists again is ignored. `None` accepted; `Some(why)` is a refusal of the write itself (the act's own failure is on the act).
+    pub fn act(&mut self, key: &str, kind: &'static str, n: &str, props: &J, now: f64) -> Option<String> {
+        self.reap(now);
+        let Some(j) = self.map.get_mut(key) else { return Some(format!("refused: no Process {key} to act on")) };
+        if n.is_empty() { return Some("refused: an act needs a name after the kind".into()); }
+        if j.acts.iter().any(|a| a.kind == kind && a.n == n) { return None; }
+        let v = props.get("props").unwrap_or(props);
+        let (mut p, outcome): (Vec<(String, J)>, Result<(), String>) = if kind == "signal" {
+            let Some(signo) = v.get("signo").and_then(J::as_i64) else { return Some("refused: a signal needs `signo` (its number)".into()) };
+            let r = match (j.running(), j.pid) {
+                (true, Some(pid)) => if unsafe { libc::kill(-pid, signo as i32) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error().to_string()) },
+                _ => Err(format!("Process {key} is not running")),
+            };
+            (vec![("signo".into(), json!(signo))], r)
+        } else {
+            let Some(text) = v.get("text").and_then(J::as_str) else { return Some("refused: input needs `text`".into()) };
+            let r = match j.stdin.as_mut() {
+                Some(s) if j.child.is_some() => s.write_all(text.as_bytes()).and_then(|_| s.write_all(b"\n")).and_then(|_| s.flush()).map_err(|e| e.to_string()),
+                _ if j.child.is_none() => Err(format!("Process {key} is not running")),
+                _ => Err("its input is closed (create the Process without `stdin` to keep it open)".into()),
+            };
+            (vec![("text".into(), json!(text))], r)
+        };
+        p.push(("delivered".into(), json!(outcome.is_ok())));
+        p.push(("result".into(), json!(match outcome { Ok(()) => "delivered".to_string(), Err(e) => format!("not delivered: {e}") })));
+        j.acts.push(Act { kind, n: n.to_string(), props: p });
+        None
     }
 
     /// One turn: reap the children that ended and kill the ones past their timeout. `now` is epoch seconds (the props' clock).
@@ -251,22 +268,21 @@ impl Jobs {
         }
     }
 
-    /// The Process nodes this turn: one per job, with its monitor/control state and the latest receipts.
+    /// The nodes this turn: `Processes:running` (its members), one Process per job with its state, and one entity per act.
     pub fn nodes(&self, ns: &str, now: f64) -> Vec<Node> {
-        let mut out = Vec::new();
+        let mut out = vec![Node::new(format!("{ns}::Processes:running")).set("members", J::Array(self.members().into_iter().map(J::String).collect())).meta("os:process", now)];
         for (key, j) in &self.map {
             let mask = |s: String| -> String { j.secrets.iter().fold(s, |s, k| s.replace(k.as_str(), "***")) };
             let out_s = mask(String::from_utf8_lossy(&j.out.lock().unwrap_or_else(|e| e.into_inner())).into_owned());
             let err_s = mask(String::from_utf8_lossy(&j.err.lock().unwrap_or_else(|e| e.into_inner())).into_owned());
             let mut n = Node::new(format!("{ns}::Process:{key}"))
-                .set("argv", J::Array(j.argv.iter().map(|a| json!(a)).collect()))
-                .set("cwd", j.cwd.clone())
+                .set("argv", J::Array(j.spec.argv.iter().map(|a| json!(a)).collect()))
+                .set("cwd", j.spec.cwd.clone())
                 .set("status", j.status.clone())
-                .set("running", j.child.is_some())
-                .set("started", j.started)
-                .set("refused", j.refused.clone().map(J::String).unwrap_or(J::Null));
+                .set("running", j.running());
+            if let Some(t) = j.started { n = n.set("started", t); }
             // what a program has not produced yet is not published: the seat reads it as pending (the names are listed by `meta_node`), and `wait_s` says how long it may take
-            if j.child.is_some() { n = n.set("wait_s", j.timeout_s); } else {
+            if j.running() { n = n.set("wait_s", j.spec.timeout_s); } else if j.status != "created" {
                 n = n.set("finished", j.finished)
                     .set("output", cut_middle(&out_s, self.out_cap))
                     .set("errors", cut_middle(&err_s, self.out_cap))
@@ -275,11 +291,13 @@ impl Jobs {
                 if let Some(c) = j.rc { n = n.set("rc", c); }
             }
             if let Some(p) = j.pid { n = n.set("pid", p); }
-            if let Some(p) = &j.stdout_to { n = n.set("stdout_to", p.clone()); }
-            for (k, v) in [("spawn_result", &j.spawn_result), ("stop_result", &j.stop_result), ("signal_result", &j.signal_result), ("stdin_result", &j.stdin_result)] {
-                if let Some(v) = v { n = n.set(k, v.clone()); }
-            }
+            if let Some(p) = &j.spec.stdout_to { n = n.set("stdout_to", p.clone()); }
             out.push(n.meta("os:process", now));
+            for a in &j.acts {
+                let mut an = Node::new(format!("{ns}::Process:{key}:{}:{}", a.kind, a.n));
+                for (k, v) in &a.props { an = an.set(k, v.clone()); }
+                out.push(an.meta("os:process", now));
+            }
         }
         out
     }
@@ -292,71 +310,123 @@ mod tests {
 
     fn jobs() -> Jobs { Jobs::new(8, 4096, 30.0) }
     fn reap_all(j: &mut Jobs) { for _ in 0..50 { j.reap(1.0); std::thread::sleep(Duration::from_millis(20)); } }
-    fn prop(j: &Jobs, key: &str, p: &str) -> J {
-        j.nodes("os", 1.0).into_iter().find(|n| n.eid == format!("os::Process:{key}")).and_then(|n| n.props.into_iter().find(|(k, _)| k == p).map(|(_, v)| v)).unwrap_or(J::Null)
+    fn node(j: &Jobs, eid: &str) -> Vec<(String, J)> { j.nodes("os", 1.0).into_iter().find(|n| n.eid == eid).map(|n| n.props).unwrap_or_default() }
+    fn prop(j: &Jobs, key: &str, p: &str) -> J { node(j, &format!("os::Process:{key}")).into_iter().find(|(k, _)| k == p).map(|(_, v)| v).unwrap_or(J::Null) }
+    /// Describe a program and attach it to the running processes.
+    fn run(j: &mut Jobs, key: &str, props: J) -> Option<String> {
+        if let Some(why) = j.create(key, &props) { return Some(why); }
+        let mut m = j.members(); m.push(key.to_string());
+        j.set_members(&json!(m), 1.0)
     }
 
     #[test]
-    fn a_program_runs_by_argv_and_is_monitored() {
+    fn creating_a_process_runs_nothing_attaching_it_runs_it() {
         let mut j = jobs();
-        assert!(j.exec("e", "spawn", &json!({"id":"1","argv":["/bin/echo","hi"]}), 1.0).is_none());
+        assert!(j.create("e", &json!({"argv":["/bin/echo","hi"]})).is_none());
+        assert_eq!(prop(&j, "e", "status"), "created");
+        reap_all(&mut j);
+        assert_eq!(prop(&j, "e", "status"), "created", "described, not run");
+        assert!(j.set_members(&json!(["e"]), 1.0).is_none());
         reap_all(&mut j);
         assert_eq!(prop(&j, "e", "status"), "exited");
         assert_eq!(prop(&j, "e", "rc"), 0);
         assert_eq!(prop(&j, "e", "output"), "hi\n");
         assert_eq!(prop(&j, "e", "running"), false);
+        assert_eq!(node(&j, "os::Processes:running").into_iter().find(|(k, _)| k == "members").unwrap().1, json!([]), "it left the running processes when it ended");
     }
 
     #[test]
     fn max_jobs_counts_running_processes_not_finished_ones() {
         let mut j = Jobs::new(1, 4096, 30.0);
-        assert!(j.exec("a", "spawn", &json!({"id":"1","argv":["/bin/echo","a"]}), 1.0).is_none());
+        assert!(run(&mut j, "a", json!({"argv":["/bin/echo","a"]})).is_none());
         reap_all(&mut j);
         assert_eq!(prop(&j, "a", "status"), "exited");
-        assert!(j.exec("b", "spawn", &json!({"id":"2","argv":["/bin/echo","b"]}), 1.0).is_none(), "a finished job must not hold the only job slot");
+        assert!(run(&mut j, "b", json!({"argv":["/bin/echo","b"]})).is_none(), "a finished job must not hold the only job slot");
         reap_all(&mut j);
         assert_eq!(prop(&j, "b", "status"), "exited");
+        assert!(run(&mut j, "c", json!({"argv":["/bin/sleep","30"]})).is_none());
+        assert!(run(&mut j, "d", json!({"argv":["/bin/sleep","30"]})).expect("over the cap").contains("max_jobs"));
+        assert_eq!(prop(&j, "d", "status"), "created", "a refused attach changes nothing");
+        assert!(j.set_members(&json!([]), 1.0).is_none());
     }
 
     #[test]
     fn stdin_text_and_a_process_pipe_are_fed_then_closed() {
         let mut j = jobs();
-        assert!(j.exec("a", "spawn", &json!({"id":"1","argv":["/bin/echo","piped"]}), 1.0).is_none());
+        assert!(run(&mut j, "a", json!({"argv":["/bin/echo","piped"]})).is_none());
         reap_all(&mut j);
-        assert!(j.exec("b", "spawn", &json!({"id":"2","argv":["/bin/cat"],"stdin_from":{"process":"a"}}), 1.0).is_none());
+        assert!(run(&mut j, "b", json!({"argv":["/bin/cat"],"stdin_from":{"process":"a"}})).is_none());
         reap_all(&mut j);
         assert_eq!(prop(&j, "b", "output"), "piped\n");
-        assert!(j.exec("c", "spawn", &json!({"id":"3","argv":["/bin/cat"],"stdin":"given"}), 1.0).is_none());
+        assert!(run(&mut j, "c", json!({"argv":["/bin/cat"],"stdin":"given"})).is_none());
         reap_all(&mut j);
         assert_eq!(prop(&j, "c", "output"), "given\n");
     }
 
     #[test]
-    fn timeout_and_stop_kill_the_group() {
+    fn timeout_kills_the_group_and_leaving_the_running_processes_stops_it() {
         let mut j = jobs();
-        assert!(j.exec("t", "spawn", &json!({"id":"1","argv":["/bin/sleep","30"],"timeout_s":0.05}), 1.0).is_none());
+        assert!(run(&mut j, "t", json!({"argv":["/bin/sleep","30"],"timeout_s":0.05})).is_none());
         std::thread::sleep(Duration::from_millis(250));
         j.reap(2.0);
         assert_eq!(prop(&j, "t", "status"), "timeout");
-        assert!(j.exec("s", "spawn", &json!({"id":"2","argv":["/bin/sleep","30"]}), 1.0).is_none());
-        assert!(j.exec("s", "stop", &json!({"id":"3"}), 1.0).is_none());
+        assert!(run(&mut j, "s", json!({"argv":["/bin/sleep","30"]})).is_none());
+        assert!(j.set_members(&json!([]), 1.0).is_none(), "detached: stopped");
         std::thread::sleep(Duration::from_millis(100));
         j.reap(2.0);
         assert_eq!(prop(&j, "s", "status"), "stopped");
+        assert!(prop(&j, "s", "finished") != J::Null, "the entity stays readable");
     }
 
     #[test]
-    fn argv_is_required_and_unknown_verbs_are_refused() {
+    fn a_signal_and_an_input_are_entities_that_say_what_happened_to_them() {
         let mut j = jobs();
-        assert!(j.exec("x", "spawn", &json!({"id":"1","cmd":"echo hi"}), 1.0).is_some(), "a string cmd is refused: no shell");
-        assert!(j.exec("x", "spawn", &json!({"id":"1","argv":[]}), 1.0).is_some());
-        assert!(j.exec("x", "frobnicate", &json!({}), 1.0).is_some());
+        assert!(run(&mut j, "c", json!({"argv":["/bin/cat"]})).is_none());
+        assert!(j.act("c", "stdin", "1", &json!({"props":{"text":"fed"}}), 1.0).is_none());
+        let a = node(&j, "os::Process:c:stdin:1");
+        assert!(a.contains(&("delivered".into(), json!(true))) && a.contains(&("result".into(), json!("delivered"))), "{a:?}");
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(j.act("c", "signal", "1", &json!({"props":{"signo":15}}), 1.0).is_none());
+        assert!(node(&j, "os::Process:c:signal:1").contains(&("delivered".into(), json!(true))));
+        reap_all(&mut j);
+        assert_eq!(prop(&j, "c", "output"), "fed\n");
+        assert!(j.act("c", "signal", "2", &json!({"props":{"signo":15}}), 2.0).is_none(), "an act on a finished process is recorded, not delivered");
+        let late = node(&j, "os::Process:c:signal:2");
+        assert!(late.contains(&("delivered".into(), json!(false))), "{late:?}");
+        assert!(late.iter().any(|(k, v)| k == "result" && v.as_str().unwrap_or("").contains("not running")));
+        assert!(j.act("nope", "signal", "1", &json!({"props":{"signo":15}}), 2.0).is_some(), "no process, no act");
+    }
+
+    #[test]
+    fn argv_is_required_and_a_finished_process_is_one_shot() {
+        let mut j = jobs();
+        assert!(j.create("x", &json!({"cmd":"echo hi"})).is_some(), "a string cmd is refused: no shell");
+        assert!(j.create("x", &json!({"argv":[]})).is_some());
+        assert!(j.set_members(&json!(["x"]), 1.0).expect("nothing to attach").contains("no Process"));
+        assert!(run(&mut j, "e", json!({"argv":["/bin/echo","first"]})).is_none());
+        reap_all(&mut j);
+        let why = j.set_members(&json!(["e"]), 2.0).expect("a finished Process cannot be attached again");
+        assert!(why.contains("one-shot"), "{why}");
+        assert!(j.create("e", &json!({"argv":["/bin/echo","second"]})).is_some(), "the key is taken");
+        assert_eq!(prop(&j, "e", "output"), "first\n", "the first result is not overwritten");
+        assert!(j.delete("e").is_none(), "a finished Process can be removed");
+        assert!(run(&mut j, "e", json!({"argv":["/bin/echo","third"]})).is_none(), "the removed key is new again");
+        reap_all(&mut j);
+        assert_eq!(prop(&j, "e", "output"), "third\n");
+    }
+
+    #[test]
+    fn a_running_process_is_removed_from_the_running_ones_first() {
+        let mut j = jobs();
+        assert!(run(&mut j, "r", json!({"argv":["/bin/sleep","30"]})).is_none());
+        assert!(j.delete("r").expect("running").contains("Processes:running"));
+        assert!(j.set_members(&json!([]), 1.0).is_none());
     }
 
     #[test]
     fn a_running_program_withholds_what_it_has_not_produced_and_says_how_long_it_may_take() {
         let mut j = jobs();
-        assert!(j.exec("w", "spawn", &json!({"id":"1","argv":["/bin/sleep","0.4"],"timeout_s":40.0}), 1.0).is_none());
+        assert!(run(&mut j, "w", json!({"argv":["/bin/sleep","0.4"],"timeout_s":40.0})).is_none());
         let names = |j: &Jobs| -> Vec<String> { j.nodes("os", 1.0).into_iter().find(|n| n.eid == "os::Process:w").unwrap().props.into_iter().map(|(k, _)| k).collect() };
         for n in ["output", "errors", "rc", "finished", "output_bytes", "errors_bytes"] { assert!(!names(&j).contains(&n.to_string()), "{n} is not there while it runs"); }
         assert_eq!(prop(&j, "w", "status"), "running");
@@ -367,26 +437,9 @@ mod tests {
     }
 
     #[test]
-    fn a_finished_process_is_one_shot_and_refuses_reuse_loudly() {
-        let mut j = jobs();
-        assert!(j.exec("e", "spawn", &json!({"id":"1","argv":["/bin/echo","first"]}), 1.0).is_none());
-        reap_all(&mut j);
-        let why = j.exec("e", "spawn", &json!({"id":"2","argv":["/bin/echo","second"]}), 2.0).expect("a finished Process refuses a new spawn");
-        assert!(why.contains("one-shot") && why.contains("NEW Process"), "{why}");
-        assert_eq!(prop(&j, "e", "output"), "first\n", "the first result is not overwritten");
-        assert!(prop(&j, "e", "refused").as_str().unwrap_or("").contains("one-shot"), "the refusal is readable on the entity");
-        assert!(j.exec("e", "stop", &json!({"id":"2"}), 2.0).expect("a finished Process refuses stop").contains("one-shot"));
-        assert!(j.exec("e", "stdin", &json!({"id":"2","text":"x"}), 2.0).expect("a finished Process refuses stdin").contains("one-shot"));
-        assert!(j.exec("e", "retire", &json!(true), 2.0).is_none(), "a finished Process can be retired");
-        assert!(j.exec("e", "spawn", &json!({"id":"3","argv":["/bin/echo","third"]}), 3.0).is_none(), "the retired key is new again");
-        reap_all(&mut j);
-        assert_eq!(prop(&j, "e", "output"), "third\n");
-    }
-
-    #[test]
     fn a_finished_process_is_garbage_collected_after_the_keep_window() {
         let mut j = jobs().keep_finished_s(0.01);
-        assert!(j.exec("e", "spawn", &json!({"id":"1","argv":["/bin/echo","gone"]}), 1.0).is_none());
+        assert!(run(&mut j, "e", json!({"argv":["/bin/echo","gone"]})).is_none());
         reap_all(&mut j);
         assert_eq!(prop(&j, "e", "status"), "exited");
         std::thread::sleep(Duration::from_millis(30));
@@ -400,7 +453,7 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let f = d.join("o.txt");
         let mut j = jobs();
-        assert!(j.exec("f", "spawn", &json!({"id":"1","argv":["/bin/echo","to-file"],"stdout_to":f.to_str().unwrap()}), 1.0).is_none());
+        assert!(run(&mut j, "f", json!({"argv":["/bin/echo","to-file"],"stdout_to":f.to_str().unwrap()})).is_none());
         reap_all(&mut j);
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "to-file\n");
         let _ = std::fs::remove_dir_all(&d);

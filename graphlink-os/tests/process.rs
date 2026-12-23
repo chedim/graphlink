@@ -1,5 +1,5 @@
-//! The writable Process entities (src/proc.rs + src/bridge.rs): the seat launches a program by creating `os::Process:<key>` with its argv (argv only, no shell; the creation IS the spawn) and
-//! the peer publishes its status/output; a write to anything else is refused.
+//! The writable Process entities (src/proc.rs + src/bridge.rs): the seat describes a program by creating `os::Process:<key>` with its argv (argv only, no shell), runs it by making the key a
+//! member of `os::Processes:running`, stops it by removing it, and the peer publishes its status/output; a write to anything else is refused.
 mod common;
 use common::*;
 use graphlink_os::bridge::Bridge;
@@ -27,18 +27,45 @@ fn wait(seat: &mut FakeSeat, b: &mut Bridge, eid: &str, prop: &str, want: J) -> 
 }
 
 #[test]
-fn a_spawned_process_is_monitored_and_controlled() {
+fn a_process_runs_while_it_is_a_member_of_the_running_processes() {
     let (mut seat, mut b) = rig("pr1");
-    seat.write("w1", "os::Process:e", "", json!({"props": json!({"id":"1","argv":["/bin/echo","hi"]})}));
+    // created: only described
+    seat.write("w1", "os::Process:e", "", json!({"props": json!({"argv":["/bin/echo","hi"]})}));
+    wait(&mut seat, &mut b, "os::Process:e", "status", json!("created"));
+    // attached: it runs
+    seat.write("w2", "os::Processes:running", "members", json!(["e"]));
     wait(&mut seat, &mut b, "os::Process:e", "output", json!("hi\n"));
     wait(&mut seat, &mut b, "os::Process:e", "status", json!("exited"));
     assert_eq!(cell(&seat.reader(), "os::Process:e", "rc"), Some(json!(0)));
     assert_eq!(cell(&seat.reader(), "os::Process:e", "running"), Some(json!(false)));
 
-    seat.write("w2", "os::Process:s", "", json!({"props": json!({"id":"2","argv":["/bin/sleep","30"]})}));
+    // removed from the collection: stopped, and still readable
+    seat.write("w3", "os::Process:s", "", json!({"props": json!({"argv":["/bin/sleep","30"]})}));
+    seat.write("w4", "os::Processes:running", "members", json!(["s"]));
     wait(&mut seat, &mut b, "os::Process:s", "status", json!("running"));
-    seat.write("w3", "os::Process:s", "stop", json!({"id":"3"}));
+    wait(&mut seat, &mut b, "os::Processes:running", "members", json!(["s"]));
+    seat.write("w5", "os::Processes:running", "members", json!([]));
     wait(&mut seat, &mut b, "os::Process:s", "status", json!("stopped"));
+}
+
+#[test]
+fn a_signal_and_an_input_are_entities_attached_to_the_process() {
+    let (mut seat, mut b) = rig("pr3");
+    seat.write("w1", "os::Process:c", "", json!({"props": json!({"argv":["/bin/cat"]})}));
+    seat.write("w2", "os::Processes:running", "members", json!(["c"]));
+    wait(&mut seat, &mut b, "os::Process:c", "status", json!("running"));
+    seat.write("w3", "os::Process:c:stdin:1", "", json!({"props": json!({"text":"fed"})}));
+    wait(&mut seat, &mut b, "os::Process:c:stdin:1", "delivered", json!(true));
+    std::thread::sleep(Duration::from_millis(300));   // cat has echoed the line before it is signalled
+    seat.write("w4", "os::Process:c:signal:1", "", json!({"props": json!({"signo": 15})}));
+    wait(&mut seat, &mut b, "os::Process:c:signal:1", "delivered", json!(true));
+    wait(&mut seat, &mut b, "os::Process:c:signal:1", "result", json!("delivered"));
+    wait(&mut seat, &mut b, "os::Process:c", "output", json!("fed\n"));
+    // the verbs are gone
+    seat.write("w5", "os::Process:c", "stop", json!({"id":"x"}));
+    seat.write("w6", "os::Process:c", "signal", json!({"id":"x"}));
+    for _ in 0..10 { b.tick(1_000.0).unwrap(); seat.pump(); }
+    assert!(cell(&seat.reader(), "os::Process:c", "stop_result").is_none() && cell(&seat.reader(), "os::Process:c", "signal_result").is_none());
 }
 
 #[test]
@@ -50,7 +77,7 @@ fn a_string_shell_line_is_refused() {
     assert!(cell(&seat.reader(), "os::Process:x", "status").is_none(), "a shell string spawns nothing");
 }
 
-/// The peer says what it is (#1143): `<ns>::About:main` has a one-line `doc` and a help `text`; the text names how a program is run (creating `<ns>::Process:<key>` with an `argv` list, there is no shell)
+/// The peer says what it is (#1143): `<ns>::About:main` has a one-line `doc` and a help `text`; the text names how a program is run (creating `<ns>::Process:<key>` with an `argv` list and attaching its key to `<ns>::Processes:running`; there is no shell)
 /// and where its answer lands (`output`, `rc`, `status`), so a mind that reads it knows it can run commands.
 #[test]
 fn the_peer_writes_its_own_doc_and_help_on_its_about_entity() {
@@ -61,5 +88,5 @@ fn the_peer_writes_its_own_doc_and_help_on_its_about_entity() {
     let text = cell(&r, "os::About:main", "text").expect("and its help text");
     assert!(doc.as_str().map_or(false, |d| !d.is_empty() && d.len() < 200), "one short line: {doc}");
     let t = text.as_str().unwrap_or("");
-    for want in ["os::Process:", "creating it starts the program", "argv", "output", "rc", "status", "no shell"] { assert!(t.contains(want), "the help names {want:?}: {t}"); }
+    for want in ["os::Process:", "os::Processes:running", "members", "argv", "output", "rc", "status", "no shell"] { assert!(t.contains(want), "the help names {want:?}: {t}"); }
 }

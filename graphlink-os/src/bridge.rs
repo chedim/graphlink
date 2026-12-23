@@ -1,6 +1,6 @@
 //! The turn of the bridge: the observer's nodes into the peer's cells (only what changed is written; a node that is gone is retired), AND the host's
-//! `Process` entities made writable: the seat launches, monitors and controls a program by writing
-//! `<ns>::Process:<key>` (its creation starts the program) and `<ns>::Process:<key>.<stop|signal|stdin>` (forwarded over the link). There is no shell: a process is argv only.
+//! `Process` entities made writable (docs/entity-api.md): the seat edits the graph and the peer makes the host match. `<ns>::Process:<key>` describes a program (argv only, no shell);
+//! `<ns>::Processes:running.members` is the list of the keys that run (entering starts, leaving SIGKILLs the group); `<ns>::Process:<key>:signal:<n>` and `:stdin:<n>` are acts.
 use crate::observe::{Node, Source};
 use crate::peer::Peer;
 use crate::proc::Jobs;
@@ -24,7 +24,7 @@ impl Bridge {
         Bridge { peer, ns: ns.to_string(), sources, warned: HashSet::new(), jobs, seen: HashMap::new() }
     }
 
-    /// One turn: take what the seat sent (a Process verb runs it; anything else is refused), reap/check the processes, and once the link is open make the cells
+    /// One turn: take what the seat sent (an edit of the process graph; anything else is refused), reap/check the processes, and once the link is open make the cells
     /// say what the host says now.
     pub fn tick(&mut self, now: f64) -> Result<(), String> {
         let seen = self.peer.before();
@@ -43,19 +43,23 @@ impl Bridge {
         Ok(())
     }
 
-    /// A forwarded write: only the Process verbs are writable; everything else is a live reading.
+    /// A forwarded write (an edit of the graph): a Process is created or removed, `Processes:running.members` is set (what enters runs, what leaves stops), a signal or an input
+    /// entity is created on a Process; everything else is a live reading.
     fn exec(&mut self, id: &str, prop: &str, value: &J, now: f64) -> Option<String> {
+        if id == format!("{}::Processes:running", self.ns) {
+            return if prop == "members" { self.jobs.set_members(value, now) } else { Some(format!("{id}.{prop} is not writable: only `members` is (the keys of the Processes that run)")) };
+        }
         let prefix = format!("{}::Process:", self.ns);
-        match id.strip_prefix(&prefix) {
-            Some(key) if !key.is_empty() => {
-                // creating the entity IS the spawn: its birth props are the program (`{id, argv, ...}`)
-                if prop.is_empty() {
-                    return match value.get("props") { Some(spawn) => self.jobs.exec(key, "spawn", spawn, now), None => Some(format!("{id}: creating a Process starts the program: give its props {{id, argv, ...}}")) };
-                }
-                if prop == "spawn" { return Some(format!("{id}: a Process is started by creating it, there is no .spawn to write")); }
-                self.jobs.exec(key, prop, value, now)
-            }
-            _ => Some(format!("{id} is read-only: only a new {prefix}<name> and {prefix}<name>.<stop|signal|stdin> can be written")),
+        let Some(tail) = id.strip_prefix(&prefix).filter(|k| !k.is_empty()) else {
+            return Some(format!("{id} is read-only: only {prefix}<key> (and its :signal:<n> and :stdin:<n>) and {}::Processes:running.members can be written", self.ns));
+        };
+        let act = [(":signal:", "signal"), (":stdin:", "stdin")].into_iter().find_map(|(sep, kind)| tail.split_once(sep).map(|(k, n)| (k, kind, n)));
+        match (act, prop) {
+            (Some((key, kind, n)), "") if !value.is_null() => self.jobs.act(key, kind, n, value, now),
+            (Some(_), _) => Some(format!("{id}: an act is made by creating it; it is not edited")),
+            (None, "") if value.is_null() => self.jobs.delete(tail),
+            (None, "") => match value.get("props") { Some(p) => self.jobs.create(tail, p), None => Some(format!("{id}: give the Process its props {{argv, ...}}")) },
+            (None, _) => Some(format!("{id}.{prop} is not writable: change the graph (attach it to Processes:running to run it, remove it to stop it)")),
         }
     }
 
@@ -91,21 +95,23 @@ impl Bridge {
 /// What this peer says about itself, on `<ns>::About:main` (the doc is one line; the text is what a mind reads to use the peer).
 const ABOUT_DOC: &str = "the computer Memo runs on: live readings of its processes, memory, disks and network, and a way to run programs";
 fn about_text(ns: &str) -> String {
-    format!("This peer is the computer. Its entities under {ns}:: are live readings of the host (Host, Cpu, Memory, Mount, Net, Process): read-only. \
-To run a program, create {ns}::Process:<key> with {{\"id\": \"<your id>\", \"argv\": [\"/bin/echo\", \"hi\"]}}, where <key> is a new name of yours: creating it starts the program. argv is a list: there is no shell, \
-so to use shell features run [\"/bin/sh\", \"-c\", \"<line>\"]. Optional: cwd, timeout_s, stdin. Read the answer on the same entity: status (running, exited, stopped), rc (the exit code), \
-output and errors (what it printed). Control it with .stop = {{\"id\": ...}}, .signal = {{\"id\": ..., \"sig\": ...}}, .stdin = {{\"id\": ..., \"text\": ...}}; each write's receipt is `<verb>_result` on the entity. \
-A Process is one-shot: after it exits it takes no more writes, so use a new key for the next program.")
+    format!("This peer is the computer. Its entities under {ns}:: are live readings of the host (Host, Cpu, Memory, Mount, Net, Process): read-only, except the processes it runs for you. \
+To run a program: create {ns}::Process:<key> with {{\"argv\": [\"/bin/echo\", \"hi\"]}}, where <key> is a new name of yours. Creating it only describes the program; it runs while its key is a member of {ns}::Processes:running \
+(write that entity's `members` as the list of keys that should run: adding a key starts the program, leaving it out stops it, SIGKILL to its group). argv is a list: there is no shell, \
+so to use shell features run [\"/bin/sh\", \"-c\", \"<line>\"]. Optional: cwd, timeout_s, stdin. Read the answer on the Process entity: status (created, running, exited, stopped, timeout), rc (the exit code), \
+output and errors (what it printed). To signal a running program create {ns}::Process:<key>:signal:<n> with {{\"signo\": 15}}; to feed it input create {ns}::Process:<key>:stdin:<n> with {{\"text\": \"...\"}}; \
+each says `delivered` and `result` on itself. A Process is one-shot: after it exits it cannot run again, so create a new key for the next program.")
 }
 
 /// The names of a node as the seat reads them (`meta('<ns>::<Class>:<key>')` there reads `<ns>::#meta:<Class>:<key>.meta`, pending until this is published): the class, its parents, the properties the node holds,
-/// and, for a Process, the verbs the seat may write. None for an id that is not `<ns>::<Class>:<key>`.
+/// and, for `Processes:running`, its one setter `members`. None for an id that is not `<ns>::<Class>:<key>`.
 pub fn meta_node(ns: &str, node: &Node) -> Option<(String, J)> {
     let rest = node.eid.strip_prefix(&format!("{ns}::"))?;
     let (class, _key) = rest.split_once(':')?;
     let mut properties: Vec<&str> = node.props.iter().map(|(k, _)| k.as_str()).collect();
-    if class == "Process" { for n in ["output", "errors", "finished"] { if !properties.contains(&n) { properties.push(n); } } }   // a running program has not produced them: the seat reads them as pending
-    let setters: Vec<J> = if class == "Process" { ["stop", "signal", "stdin"].iter().map(|v| serde_json::json!({"name": v, "prop": v})).collect() } else { vec![] };
+    if class == "Process" && !rest.contains(":signal:") && !rest.contains(":stdin:") { for n in ["output", "errors", "finished"] { if !properties.contains(&n) { properties.push(n); } } }   // a running program has not produced them: the seat reads them as pending
+    let setters: Vec<J> = if rest == "Processes:running" { vec![serde_json::json!({"name": "members", "prop": "members"})] } else { vec![] };
+    let class = if rest.contains(":signal:") { "Signal" } else if rest.contains(":stdin:") { "Stdin" } else { class };
     Some((format!("{ns}::#meta:{rest}"), serde_json::json!({
         "class": class, "parents": [class], "properties": properties, "getters": [], "setters": setters,
     })))
@@ -136,8 +142,12 @@ mod tests {
         assert_eq!(m["parents"], json!(["Process"]));
         assert_eq!(m["properties"], json!(["status", "rc", "observed_at", "output", "errors", "finished"]), "the names of what a running program has not produced are listed too: the seat reads them as pending");
         assert_eq!(m["getters"], json!([]));
-        // a Process is the one entity with setters: the verbs the model writes
-        assert_eq!(m["setters"], json!([{"name": "stop", "prop": "stop"}, {"name": "signal", "prop": "signal"}, {"name": "stdin", "prop": "stdin"}]));
+        // no verbs: a Process has no setters; the collection of the running ones has `members`
+        assert_eq!(m["setters"], json!([]));
+        let (_, coll) = meta_node("os", &Node::new("os::Processes:running").set("members", json!([]))).unwrap();
+        assert_eq!(coll["setters"], json!([{"name": "members", "prop": "members"}]));
+        let (_, sig) = meta_node("os", &Node::new("os::Process:k:signal:1").set("signo", 15)).unwrap();
+        assert_eq!(sig["class"], "Signal");
         let host = Node::new("os::Host:main").set("hostname", "h");
         assert_eq!(meta_node("os", &host).unwrap().1["setters"], json!([]));
         assert!(meta_node("os", &Node::new("os::nonsense")).is_none(), "an id with no class and key has no meta");
