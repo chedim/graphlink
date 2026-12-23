@@ -13,9 +13,13 @@ pub struct Serve {
     pub die_with_parent: bool,
     pub token_file: Option<String>,
     pub v2: Option<graphlink_shm::v2::V2Params>,
+    /// how long SQLite waits on a lock: the owner's opt-in; None waits until the lock is free
+    pub busy_timeout_ms: Option<u64>,
+    /// how many statement texts the cache holds: the owner's opt-in; None keeps every text
+    pub cache_statements: Option<usize>,
 }
 
-const VALUED: [&str; 16] = ["--peer", "--ns", "--db", "--mode", "--slots", "--key-cap", "--val-cap", "--epoch", "--spins", "--depth", "--nap-ms", "--token-file", "--queue-bytes", "--window", "--stall-s", "--reassembly-bytes"];
+const VALUED: [&str; 18] = ["--busy-timeout-ms", "--cache-statements", "--peer", "--ns", "--db", "--mode", "--slots", "--key-cap", "--val-cap", "--epoch", "--spins", "--depth", "--nap-ms", "--token-file", "--queue-bytes", "--window", "--stall-s", "--reassembly-bytes"];
 
 pub fn parse(args: &[String]) -> Result<Serve, String> {
     let mut got: HashMap<&str, &str> = HashMap::new();
@@ -37,7 +41,9 @@ pub fn parse(args: &[String]) -> Result<Serve, String> {
     let mode = got.get("--mode").copied().unwrap_or("ro");
     if mode != "ro" && mode != "rw" { return Err(format!("--mode is ro or rw (it was {mode:?})")); }
     let v2 = graphlink_shm::v2::V2Params::parse(&|o| got.get(o).map(|v| v.to_string()))?;
+    let opt = |o: &str| -> Result<Option<u64>, String> { got.get(o).map(|v| v.parse::<u64>().map_err(|_| format!("{o}: {v:?} is not a whole number"))).transpose() };
     Ok(Serve {
+        busy_timeout_ms: opt("--busy-timeout-ms")?, cache_statements: opt("--cache-statements")?.map(|n| n as usize),
         v2, peer: text("--peer")?, ns: got.get("--ns").filter(|v| !v.is_empty()).map(|v| v.to_string()).unwrap_or_else(|| "sql".into()), db: text("--db")?, mode: got.get("--mode").map(|v| v.to_string()).unwrap_or_else(|| "ro".into()),
         numbers: Numbers { slots: num(&got, "--slots")?, key_cap: num(&got, "--key-cap")?, val_cap: num(&got, "--val-cap")?, epoch: num(&got, "--epoch")?, spins: num(&got, "--spins")?, depth: num(&got, "--depth")? },
         nap_ms: num(&got, "--nap-ms")?, die_with_parent, token_file: got.get("--token-file").map(|v| v.to_string()),

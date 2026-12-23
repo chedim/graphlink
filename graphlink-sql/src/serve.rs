@@ -11,7 +11,7 @@ pub fn run(cfg: &Serve) -> Result<(), String> {
         let token = std::fs::read_to_string(path).map_err(|e| format!("cannot read the token file {path}: {e}"))?;
         peer = peer.with_token(token.trim().to_string());   // never printed
     }
-    let mut bridge = Bridge::new(peer, &cfg.ns, std::path::PathBuf::from(&cfg.db), &cfg.mode);
+    let mut bridge = Bridge::new(peer, &cfg.ns, std::path::PathBuf::from(&cfg.db), &cfg.mode).busy_timeout_ms(cfg.busy_timeout_ms).cache_statements(cfg.cache_statements);
     eprintln!("graphlink-sql: serving {} as {} (db {}, {})", cfg.peer, cfg.ns, cfg.db, cfg.mode);
     loop {
         bridge.tick(0.0)?;
