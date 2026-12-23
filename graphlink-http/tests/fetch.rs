@@ -90,9 +90,9 @@ fn a_failed_request_is_an_error_on_the_entity_and_removal_retires_it() {
 }
 
 #[test]
-fn https_and_other_writes_are_refused() {
+fn a_write_after_creation_is_refused() {
     let (mut seat, mut b) = rig("hf-refuse");
-    seat.write("w1", "http::Fetch:t", "", json!({"cls": "Fetch", "props": {"url": "https://localhost/"}}));
+    seat.write("w1", "http::Fetch:t", "", json!({"cls": "Fetch", "props": {"url": "https://127.0.0.1:1/"}}));
     wait(&mut seat, &mut b, "http::Fetch:t", "status", json!("error"));
     seat.write("w2", "http::Fetch:t", "url", json!("http://x/"));
     for _ in 0..20 { b.tick(1_000.0).unwrap(); seat.pump(); }
@@ -110,4 +110,95 @@ fn bearer_comes_from_the_environment_and_is_masked_in_the_response() {
     let r = seat.reader();
     assert!(!cell(&r, "http::Fetch:k", "body").unwrap().as_str().unwrap().contains("sk-0123"), "the secret is masked");
     assert!(srv.join().unwrap()[0].contains("Authorization: Bearer sk-0123456789abcdefXYZ\r\n"));
+}
+
+/// a one-connection TLS server with a fresh self-signed certificate for 127.0.0.1; gives (url, certificate PEM, handle)
+fn tls_server(reply: Vec<u8>) -> (String, String, std::thread::JoinHandle<()>) {
+    use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
+    let key = rcgen::KeyPair::generate().unwrap();
+    let cert = rcgen::CertificateParams::new(vec!["127.0.0.1".to_string()]).unwrap().self_signed(&key).unwrap();
+    let pem = cert.pem();
+    let der = CertificateDer::from_pem_slice(pem.as_bytes()).unwrap();
+    let kd = PrivateKeyDer::from_pem_slice(key.serialize_pem().as_bytes()).unwrap();
+    let cfg = std::sync::Arc::new(rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions().unwrap().with_no_client_auth().with_single_cert(vec![der], kd).unwrap());
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("https://{}", l.local_addr().unwrap());
+    let h = std::thread::spawn(move || {
+        let (tcp, _) = l.accept().unwrap();
+        let mut st = rustls::StreamOwned::new(rustls::ServerConnection::new(cfg).unwrap(), tcp);
+        let mut got = Vec::new(); let mut buf = [0u8; 4096];
+        while !got.windows(4).any(|w| w == b"\r\n\r\n") { match st.read(&mut buf) { Ok(0) | Err(_) => return, Ok(n) => got.extend_from_slice(&buf[..n]) } }
+        let _ = st.write_all(&reply); let _ = st.flush();
+        st.conn.send_close_notify(); let _ = st.flush();
+    });
+    (url, pem, h)
+}
+
+#[test]
+fn https_is_checked_against_the_roots_and_the_ca_pem_the_request_names() {
+    let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".to_vec();
+    let (url, pem, srv) = tls_server(reply.clone());
+    let (mut seat, mut b) = rig("hf-tls-ok");
+    seat.write("w1", "http::Fetch:ok", "", json!({"cls": "Fetch", "props": {"url": format!("{url}/x"), "ca_pem": pem}}));
+    wait(&mut seat, &mut b, "http::Fetch:ok", "finished", json!(true));
+    let r = seat.reader();
+    assert_eq!(cell(&r, "http::Fetch:ok", "status"), Some(json!("ok")), "{:?}", cell(&r, "http::Fetch:ok", "head"));
+    assert_eq!(cell(&r, "http::Fetch:ok", "body"), Some(json!("hello")));
+    srv.join().unwrap();
+    // the same certificate without ca_pem is not trusted: an error that names the certificate
+    let (url, _pem, srv) = tls_server(reply);
+    seat.write("w2", "http::Fetch:no", "", json!({"cls": "Fetch", "props": {"url": url}}));
+    wait(&mut seat, &mut b, "http::Fetch:no", "status", json!("error"));
+    let why = cell(&seat.reader(), "http::Fetch:no", "error").unwrap().to_string();
+    assert!(why.to_lowercase().contains("cert") || why.contains("UnknownIssuer"), "{why}");
+    let _ = srv.join();
+    // a bad ca_pem is refused by name
+    seat.write("w3", "http::Fetch:bad", "", json!({"cls": "Fetch", "props": {"url": "https://127.0.0.1:1/", "ca_pem": "not pem"}}));
+    wait(&mut seat, &mut b, "http::Fetch:bad", "status", json!("error"));
+    assert!(cell(&seat.reader(), "http::Fetch:bad", "error").unwrap().to_string().contains("ca_pem"));
+}
+
+#[test]
+fn a_secret_cut_across_two_pieces_of_a_stream_is_masked() {
+    std::env::set_var("GL_HTTP_TEST_KEY2", "sk-0123456789abcdefXYZ");
+    let body = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10\r\nkey is sk-0123456\r\nc\r\n789abcdefXYZ\r\n0\r\n\r\n".to_vec();
+    let (url, _srv) = server(vec![body]);
+    let (mut seat, mut b) = rig("hf-cut");
+    seat.write("w1", "http::Fetch:c", "", json!({"cls": "Fetch", "props": {"url": url, "stream": true, "keep": true, "bearer_env": "GL_HTTP_TEST_KEY2"}}));
+    wait(&mut seat, &mut b, "http::Fetch:c", "finished", json!(true));
+    let r = seat.reader();
+    let all = cell(&r, "http::Fetch:c", "chunks").unwrap().as_array().unwrap().iter().map(|c| c.as_str().unwrap().to_string()).collect::<String>();
+    assert_eq!(all, "key is ***");
+    assert_eq!(cell(&r, "http::Fetch:c", "body"), Some(json!("key is ***")));
+}
+
+#[test]
+fn a_body_larger_than_the_old_cap_is_whole_and_a_request_has_no_time_limit_unless_it_names_one() {
+    // 70 MiB (the engine's MAX_BODY was 64 MiB), straight through the client: the link's own capacity is not what is tested here
+    let n = 70 * 1024 * 1024;
+    let mut reply = format!("HTTP/1.1 200 OK\r\nContent-Length: {n}\r\nConnection: close\r\n\r\n").into_bytes();
+    reply.extend(std::iter::repeat(b'a').take(n));
+    let (url, _srv) = server(vec![reply]);
+    let r = graphlink_http::client::request(&json!({"url": url}), &mut |_| {}).unwrap();
+    assert_eq!(r.body.unwrap().len(), n);
+    // a server that answers after 2 s, with no timeout_s: the request waits (the old default was 60 s, and a short timeout_s still cuts it)
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    let h = std::thread::spawn(move || { let (mut s, _) = l.accept().unwrap(); let mut b = [0u8; 1024]; let _ = s.read(&mut b); std::thread::sleep(Duration::from_millis(1500)); let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"); });
+    assert_eq!(graphlink_http::client::request(&json!({"url": url}), &mut |_| {}).unwrap().body.as_deref(), Some("ok"));
+    h.join().unwrap();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    let h = std::thread::spawn(move || { let (mut s, _) = l.accept().unwrap(); let mut b = [0u8; 1024]; let _ = s.read(&mut b); std::thread::sleep(Duration::from_millis(1500)); });
+    assert!(graphlink_http::client::request(&json!({"url": url, "timeout_s": 0.3}), &mut |_| {}).is_err(), "timeout_s is the request's own opt-in");
+    h.join().unwrap();
+}
+
+#[test]
+fn a_short_secret_is_masked_too() {
+    std::env::set_var("GL_HTTP_TEST_KEY3", "abc");
+    let (url, _srv) = server(vec![b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nkey is abc"[..].to_vec()]);
+    let r = graphlink_http::client::request(&json!({"url": url, "bearer_env": "GL_HTTP_TEST_KEY3"}), &mut |_| {}).unwrap();
+    assert_eq!(r.body.as_deref(), Some("key is ***"));
 }
