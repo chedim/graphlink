@@ -104,7 +104,8 @@ fn a_process_and_its_acts_are_made_by_writing_their_props_one_at_a_time() {
     // an act is made by its first prop
     seat.write("w5", "os::Process:p:stdin:1", "text", json!("hello"));
     wait(&mut seat, &mut b, "os::Process:p:stdin:1", "delivered", json!(true));
-    wait(&mut seat, &mut b, "os::Process:p", "output", json!("hello\n"));
-    seat.write("w6", "os::Process:p:signal:1", "signo", json!(9));
+    seat.write("w6", "os::Process:p:signal:1", "signo", json!(15));
     wait(&mut seat, &mut b, "os::Process:p:signal:1", "delivered", json!(true));
+    // the output of a running program is withheld: it is there when the program has ended
+    wait(&mut seat, &mut b, "os::Process:p", "output", json!("hello\n"));
 }
