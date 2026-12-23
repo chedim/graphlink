@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 fn rig(tag: &str) -> (FakeSeat, Bridge) {
     let mut seat = FakeSeat::start(tag);
     let peer = seat.peer();
-    let mut b = Bridge::new(peer, NS, Vec::new(), Jobs::new(8, 1500, 30.0));
+    let mut b = Bridge::new(peer, NS, Vec::new(), Jobs::new().max_jobs(8).out_cap(1500).run_timeout_s(30.0));
     for _ in 0..30 { b.tick(1_000.0).unwrap(); seat.pump(); }
     (seat, b)
 }
@@ -111,4 +111,22 @@ fn a_process_and_its_acts_are_made_by_writing_their_props_one_at_a_time() {
     wait(&mut seat, &mut b, "os::Process:q", "status", json!("running"));
     seat.write("w8", "os::Process:q:signal:1", "signo", json!(15));
     wait(&mut seat, &mut b, "os::Process:q:signal:1", "delivered", json!(true));
+}
+
+#[test]
+fn a_channel_through_the_link_is_input_reads_and_a_close_each_saying_what_the_program_said() {
+    let (mut seat, mut b) = rig("pr-chan");
+    seat.write("w1", "os::Process:sh", "", json!({"props": json!({"argv":["/bin/sh"]})}));
+    seat.write("w2", "os::Processes:running", "members", json!(["sh"]));
+    wait(&mut seat, &mut b, "os::Process:sh", "status", json!("running"));
+    // the shell keeps its state between the acts: a variable set by one is read by the next
+    seat.write("w3", "os::Process:sh:stdin:1", "", json!({"props": json!({"text":"X=42; echo ready","until":"ready"})}));
+    wait(&mut seat, &mut b, "os::Process:sh:stdin:1", "stdout", json!("ready\n"));
+    seat.write("w4", "os::Process:sh:stdin:2", "", json!({"props": json!({"text":"echo x$X","until":"x42"})}));
+    wait(&mut seat, &mut b, "os::Process:sh:stdin:2", "stdout", json!("x42\n"));
+    seat.write("w5", "os::Process:sh:read:1", "", json!({"props": json!({"quiet_ms": 50})}));
+    wait(&mut seat, &mut b, "os::Process:sh:read:1", "stdout", json!(""));
+    seat.write("w6", "os::Process:sh:close:1", "", json!({"props": json!({})}));
+    wait(&mut seat, &mut b, "os::Process:sh:close:1", "killed", json!(false));
+    wait(&mut seat, &mut b, "os::Process:sh", "status", json!("exited"));
 }

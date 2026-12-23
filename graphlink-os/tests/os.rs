@@ -12,7 +12,7 @@ use serde_json::Value as J;
 fn rig(tag: &str, max_procs: usize) -> (FakeSeat, Bridge) {
     let mut seat = FakeSeat::start(tag);
     let peer = seat.peer();
-    let mut bridge = Bridge::new(peer, NS, os::sources(max_procs), graphlink_os::proc::Jobs::new(8, 1500, 30.0));
+    let mut bridge = Bridge::new(peer, NS, os::sources(max_procs), graphlink_os::proc::Jobs::new().max_jobs(8).out_cap(1500).run_timeout_s(30.0));
     for _ in 0..30 { bridge.tick(1_000.0).unwrap(); seat.pump(); }
     (seat, bridge)
 }

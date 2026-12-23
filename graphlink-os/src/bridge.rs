@@ -1,6 +1,6 @@
 //! The turn of the bridge: the observer's nodes into the peer's cells (only what changed is written; a node that is gone is retired), AND the host's
 //! `Process` entities made writable (docs/entity-api.md): the seat edits the graph and the peer makes the host match. `<ns>::Process:<key>` describes a program (argv only, no shell);
-//! `<ns>::Processes:running.members` is the list of the keys that run (entering starts, leaving SIGKILLs the group); `<ns>::Process:<key>:signal:<n>` and `:stdin:<n>` are acts.
+//! `<ns>::Processes:running.members` is the list of the keys that run (entering starts, leaving SIGKILLs the group); `<ns>::Process:<key>:signal:<n>`, `:stdin:<n>`, `:read:<n>` and `:close:<n>` are acts.
 use crate::observe::{Node, Source};
 use crate::peer::Peer;
 use crate::proc::Jobs;
@@ -53,9 +53,9 @@ impl Bridge {
         }
         let prefix = format!("{}::Process:", self.ns);
         let Some(tail) = id.strip_prefix(&prefix).filter(|k| !k.is_empty()) else {
-            return Some(format!("{id} is read-only: only {prefix}<key> (and its :signal:<n> and :stdin:<n>) and {}::Processes:running.members can be written", self.ns));
+            return Some(format!("{id} is read-only: only {prefix}<key> (and its :signal:<n>, :stdin:<n>, :read:<n> and :close:<n>) and {}::Processes:running.members can be written", self.ns));
         };
-        let act = [(":signal:", "signal"), (":stdin:", "stdin")].into_iter().find_map(|(sep, kind)| tail.split_once(sep).map(|(k, n)| (k, kind, n)));
+        let act = [(":signal:", "signal"), (":stdin:", "stdin"), (":read:", "read"), (":close:", "close")].into_iter().find_map(|(sep, kind)| tail.split_once(sep).map(|(k, n)| (k, kind, n)));
         match (act, prop) {
             (Some((key, kind, n)), "") if !value.is_null() => self.jobs.act(key, kind, n, value, now),
             // an act is made by its first prop (`signo` of a signal, `text` of an input)
@@ -112,8 +112,8 @@ fn about_text(ns: &str) -> String {
 To run a program: create {ns}::Process:<key> with {{\"argv\": [\"/bin/echo\", \"hi\"]}}, where <key> is a new name of yours. Creating it only describes the program; it runs while its key is a member of {ns}::Processes:running \
 (write that entity's `members` as the list of keys that should run: adding a key starts the program, leaving it out stops it, SIGKILL to its group). argv is a list: there is no shell, \
 so to use shell features run [\"/bin/sh\", \"-c\", \"<line>\"]. Optional: cwd, timeout_s, stdin. Read the answer on the Process entity: status (created, running, exited, stopped, timeout), rc (the exit code), \
-output and errors (what it printed). To signal a running program create {ns}::Process:<key>:signal:<n> with {{\"signo\": 15}}; to feed it input create {ns}::Process:<key>:stdin:<n> with {{\"text\": \"...\"}}; \
-each says `delivered` and `result` on itself. A Process is one-shot: after it exits it cannot run again, so create a new key for the next program.")
+output and errors (what it printed). To signal a running program create {ns}::Process:<key>:signal:<n> with {{\"signo\": 15}}; to feed it input create {ns}::Process:<key>:stdin:<n> with {{\"text\": \"...\"}} (the program must be started without `stdin`, to keep its input open); \
+each says `delivered` and `result` on itself, and an input, a {ns}::Process:<key>:read:<n> (optional: until, quiet_ms, timeout_s) and a {ns}::Process:<key>:close:<n> (ends the input, then SIGTERM, then SIGKILL) also say what the program printed since the last of them: stdout, stderr, matched, status. A Process is one-shot: after it exits it cannot run again, so create a new key for the next program.")
 }
 
 /// The names of a node as the seat reads them (`meta('<ns>::<Class>:<key>')` there reads `<ns>::#meta:<Class>:<key>.meta`, pending until this is published): the class, its parents, the properties the node holds,
@@ -122,9 +122,10 @@ pub fn meta_node(ns: &str, node: &Node) -> Option<(String, J)> {
     let rest = node.eid.strip_prefix(&format!("{ns}::"))?;
     let (class, _key) = rest.split_once(':')?;
     let mut properties: Vec<&str> = node.props.iter().map(|(k, _)| k.as_str()).collect();
-    if class == "Process" && !rest.contains(":signal:") && !rest.contains(":stdin:") { for n in ["output", "errors", "finished"] { if !properties.contains(&n) { properties.push(n); } } }   // a running program has not produced them: the seat reads them as pending
+    let act_of = |k: &str| rest.contains(&format!(":{k}:"));
+    if class == "Process" && !["signal", "stdin", "read", "close"].iter().any(|k| act_of(k)) { for n in ["output", "errors", "finished"] { if !properties.contains(&n) { properties.push(n); } } }   // a running program has not produced them: the seat reads them as pending
     let setters: Vec<J> = if rest == "Processes:running" { vec![serde_json::json!({"name": "members", "prop": "members"})] } else { vec![] };
-    let class = if rest.contains(":signal:") { "Signal" } else if rest.contains(":stdin:") { "Stdin" } else { class };
+    let class = if act_of("signal") { "Signal" } else if act_of("stdin") { "Stdin" } else if act_of("read") { "Read" } else if act_of("close") { "Close" } else { class };
     Some((format!("{ns}::#meta:{rest}"), serde_json::json!({
         "class": class, "parents": [class], "properties": properties, "getters": [], "setters": setters,
     })))

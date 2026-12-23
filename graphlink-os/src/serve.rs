@@ -20,8 +20,12 @@ pub fn run(cfg: &Serve) -> Result<(), String> {
         let token = std::fs::read_to_string(path).map_err(|e| format!("cannot read the token file {path}: {e}"))?;
         peer = peer.with_token(token.trim().to_string());   // never printed
     }
-    let jobs = Jobs::new(cfg.max_jobs, cfg.out_cap, cfg.run_timeout_s).keep_finished_s(cfg.keep_finished_s);
-    let mut bridge = Bridge::new(peer, &cfg.ns, os::sources(cfg.max_procs), jobs);
+    let mut jobs = Jobs::new();
+    if let Some(n) = cfg.max_jobs { jobs = jobs.max_jobs(n); }
+    if let Some(n) = cfg.out_cap { jobs = jobs.out_cap(n); }
+    if let Some(s) = cfg.run_timeout_s { jobs = jobs.run_timeout_s(s); }
+    if let Some(s) = cfg.keep_finished_s { jobs = jobs.keep_finished_s(s); }
+    let mut bridge = Bridge::new(peer, &cfg.ns, os::sources(cfg.max_procs.unwrap_or(usize::MAX)), jobs);
     eprintln!("graphlink-os: serving {} as {} (host {})", cfg.peer, cfg.ns, os::hostname());
     loop {
         bridge.tick(now_s())?;

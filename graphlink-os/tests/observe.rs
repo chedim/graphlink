@@ -28,7 +28,7 @@ impl Rig {
         let nodes = Arc::new(Mutex::new(nodes));
         let mut seat = FakeSeat::start(tag);
         let peer = seat.peer();
-        let mut bridge = Bridge::new(peer, NS, vec![Box::new(Fake(nodes.clone()))], graphlink_os::proc::Jobs::new(8, 1500, 30.0));
+        let mut bridge = Bridge::new(peer, NS, vec![Box::new(Fake(nodes.clone()))], graphlink_os::proc::Jobs::new().max_jobs(8).out_cap(1500).run_timeout_s(30.0));
         // the peer takes the seat's hello and sends its own; the seat's link answers
         for _ in 0..20 { bridge.tick(100.0).unwrap(); seat.pump(); }
         Rig { seat, bridge, nodes }

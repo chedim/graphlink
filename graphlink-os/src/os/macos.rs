@@ -255,7 +255,7 @@ impl Source for Processes {
         out.push(Node::new(observe::entity_id(ns, "Processes", "all"))
             .set("count", count as u64)
             .set("capped", capped)
-            .set("max", self.max as u64)
+            .set("max", if self.max == usize::MAX { J::Null } else { J::from(self.max as u64) })   // null: the owner set no cap
             .meta("os:libproc", now));
     }
 }
