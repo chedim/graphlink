@@ -247,3 +247,15 @@ fn a_group_made_only_of_the_pieces_of_a_big_value_still_ends() {
     deliver(&frames, &mut rl, &mut rep);
     assert_eq!(rep.get("o::B:1").unwrap().props["text"].as_str().unwrap().len(), 5_000);
 }
+
+#[test]
+fn a_peer_that_exports_nothing_still_ends_its_first_round_so_a_read_of_anything_of_it_is_absent_not_pending() {
+    let (mut ol, mut rl) = connect();
+    let w = World::default();
+    let mut owner = Owner::new(limits(2_000), 2, 0.0);
+    owner.join(&w);
+    let mut rep = replica();
+    assert!(matches!(rep.read("o::File:a"), Seen::Pending));
+    deliver(&pump_all(&mut owner, &w, &mut ol), &mut rl, &mut rep);
+    assert!(matches!(rep.read("o::File:a"), Seen::Absent), "the owner's state is in: it has no such entity");
+}

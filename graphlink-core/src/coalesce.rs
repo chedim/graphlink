@@ -64,7 +64,8 @@ impl Owner {
     /// The peer joined: everything exported is its replay, one group (round 0).
     pub fn join(&mut self, state: &dyn State) {
         self.dirty.extend(state.exported_ids());
-        self.commit(0);
+        // an owner that exports nothing yet still ends its first round: the reader's state is whole (a read of an entity it has not is absent), not pending for ever
+        if self.dirty.is_empty() { self.groups.push_back((0, BTreeSet::new())); self.open = true; } else { self.commit(0); }
     }
 
     /// An entity changed (or went away): sent with the next commit, if it is exported.

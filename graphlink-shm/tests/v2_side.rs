@@ -124,7 +124,7 @@ fn unknown_only_frame_is_acknowledged_without_an_event_or_ack_loop() {
     let mut side = Side::new(params(), r.peer_ring.frame_limit(), 2, 0.0);
     r.seat_says(vec![Op::Unknown(json!({"op": "future"}))]);
     r.peer_turn(&mut side, 0.0).unwrap();
-    assert_eq!(r.seat_takes(), (1, 0, 0));
+    assert_eq!(r.seat_takes(), (1, 1, 1));   // the one frame carries the end of the (empty) first round
     assert_eq!(r.seat.outstanding(), 0);
     r.seat_says(vec![]);
     r.peer_turn(&mut side, 1.0).unwrap();
@@ -138,7 +138,7 @@ fn ack_only_idle_then_published_data_works_with_small_and_normal_windows() {
         let mut side = Side::new(V2Params { window, stall_s: 5.0, ..params() }, r.peer_ring.frame_limit(), 2, 0.0);
         r.seat_says(vec![]);
         r.peer_turn(&mut side, 0.0).unwrap();
-        assert_eq!(r.seat_takes(), (1, 0, 0));
+        assert_eq!(r.seat_takes(), (1, 1, 1));   // the end of the (empty) first round
         r.peer_turn(&mut side, 10.0).unwrap();
         assert_eq!(r.seat_takes(), (0, 0, 0));
         side.publish("p::Doc:1", "n", &json!(1));

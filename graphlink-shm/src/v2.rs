@@ -62,9 +62,12 @@ pub struct Side {
 impl Side {
     /// `frame_limit`: the ring's (`Shm::frame_limit`). `version`: what the link agreed. `now`: seconds on the caller's clock.
     pub fn new(p: V2Params, frame_limit: usize, version: u32, now: f64) -> Side {
+        let world = World::default();
+        let mut owner = Owner::new(OwnerLimits { queue_bytes: p.queue_bytes, window: p.window, stall_s: p.stall_s, frame_limit }, version, now);
+        owner.join(&world);   // the first round ends even when the peer shows nothing yet: the seat's read of what is not there is absent, not pending for ever
         Side {
-            world: World::default(),
-            owner: Owner::new(OwnerLimits { queue_bytes: p.queue_bytes, window: p.window, stall_s: p.stall_s, frame_limit }, version, now),
+            world,
+            owner,
             replica: Replica::new(ReaderLimits { reassembly_bytes: p.reassembly_bytes }),
             t0: Instant::now(),
             round: 1,
