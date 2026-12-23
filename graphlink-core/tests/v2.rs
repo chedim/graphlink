@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use graphlink_core::coalesce::{Owner, OwnerLimits, State};
-use graphlink_core::frame::{Frame, Op, Target, ValBody};
+use graphlink_core::frame::{Frame, Op};
 use graphlink_core::link::{Event, Link, Me};
 use graphlink_core::replica::{Change, Replica, ReaderLimits};
 use serde_json::{json, Map, Value as J};
@@ -19,7 +19,8 @@ impl World {
 }
 impl State for World {
     fn entity(&self, eid: &str) -> Option<(f64, Map<String, J>)> { self.ents.get(eid).cloned() }
-    fn ids_under(&self, prefix: &str) -> Vec<String> { self.ents.keys().filter(|k| k.starts_with(prefix)).cloned().collect() }
+    fn is_exported(&self, _eid: &str) -> bool { true }
+    fn exported_ids(&self) -> Vec<String> { self.ents.keys().cloned().collect() }
 }
 
 fn limits() -> OwnerLimits { OwnerLimits { queue_bytes: 4_096, window: 64, stall_s: 60.0, frame_limit: 2_000 } }
@@ -49,11 +50,13 @@ fn deliver(frames: Vec<Frame>, reader: &mut Link, replica: &mut Replica) -> usiz
 /// pump until the owner has nothing more to send, the transport's queue empty each time (a fast reader)
 fn pump_all(owner: &mut Owner, w: &World, link: &mut Link, now: f64) -> Vec<Frame> {
     let mut all = vec![];
-    loop { let f = owner.pump(w, link, 0, now); if f.is_empty() { break; } all.extend(f); }
+    loop { let f = pump(owner, w, link, 0, now); if f.is_empty() { break; } all.extend(f); }
     all
 }
 
-fn sub_all(owner: &mut Owner, world: &World) { owner.sub(Target::Prefix("o::".into()), None, world); }
+fn pump(owner: &mut Owner, w: &World, link: &mut Link, pending: usize, now: f64) -> Vec<Frame> { owner.commit(1); owner.pump(w, link, pending, now) }
+
+fn sub_all(owner: &mut Owner, world: &World) { owner.join(world); }
 
 #[test]
 fn a_replica_converges_to_the_owners_state_and_a_second_change_sends_only_what_changed() {
@@ -62,15 +65,15 @@ fn a_replica_converges_to_the_owners_state_and_a_second_change_sends_only_what_c
     w.set("o::Lamp:a", "power", json!("on")); w.set("o::Lamp:b", "power", json!("off"));
     let mut owner = Owner::new(limits(), 2, 0.0);
     sub_all(&mut owner, &w);
-    deliver(owner.pump(&w, &mut ol, 0, 0.0), &mut rl, &mut replica);
+    deliver(pump(&mut owner, &w, &mut ol, 0, 0.0), &mut rl, &mut replica);
     assert_eq!(replica.get("o::Lamp:a").unwrap().props["power"], json!("on"));
     assert_eq!(replica.get("o::Lamp:b").unwrap().props["power"], json!("off"));
     w.set("o::Lamp:a", "power", json!("dim")); owner.changed("o::Lamp:a");
-    let frames = owner.pump(&w, &mut ol, 0, 1.0);
+    let frames = pump(&mut owner, &w, &mut ol, 0, 1.0);
     assert_eq!(frames.len(), 1, "one frame for the one entity that changed");
     deliver(frames, &mut rl, &mut replica);
     assert_eq!(replica.get("o::Lamp:a").unwrap().props["power"], json!("dim"));
-    assert!(owner.pump(&w, &mut ol, 0, 2.0).is_empty(), "nothing changed: nothing is sent");
+    assert!(pump(&mut owner, &w, &mut ol, 0, 2.0).is_empty(), "nothing changed: nothing is sent");
 }
 
 #[test]
@@ -79,9 +82,9 @@ fn an_entity_that_is_gone_is_told_gone_and_the_replica_forgets_it() {
     let mut w = World::default(); let mut replica = Replica::new(reader_limits());
     w.set("o::Lamp:a", "power", json!("on"));
     let mut owner = Owner::new(limits(), 2, 0.0); sub_all(&mut owner, &w);
-    deliver(owner.pump(&w, &mut ol, 0, 0.0), &mut rl, &mut replica);
+    deliver(pump(&mut owner, &w, &mut ol, 0, 0.0), &mut rl, &mut replica);
     w.remove("o::Lamp:a"); owner.changed("o::Lamp:a");
-    deliver(owner.pump(&w, &mut ol, 0, 1.0), &mut rl, &mut replica);
+    deliver(pump(&mut owner, &w, &mut ol, 0, 1.0), &mut rl, &mut replica);
     assert!(replica.get("o::Lamp:a").is_none());
 }
 
@@ -113,7 +116,7 @@ fn a_reconnect_replays_the_current_state_and_sends_only_what_differs_from_what_t
     let (mut ol, mut rl) = connect(vec![1, 2], vec![1, 2]);
     let mut replica = Replica::new(reader_limits());
     let mut owner = Owner::new(limits(), 2, 0.0); sub_all(&mut owner, &w);
-    deliver(owner.pump(&w, &mut ol, 0, 0.0), &mut rl, &mut replica);
+    deliver(pump(&mut owner, &w, &mut ol, 0, 0.0), &mut rl, &mut replica);
     let have = replica.have();
     // the link drops; while it is down b changes, c goes away and d appears
     w.set("o::Lamp:b", "power", json!("on")); w.remove("o::Lamp:c"); w.set("o::Lamp:d", "power", json!("on"));
@@ -121,7 +124,7 @@ fn a_reconnect_replays_the_current_state_and_sends_only_what_differs_from_what_t
     let (mut ol2, mut rl2) = connect(vec![1, 2], vec![1, 2]);
     let mut owner2 = Owner::new(limits(), 2, 10.0); sub_all(&mut owner2, &w);
     owner2.resync(&have, &w);
-    let frames = owner2.pump(&w, &mut ol2, 0, 10.0);
+    let frames = pump(&mut owner2, &w, &mut ol2, 0, 10.0);
     let sent: Vec<String> = frames.iter().flat_map(|f| f.ops.iter()).filter_map(|o| if let Op::Val { id, .. } = o { Some(id.clone()) } else { None }).collect();
     assert!(!sent.contains(&"o::Lamp:a".to_string()), "a did not change: it is not sent again ({sent:?})");
     deliver(frames, &mut rl2, &mut replica);
@@ -132,7 +135,7 @@ fn a_reconnect_replays_the_current_state_and_sends_only_what_differs_from_what_t
     let mut fresh = Replica::new(reader_limits());
     let (mut ol3, mut rl3) = connect(vec![1, 2], vec![1, 2]);
     let mut owner3 = Owner::new(limits(), 2, 20.0); sub_all(&mut owner3, &w); owner3.resync(&BTreeMap::new(), &w);
-    deliver(owner3.pump(&w, &mut ol3, 0, 20.0), &mut rl3, &mut fresh);
+    deliver(pump(&mut owner3, &w, &mut ol3, 0, 20.0), &mut rl3, &mut fresh);
     assert_eq!(fresh.get("o::Lamp:a").unwrap().props["power"], json!("on"));
     assert_eq!(fresh.get("o::Lamp:d").unwrap().props["power"], json!("on"));
     assert!(fresh.get("o::Lamp:c").is_none());
@@ -144,21 +147,21 @@ fn a_slow_reader_costs_the_owner_one_value_per_key_and_the_queue_stays_under_its
     let mut w = World::default(); let mut replica = Replica::new(reader_limits());
     let lim = OwnerLimits { queue_bytes: 4_096, window: 1_000_000, stall_s: 60.0, frame_limit: 2_000 };
     let mut owner = Owner::new(lim, 2, 0.0);
-    owner.sub(Target::Prefix("o::".into()), None, &w);
+    owner.join(&w);
     let (mut queued, mut max_queued, mut frames_sent) = (0usize, 0usize, 0usize);
     let mut in_flight: Vec<Frame> = vec![];
     // 10,000 changes of a 200-byte value over 300 keys; the reader takes ONE frame per 50 changes
     for i in 0..10_000u32 {
         let key = format!("o::K:{}", i % 300);
         w.set(&key, "v", json!(format!("{i:0>200}"))); owner.changed(&key);
-        let frames = owner.pump(&w, &mut ol, queued, i as f64 * 0.001);
+        let frames = pump(&mut owner, &w, &mut ol, queued, i as f64 * 0.001);
         for f in frames { queued += f.encode().to_string().len(); frames_sent += 1; in_flight.push(f); }
         max_queued = max_queued.max(queued);
         if i % 50 == 0 && !in_flight.is_empty() { let f = in_flight.remove(0); queued -= f.encode().to_string().len(); deliver(vec![f], &mut rl, &mut replica); }
     }
     // the reader catches up: the owner goes on pumping while the reader drains
     for k in 0..100_000 {
-        if in_flight.is_empty() { let fs = owner.pump(&w, &mut ol, queued, 20.0 + k as f64); if fs.is_empty() { break; } for f in fs { queued += f.encode().to_string().len(); frames_sent += 1; in_flight.push(f); } }
+        if in_flight.is_empty() { let fs = pump(&mut owner, &w, &mut ol, queued, 20.0 + k as f64); if fs.is_empty() { break; } for f in fs { queued += f.encode().to_string().len(); frames_sent += 1; in_flight.push(f); } }
         let f = in_flight.remove(0); queued -= f.encode().to_string().len(); deliver(vec![f], &mut rl, &mut replica);
     }
     assert!(max_queued <= 4_096 + 2_000, "the queue stayed under the bound plus one frame: {max_queued}");
@@ -174,13 +177,13 @@ fn the_window_of_unacknowledged_frames_holds_the_owner_until_the_reader_acknowle
     let mut owner = Owner::new(OwnerLimits { queue_bytes: 1_000_000, window: 3, stall_s: 60.0, frame_limit: 2_000 }, 2, 0.0);
     sub_all(&mut owner, &w);
     let _ = ol.receive(rl.ack_frame().unwrap());   // the reader took the owner's hello: nothing is outstanding yet
-    let first = owner.pump(&w, &mut ol, 0, 0.0);
+    let first = pump(&mut owner, &w, &mut ol, 0, 0.0);
     assert_eq!(first.len(), 3, "three frames in flight, no more");
-    assert!(owner.pump(&w, &mut ol, 0, 1.0).is_empty(), "the window is full");
+    assert!(pump(&mut owner, &w, &mut ol, 0, 1.0).is_empty(), "the window is full");
     deliver(first, &mut rl, &mut replica);
     let ack = rl.ack_frame().unwrap();            // the reader says what it took
     let (_, _) = ol.receive(ack);
-    assert!(!owner.pump(&w, &mut ol, 0, 2.0).is_empty(), "the reader acknowledged: the owner goes on");
+    assert!(!pump(&mut owner, &w, &mut ol, 0, 2.0).is_empty(), "the reader acknowledged: the owner goes on");
 }
 
 #[test]
@@ -189,19 +192,19 @@ fn a_reader_that_does_not_acknowledge_for_the_stall_time_is_dropped_as_overloade
     let mut w = World::default(); let mut replica = Replica::new(reader_limits());
     w.set("o::K:1", "v", json!(1));
     let mut owner = Owner::new(limits(), 2, 0.0); sub_all(&mut owner, &w);
-    deliver(owner.pump(&w, &mut ol, 0, 0.0), &mut rl, &mut replica);
+    deliver(pump(&mut owner, &w, &mut ol, 0, 0.0), &mut rl, &mut replica);
     assert!(owner.check_stall(&mut ol, 59.9).is_none(), "59.9 s: not yet");
     let bye = owner.check_stall(&mut ol, 60.0).expect("60 s with no acknowledgement");
     assert!(matches!(&bye.ops[0], Op::Bye { why } if why == "overloaded"), "{:?}", bye.ops);
     // an acknowledgement resets the clock
     let (mut ol, mut rl) = connect(vec![1, 2], vec![1, 2]);
     let mut owner = Owner::new(limits(), 2, 0.0); sub_all(&mut owner, &w);
-    deliver(owner.pump(&w, &mut ol, 0, 0.0), &mut rl, &mut replica);
+    deliver(pump(&mut owner, &w, &mut ol, 0, 0.0), &mut rl, &mut replica);
     let _ = ol.receive(rl.ack_frame().unwrap());
     assert!(owner.check_stall(&mut ol, 30.0).is_none());
     assert!(owner.check_stall(&mut ol, 1_000.0).is_none(), "everything is acknowledged: nothing is outstanding, so nothing stalls");
     w.set("o::K:1", "v", json!(2)); owner.changed("o::K:1");
-    deliver(owner.pump(&w, &mut ol, 0, 1_000.0), &mut rl, &mut replica);
+    deliver(pump(&mut owner, &w, &mut ol, 0, 1_000.0), &mut rl, &mut replica);
     assert!(owner.check_stall(&mut ol, 1_059.0).is_none(), "the clock runs from the frame that is outstanding, not from the start");
     assert!(owner.check_stall(&mut ol, 1_060.0).is_some());
 }
@@ -222,7 +225,7 @@ fn acknowledgements_of_empty_frames_do_not_hide_unacknowledged_data() {
     assert!(rl.receive(empty2).0.is_empty());
     w.set("o::K:1", "v", json!(1));
     sub_all(&mut owner, &w);
-    let data = owner.pump(&w, &mut ol, 0, 100.0);
+    let data = pump(&mut owner, &w, &mut ol, 0, 100.0);
     assert_eq!(data.len(), 1);
     assert_eq!(data[0].n, 4);
     assert!(ol.receive(partial_ack).0.is_empty());
@@ -238,9 +241,9 @@ fn cumulative_ack_across_empty_frames_releases_only_covered_data() {
     let mut owner = Owner::new(OwnerLimits { window: 1, ..limits() }, 2, 0.0);
     let _ = ol.receive(rl.ack_frame().unwrap());
     sub_all(&mut owner, &w);
-    let first = owner.pump(&w, &mut ol, 0, 0.0);
+    let first = pump(&mut owner, &w, &mut ol, 0, 0.0);
     assert_eq!(first.len(), 1);
-    assert!(owner.pump(&w, &mut ol, 0, 1.0).is_empty());
+    assert!(pump(&mut owner, &w, &mut ol, 0, 1.0).is_empty());
     let empty = ol.ack_frame().unwrap();
     assert_eq!(empty.n, first[0].n + 1);
     let mut replica = Replica::new(reader_limits());
@@ -250,7 +253,7 @@ fn cumulative_ack_across_empty_frames_releases_only_covered_data() {
     assert_eq!(ack.ack, 3);
     assert!(ol.receive(ack).0.is_empty());
     assert_eq!(ol.peer_acked(), 3);
-    let second = owner.pump(&w, &mut ol, 0, 2.0);
+    let second = pump(&mut owner, &w, &mut ol, 0, 2.0);
     assert_eq!(second.len(), 1);
     assert_eq!(second[0].n, 4);
     deliver(second, &mut rl, &mut replica);
@@ -291,7 +294,7 @@ fn a_value_that_would_not_fit_the_reassembly_bound_is_refused_not_buffered() {
 #[test]
 fn half_received_chunks_are_dropped_on_a_resync_and_a_newer_generation_replaces_an_older_one() {
     let mut replica = Replica::new(reader_limits());
-    let chunk = |gen: u64, part: u32, of: u32, data: &str| Op::Chunk { id: "o::Doc:1".into(), r: 1.0, prop: "text".into(), gen, part, of, data: data.into() };
+    let chunk = |gen: u64, part: u32, of: u32, data: &str| Op::Chunk { id: "o::Doc:1".into(), r: 1.0, t: None, prop: "text".into(), gen, part, of, data: data.into() };
     replica.apply(&chunk(1, 0, 3, "\"ab"));
     assert!(replica.partial_bytes() > 0);
     replica.resync();
@@ -310,25 +313,13 @@ fn half_received_chunks_are_dropped_on_a_resync_and_a_newer_generation_replaces_
 }
 
 #[test]
-fn an_unsub_frees_the_replica_of_what_it_names() {
-    let mut replica = Replica::new(reader_limits());
-    replica.apply(&Op::Val { id: "o::Lamp:a".into(), r: 1.0, rid: None, body: ValBody::Props(json!({"power": "on"})) });
-    replica.apply(&Op::Val { id: "o::Lamp:b".into(), r: 2.0, rid: None, body: ValBody::Props(json!({"power": "on"})) });
-    replica.apply(&Op::Val { id: "p::Other:1".into(), r: 3.0, rid: None, body: ValBody::Props(json!({"x": 1})) });
-    replica.unsub(&Target::Id("o::Lamp:a".into()));
-    assert!(replica.get("o::Lamp:a").is_none() && replica.get("o::Lamp:b").is_some());
-    replica.unsub(&Target::Prefix("o::".into()));
-    assert!(replica.get("o::Lamp:b").is_none() && replica.get("p::Other:1").is_some(), "only what the prefix names");
-}
-
-#[test]
 fn a_v1_peer_against_a_v2_owner_settles_on_version_1_and_gets_plain_vals_and_no_chunks() {
     let (mut ol, mut rl) = connect(vec![1, 2], vec![1]);
     let mut w = World::default(); let mut replica = Replica::new(reader_limits());
     w.set("o::Doc:1", "title", json!("t")); w.set("o::Doc:1", "text", json!("z".repeat(10_000)));
     let mut owner = Owner::new(limits(), 1, 0.0);        // the version the link agreed
     sub_all(&mut owner, &w);
-    let frames = owner.pump(&w, &mut ol, 0, 0.0);
+    let frames = pump(&mut owner, &w, &mut ol, 0, 0.0);
     assert!(frames.iter().all(|f| f.v == 1), "frames in the version the link speaks");
     assert!(!frames.iter().any(|f| f.ops.iter().any(|o| matches!(o, Op::Chunk { .. }))), "version 1 does not know chunks");
     deliver(frames, &mut rl, &mut replica);

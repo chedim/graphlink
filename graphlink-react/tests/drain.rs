@@ -61,7 +61,7 @@ fn the_ring_is_drained_and_acknowledged_while_a_model_call_is_in_flight() {
     assert!(!ended.exists());
     for i in 0..40 {
         let mut m = Map::new(); m.insert("n".into(), json!(i));
-        let f = seat.send(vec![Op::Val { id: format!("membrane::Chat:main:message:x{i}"), r: 1.0, rid: None, body: ValBody::Props(serde_json::Value::Object(m)) }]).unwrap(); ctl.send(&f).unwrap();
+        let f = seat.send(vec![Op::Val { id: format!("membrane::Chat:main:message:x{i}"), r: 1.0, t: None, rid: None, body: ValBody::Props(serde_json::Value::Object(m)) }]).unwrap(); ctl.send(&f).unwrap();
     }
     let _ = Target::Id(String::new());
     let until = Instant::now() + Duration::from_millis(900);

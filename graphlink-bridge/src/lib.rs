@@ -248,7 +248,7 @@ impl Subs {
                 Ok(Some(c)) if c.state != CellState::Live => {
                     if self.down.insert(id.clone()) {
                         let body = if c.state == CellState::Gone { ValBody::Gone } else { ValBody::Refused(c.value.as_str().unwrap_or("refused").to_string()) };
-                        out.push(Op::Val { id: wire.outward(&id), r: c.rev, rid: None, body });
+                        out.push(Op::Val { id: wire.outward(&id), r: c.rev, t: None, rid: None, body });
                     }
                     continue;
                 }
@@ -266,7 +266,7 @@ impl Subs {
                 if prop.is_empty() || c.state != CellState::Live || !(all || wanted.iter().any(|w| w.as_str() == prop)) { continue; }
                 if self.sent.get(&key).map_or(true, |r| c.rev > *r) { self.sent.insert(key, c.rev); rev = rev.max(c.rev); props.insert(prop.to_string(), c.value); }
             }
-            if !props.is_empty() { out.push(Op::Val { id: wire.outward(&id), r: rev, rid: None, body: ValBody::Props(J::Object(props)) }); }
+            if !props.is_empty() { out.push(Op::Val { id: wire.outward(&id), r: rev, t: None, rid: None, body: ValBody::Props(J::Object(props)) }); }
         }
     }
 }

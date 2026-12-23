@@ -2,7 +2,7 @@
 //! means to the engine. Sans-I/O: `receive` takes a frame and returns events (and maybe a frame to send back); `open` and `send` return the frames to give a transport.
 use std::collections::BTreeMap;
 
-use crate::frame::{negotiate, Frame, Negotiated, Op, Proposal, Seek, VERSION};
+use crate::frame::{negotiate, Frame, Negotiated, Op, PackInfo, Proposal, Seek, VERSION};
 use crate::order::{Inbox, Outbox, Take};
 
 /// What this side says about itself in its `hello`.
@@ -14,7 +14,7 @@ pub struct Me { pub ns: String, pub build: String, pub epoch: f64, pub support: 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     /// the peer's hello was taken and a version is agreed
-    Opened { peer_ns: String, peer_build: String, peer_epoch: f64, have: BTreeMap<String, f64>, version: u32, peer_token: Option<String>, peer_seek: Option<Seek> },
+    Opened { peer_ns: String, peer_build: String, peer_epoch: f64, have: BTreeMap<String, f64>, version: u32, peer_token: Option<String>, peer_seek: Option<Seek>, peer_pack: Option<PackInfo> },
     /// an op from the peer, in order, once
     Op(Op),
     /// a frame already taken was dropped
@@ -41,16 +41,19 @@ enum State { Idle, Opening, Open, Closed }
 #[derive(Clone, Debug, PartialEq)]
 enum Upgrade { None, Proposed(Proposal), Incoming(Proposal) }
 
-pub struct Link { token: Option<String>, seek: Option<Seek>, me: Me, state: State, version: u32, hello_seen: bool, inbox: Inbox, outbox: Outbox, received_nonempty: u64, upgrade: Upgrade }
+pub struct Link { token: Option<String>, seek: Option<Seek>, pack: Option<PackInfo>, me: Me, state: State, version: u32, hello_seen: bool, inbox: Inbox, outbox: Outbox, received_nonempty: u64, upgrade: Upgrade }
 
 impl Link {
-    pub fn new(me: Me) -> Link { Link { token: None, seek: None, me, state: State::Idle, version: VERSION, hello_seen: false, inbox: Inbox::default(), outbox: Outbox::default(), received_nonempty: 0, upgrade: Upgrade::None } }
+    pub fn new(me: Me) -> Link { Link { token: None, seek: None, pack: None, me, state: State::Idle, version: VERSION, hello_seen: false, inbox: Inbox::default(), outbox: Outbox::default(), received_nonempty: 0, upgrade: Upgrade::None } }
 
     /// The credential this side puts in its `hello` (a JWT string); the receiving side checks it, the link only carries it.
     pub fn with_token(mut self, token: String) -> Link { self.token = Some(token); self }
 
     /// The namespace this side wants the link to reach (protocol v3): a router fronts it and forwards. The link only carries it.
     pub fn with_seek(mut self, seek: Seek) -> Link { self.seek = Some(seek); self }
+
+    /// The peer pack this side says in its `hello` (its name and major version, and the packs it imports): a peer whose imports name this side's pack at another major is refused.
+    pub fn with_pack(mut self, pack: PackInfo) -> Link { self.pack = Some(pack); self }
 
     /// The versions this side speaks (what its `hello` lists): a peer that runs v2 adds 2 before it opens the link.
     pub fn offer(&mut self, support: Vec<u32>) { self.me.support = support; }
@@ -61,7 +64,7 @@ impl Link {
 
     /// The first frame: our `hello`, written in the highest version we speak (a hello is decodable in every version).
     pub fn open(&mut self) -> Frame {
-        let hello = Op::Hello { ns: self.me.ns.clone(), build: self.me.build.clone(), epoch: self.me.epoch, have: BTreeMap::new(), support: self.me.support.clone(), token: self.token.clone(), seek: self.seek.clone() };
+        let hello = Op::Hello { ns: self.me.ns.clone(), build: self.me.build.clone(), epoch: self.me.epoch, have: BTreeMap::new(), support: self.me.support.clone(), token: self.token.clone(), seek: self.seek.clone(), pack: self.pack.clone() };
         if self.state == State::Idle { self.state = if self.hello_seen { State::Open } else { State::Opening }; }
         self.outbox.frame(self.highest(), &self.inbox, vec![hello])
     }
@@ -135,14 +138,22 @@ impl Link {
         let mut reply = None;
         for op in frame.ops {
             match op {
-                Op::Hello { ns, build, epoch, have, support, token, seek } => match negotiate(&self.me.support, &support) {
+                Op::Hello { ns, build, epoch, have, support, token, seek, pack } => match negotiate(&self.me.support, &support) {
+                    Negotiated::Speak(_) if pack_conflict(self.pack.as_ref(), pack.as_ref()).is_some() => {
+                        let why = pack_conflict(self.pack.as_ref(), pack.as_ref()).unwrap_or_default();
+                        let failed = Op::Failed { support: self.me.support.clone(), why: why.clone() };
+                        self.state = State::Closed;
+                        events.push(Event::Failed { why });
+                        reply = Some(self.outbox.frame(self.highest(), &self.inbox, vec![failed]));
+                        break;
+                    }
                     Negotiated::Speak(version) => {
                         self.version = version;
                         self.hello_seen = true;
                         if self.state == State::Opening { self.state = State::Open; }
                         // `seek` is only meaningful on a link that agreed protocol 3; an older link ignores it
                         let peer_seek = if version >= crate::frame::V3 { seek } else { None };
-                        events.push(Event::Opened { peer_ns: ns, peer_build: build, peer_epoch: epoch, have, version, peer_token: token, peer_seek });
+                        events.push(Event::Opened { peer_ns: ns, peer_build: build, peer_epoch: epoch, have, version, peer_token: token, peer_seek, peer_pack: pack });
                     }
                     Negotiated::Failed(failed) => {
                         self.state = State::Closed;
@@ -177,4 +188,12 @@ impl Link {
         }
         (events, reply)
     }
+}
+
+/// Two peers whose packs depend on each other must agree on the major version: the importer's `imports` name the owner's pack at one major, the owner's pack has another (either way round).
+fn pack_conflict(mine: Option<&PackInfo>, theirs: Option<&PackInfo>) -> Option<String> {
+    let (me, them) = (mine?, theirs?);
+    let one_way = |importer: &PackInfo, owner: &PackInfo| importer.imports.iter().find(|(n, m)| *n == owner.name && *m != owner.major)
+        .map(|(n, m)| format!("pack {n}: imported at major {m}, the owner's is major {}", owner.major));
+    one_way(them, me).or_else(|| one_way(me, them))
 }

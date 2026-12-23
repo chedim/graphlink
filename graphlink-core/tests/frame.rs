@@ -9,15 +9,15 @@ fn roundtrip(f: &Frame) -> Frame { Frame::decode(&f.encode()).expect("decodes") 
 #[test]
 fn a_frame_with_every_op_survives_encode_then_decode() {
     let f = Frame { v: VERSION, n: 7, ack: 4, ops: vec![
-        Op::Hello { ns: "kitchen".into(), build: "b1".into(), epoch: 3.0, have: BTreeMap::from([("kitchen::Lamp:desk".to_string(), 12.0)]), support: vec![1], token: None, seek: None },
+        Op::Hello { ns: "kitchen".into(), build: "b1".into(), epoch: 3.0, have: BTreeMap::from([("kitchen::Lamp:desk".to_string(), 12.0)]), support: vec![1], token: None, pack: None, seek: None },
         Op::Failed { support: vec![1, 2], why: "no common version".into() },
         Op::Sub { target: Target::Id("kitchen::Lamp:desk".into()), props: Some(vec!["power".into()]), limit: None },
         Op::Sub { target: Target::Prefix("kitchen::".into()), props: None, limit: Some(50) },
         Op::Unsub { target: Target::Id("kitchen::Lamp:desk".into()) },
-        Op::Val { id: "kitchen::Lamp:desk".into(), r: 13.0, rid: None, body: ValBody::Props(json!({"power": "on"})) },
-        Op::Val { id: "kitchen::Lamp:desk".into(), r: 13.0, rid: Some("r1".into()), body: ValBody::Props(json!({"level": 3})) },
-        Op::Val { id: "kitchen::Lamp:old".into(), r: 2.0, rid: None, body: ValBody::Gone },
-        Op::Val { id: "kitchen::Safe:1".into(), r: 1.0, rid: None, body: ValBody::Refused("not yours".into()) },
+        Op::Val { id: "kitchen::Lamp:desk".into(), r: 13.0, t: None, rid: None, body: ValBody::Props(json!({"power": "on"})) },
+        Op::Val { id: "kitchen::Lamp:desk".into(), r: 13.0, t: None, rid: Some("r1".into()), body: ValBody::Props(json!({"level": 3})) },
+        Op::Val { id: "kitchen::Lamp:old".into(), r: 2.0, t: None, rid: None, body: ValBody::Gone },
+        Op::Val { id: "kitchen::Safe:1".into(), r: 1.0, t: None, rid: None, body: ValBody::Refused("not yours".into()) },
         Op::Read { id: "kitchen::Lamp:desk".into(), props: vec!["level".into()], rid: "r1".into() },
         Op::Wr { wid: "w1".into(), id: "kitchen::Lamp:desk".into(), prop: "power".into(), value: json!("off") },
         Op::Res { wid: "w1".into(), refused: None },
@@ -42,7 +42,7 @@ fn a_frame_with_every_op_survives_encode_then_decode() {
 fn the_wire_shape_is_the_one_in_the_spec() {
     let f = Frame { v: 1, n: 7, ack: 4, ops: vec![Op::Sub { target: Target::Id("a::B:c".into()), props: Some(vec!["x".into()]), limit: None }] };
     assert_eq!(f.encode(), json!({"v": 1, "n": 7, "ack": 4, "ops": [{"op": "sub", "id": "a::B:c", "props": ["x"]}]}));
-    let g = Frame { v: 1, n: 8, ack: 7, ops: vec![Op::Res { wid: "w".into(), refused: Some("no".into()) }, Op::Val { id: "e".into(), r: 1.0, rid: Some("r9".into()), body: ValBody::Gone }] };
+    let g = Frame { v: 1, n: 8, ack: 7, ops: vec![Op::Res { wid: "w".into(), refused: Some("no".into()) }, Op::Val { id: "e".into(), r: 1.0, t: None, rid: Some("r9".into()), body: ValBody::Gone }] };
     assert_eq!(g.encode(), json!({"v": 1, "n": 8, "ack": 7, "ops": [{"op": "res", "wid": "w", "refused": "no"}, {"op": "val", "id": "e", "r": 1.0, "rid": "r9", "gone": true}]}));
 }
 
@@ -150,15 +150,18 @@ fn a_query_names_a_prefix_or_a_class_never_both() {
 
 #[test]
 fn a_chunk_op_survives_encode_then_decode_and_has_its_wire_shape() {
-    let f = Frame { v: 2, n: 1, ack: 0, ops: vec![Op::Chunk { id: "a::B:c".into(), r: 5.0, prop: "text".into(), gen: 3, part: 1, of: 4, data: "piece".into() }] };
+    let f = Frame { v: 2, n: 1, ack: 0, ops: vec![Op::Chunk { id: "a::B:c".into(), r: 5.0, t: None, prop: "text".into(), gen: 3, part: 1, of: 4, data: "piece".into() }] };
     assert_eq!(roundtrip(&f), f);
+    let in_a_group = Frame { ops: vec![Op::Chunk { id: "a::B:c".into(), r: 5.0, t: Some(3), prop: "text".into(), gen: 3, part: 1, of: 4, data: "piece".into() }], ..f.clone() };
+    assert_eq!(roundtrip(&in_a_group), in_a_group);
+    assert_eq!(in_a_group.encode()["ops"][0]["t"], json!(3));
     assert_eq!(f.encode()["ops"][0], json!({"op": "chunk", "id": "a::B:c", "r": 5.0, "prop": "text", "gen": 3, "part": 1, "of": 4, "data": "piece"}));
 }
 
 #[test]
 fn a_seek_in_a_hello_survives_and_has_its_wire_shape() {
     let seek = Seek { ns: "kitchen".into(), ttl: 8, path: vec!["r1".into(), "r2".into()] };
-    let f = Frame { v: V3, n: 1, ack: 0, ops: vec![Op::Hello { ns: "seat".into(), build: "b".into(), epoch: 1.0, have: BTreeMap::new(), support: vec![1, V3], token: None, seek: Some(seek) }] };
+    let f = Frame { v: V3, n: 1, ack: 0, ops: vec![Op::Hello { ns: "seat".into(), build: "b".into(), epoch: 1.0, have: BTreeMap::new(), support: vec![1, V3], token: None, pack: None, seek: Some(seek) }] };
     assert_eq!(roundtrip(&f), f);
     assert_eq!(f.encode()["ops"][0]["seek"], json!({"ns": "kitchen", "ttl": 8, "path": ["r1", "r2"]}));
     assert!(f.encode()["ops"][0].get("token").is_none(), "no token: none on the wire");

@@ -145,8 +145,9 @@ impl Peer {
     /// (this table has no slot left for it) is an error and is tried again next turn.
     pub fn after(&mut self, seen: u64) -> Result<(), String> { if let Some(side) = self.side.as_mut() { return side.drive_now(&mut self.ctl, &mut self.link, false); } match self.seat.as_ref() { Some(seat) => self.reclaim.after(seen, seat, &mut self.own, self.spins, self.depth), None => Ok(()) } }
 
-    /// Asks the seat to publish a node (or a prefix) of its own to `/gl-<name>-sc`.
+    /// On a v1 link: asks the seat to publish a node (or a prefix) of its own to `/gl-<name>-sc`. On a v2 link it does nothing.
     pub fn subscribe(&mut self, target: Target, props: Option<Vec<String>>) -> Result<(), String> {
+        if self.side.is_some() { return Ok(()); }   // a v2 link has nothing to subscribe to: the seat pushes what it exports (docs/events-v2.md, 2b)
         let frame = self.link.send(vec![Op::Sub { target, props, limit: None }])?;
         self.ctl.send(&frame).map_err(|e| format!("the control rings: {e:?}"))
     }

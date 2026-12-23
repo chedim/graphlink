@@ -14,6 +14,11 @@ pub const V2: u32 = 2;
 /// offered next to 1 (and 2) by a client that wants a routed link and by a router. A link that did not agree on 3 ignores `seek`.
 pub const V3: u32 = 3;
 
+/// The peer pack a side says in its hello (docs/c1f-layers.md, "A peer pack"): its own pack's name and major version, and the packs (name, major) its pack imports. A link between a
+/// peer that imports a pack and the peer that owns it is refused when the majors differ.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PackInfo { pub name: String, pub major: u32, pub imports: Vec<(String, u32)> }
+
 /// Where a link wants to go: the namespace to reach (`ns`), a time-to-live spent one per router, and the routers already on the way (a router that sees its own name here refuses a loop).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Seek { pub ns: String, pub ttl: u32, pub path: Vec<String> }
@@ -38,14 +43,19 @@ pub enum ValBody { Props(J), Gone, Refused(String) }
 pub enum Op {
     /// `token`: the sender's credential (a JWT string), when the receiving side asks for one; omitted from the wire when there is none.
     /// `seek` (v3): the namespace the sender wants this link to reach, so a router can front it; omitted from the wire when there is none
-    Hello { ns: String, build: String, epoch: f64, have: BTreeMap<String, f64>, support: Vec<u32>, token: Option<String>, seek: Option<Seek> },
+    Hello { ns: String, build: String, epoch: f64, have: BTreeMap<String, f64>, support: Vec<u32>, token: Option<String>, seek: Option<Seek>, pack: Option<PackInfo> },
     Failed { support: Vec<u32>, why: String },
     Sub { target: Target, props: Option<Vec<String>>, limit: Option<u64> },
     Unsub { target: Target },
     /// `rid` names the `read` this answers; a pushed value has none
-    Val { id: String, r: f64, rid: Option<String>, body: ValBody },
+    /// `t`: the round this value belongs to (docs/events-v2.md 2c); the receiver holds a round's values until its `End`. A value that answers a `read` has none.
+    Val { id: String, r: f64, t: Option<u64>, rid: Option<String>, body: ValBody },
+    /// closes the group of `Val`s of round `t`
+    End { t: u64 },
     Read { id: String, props: Vec<String>, rid: String },
     Wr { wid: String, id: String, prop: String, value: J },
+    /// what one setter run wrote to the owner's entities, applied by the owner as one run (all or none); answered by one `Res`
+    WrBatch { wid: String, writes: Vec<(String, String, J)> },
     /// `refused: None` is `ok`
     Res { wid: String, refused: Option<String> },
     Bye { why: String },
@@ -70,7 +80,7 @@ pub enum Op {
     Upgraded(Proposal),
     UpgradeRefused { why: String },
     /// v2: one piece of the JSON text of ONE prop's value that does not fit a frame; the link reassembles the pieces (`gen` names the value, `part` counts from 0 up to `of` - 1) before the replica sees a whole value
-    Chunk { id: String, r: f64, prop: String, gen: u64, part: u32, of: u32, data: String },
+    Chunk { id: String, r: f64, t: Option<u64>, prop: String, gen: u64, part: u32, of: u32, data: String },
     /// an op this version does not know, kept as it came
     Unknown(J),
 }
@@ -126,6 +136,21 @@ fn seek_of(m: &Map<String, J>, op: &str) -> Result<Option<Seek>, String> {
     };
     Ok(Some(Seek { ns, ttl, path }))
 }
+fn pack_of(m: &Map<String, J>, op: &str) -> Result<Option<PackInfo>, String> {
+    let Some(s) = m.get("pack") else { return Ok(None) };
+    let o = s.as_object().ok_or_else(|| format!("`{op}` `pack` is an object"))?;
+    let name = o.get("name").and_then(J::as_str).ok_or_else(|| format!("`{op}` `pack` needs `name` (a string)"))?.to_string();
+    let major = o.get("major").and_then(J::as_u64).and_then(|v| u32::try_from(v).ok()).ok_or_else(|| format!("`{op}` `pack` needs `major` (a small non-negative integer)"))?;
+    let mut imports = vec![];
+    for i in o.get("imports").and_then(J::as_array).map(Vec::as_slice).unwrap_or(&[]) {
+        let pair = i.as_array().filter(|a| a.len() == 2).ok_or_else(|| format!("`{op}` `pack` `imports` is a list of [name, major]"))?;
+        let n = pair[0].as_str().ok_or_else(|| format!("`{op}` `pack` `imports` names are strings"))?;
+        let v = pair[1].as_u64().and_then(|v| u32::try_from(v).ok()).ok_or_else(|| format!("`{op}` `pack` `imports` majors are small non-negative integers"))?;
+        imports.push((n.to_string(), v));
+    }
+    Ok(Some(PackInfo { name, major, imports }))
+}
+fn put_pack(m: &mut Map<String, J>, p: &PackInfo) { m.insert("pack".into(), json!({"name": p.name, "major": p.major, "imports": p.imports})); }
 fn put_seek(m: &mut Map<String, J>, s: &Seek) { m.insert("seek".into(), json!({"ns": s.ns, "ttl": s.ttl, "path": s.path})); }
 fn proposal(m: &Map<String, J>, op: &str) -> Result<Proposal, String> {
     match (m.get("transport"), m.get("encoding")) {
@@ -162,7 +187,7 @@ impl Op {
                 let support: Vec<u32> = m.get("support").and_then(J::as_array).map(|a| a.iter().filter_map(|x| x.as_u64().map(|x| x as u32)).collect()).unwrap_or_default();
                 if support.is_empty() { return Err("`hello` needs `support`, a non-empty list of versions".into()); }
                 let have = have(m, name)?;
-                Op::Hello { ns: text(m, name, "ns")?, build: text(m, name, "build")?, epoch: number(m, name, "epoch")?, have, support, token: m.get("token").and_then(J::as_str).map(str::to_string), seek: seek_of(m, name)? }
+                Op::Hello { ns: text(m, name, "ns")?, build: text(m, name, "build")?, epoch: number(m, name, "epoch")?, have, support, token: m.get("token").and_then(J::as_str).map(str::to_string), seek: seek_of(m, name)?, pack: pack_of(m, name)? }
             }
             "failed" => {
                 let support = m.get("support").and_then(J::as_array).map(|a| a.iter().filter_map(|x| x.as_u64().map(|x| x as u32)).collect()).ok_or("`failed` needs `support` (a list)")?;
@@ -179,9 +204,19 @@ impl Op {
                     else if m.get("gone").and_then(J::as_bool) == Some(true) { ValBody::Gone }
                     else if let Some(why) = m.get("refused").and_then(J::as_str) { ValBody::Refused(why.to_string()) }
                     else { return Err("`val` needs `props`, `gone` or `refused`".into()); };
-                Op::Val { id: text(m, name, "id")?, r: number(m, name, "r")?, rid: m.get("rid").and_then(J::as_str).map(str::to_string), body }
+                Op::Val { id: text(m, name, "id")?, r: number(m, name, "r")?, t: m.get("t").and_then(J::as_u64), rid: m.get("rid").and_then(J::as_str).map(str::to_string), body }
             }
+            "end" => Op::End { t: m.get("t").and_then(J::as_u64).ok_or("`end` needs `t` (a non-negative integer)")? },
             "read" => Op::Read { id: text(m, name, "id")?, props: strings(m.get("props").unwrap_or(&J::Null), name, "props")?, rid: text(m, name, "rid")? },
+            "wr" if m.contains_key("writes") => {
+                let list = m.get("writes").and_then(J::as_array).ok_or("`wr` `writes` is a list")?;
+                let mut writes = Vec::with_capacity(list.len());
+                for w in list {
+                    let o = w.as_object().ok_or("a write is an object {id, prop, value}")?;
+                    writes.push((text(o, name, "id")?, text(o, name, "prop")?, o.get("value").cloned().ok_or("a write needs `value`")?));
+                }
+                Op::WrBatch { wid: text(m, name, "wid")?, writes }
+            }
             "wr" => Op::Wr { wid: text(m, name, "wid")?, id: text(m, name, "id")?, prop: text(m, name, "prop")?, value: m.get("value").cloned().ok_or("`wr` needs `value`")? },
             "res" => {
                 let refused = match (m.get("refused").and_then(J::as_str), m.get("ok").and_then(J::as_bool)) {
@@ -226,7 +261,7 @@ impl Op {
                 let n = |k: &str| m.get(k).and_then(J::as_u64).ok_or_else(|| format!("`chunk` needs `{k}` (a non-negative integer)"));
                 let (part, of) = (u32::try_from(n("part")?).map_err(|_| "`part` is too big".to_string())?, u32::try_from(n("of")?).map_err(|_| "`of` is too big".to_string())?);
                 if of == 0 || part >= of { return Err("`chunk` needs `part` < `of`".into()); }
-                Op::Chunk { id: text(m, name, "id")?, r: number(m, name, "r")?, prop: text(m, name, "prop")?, gen: n("gen")?, part, of, data: text(m, name, "data")? }
+                Op::Chunk { id: text(m, name, "id")?, r: number(m, name, "r")?, t: m.get("t").and_then(J::as_u64), prop: text(m, name, "prop")?, gen: n("gen")?, part, of, data: text(m, name, "data")? }
             }
             _ => Op::Unknown(j.clone()),
         })
@@ -237,7 +272,8 @@ impl Op {
         let mut m = Map::new();
         let op = |name: &str, m: &mut Map<String, J>| { let mut o = Map::new(); o.insert("op".into(), json!(name)); o.extend(std::mem::take(m)); J::Object(o) };
         match self {
-            Op::Hello { ns, build, epoch, have, support, token, seek } => {
+            Op::Hello { ns, build, epoch, have, support, token, seek, pack } => {
+                if let Some(p) = pack { put_pack(&mut m, p); }
                 if let Some(t) = token { m.insert("token".into(), json!(t)); }
                 if let Some(s) = seek { put_seek(&mut m, s); }
                 m.insert("ns".into(), json!(ns)); m.insert("build".into(), json!(build)); m.insert("epoch".into(), json!(epoch));
@@ -252,14 +288,21 @@ impl Op {
                 op("sub", &mut m)
             }
             Op::Unsub { target } => { put_target(&mut m, target); op("unsub", &mut m) }
-            Op::Val { id, r, rid, body } => {
+            Op::Val { id, r, t, rid, body } => {
                 m.insert("id".into(), json!(id)); m.insert("r".into(), json!(r));
+                if let Some(t) = t { m.insert("t".into(), json!(t)); }
                 if let Some(q) = rid { m.insert("rid".into(), json!(q)); }
                 match body { ValBody::Props(p) => { m.insert("props".into(), p.clone()); } ValBody::Gone => { m.insert("gone".into(), json!(true)); } ValBody::Refused(w) => { m.insert("refused".into(), json!(w)); } }
                 op("val", &mut m)
             }
+            Op::End { t } => { m.insert("t".into(), json!(t)); op("end", &mut m) }
             Op::Read { id, props, rid } => { m.insert("id".into(), json!(id)); m.insert("props".into(), json!(props)); m.insert("rid".into(), json!(rid)); op("read", &mut m) }
             Op::Wr { wid, id, prop, value } => { m.insert("wid".into(), json!(wid)); m.insert("id".into(), json!(id)); m.insert("prop".into(), json!(prop)); m.insert("value".into(), value.clone()); op("wr", &mut m) }
+            Op::WrBatch { wid, writes } => {
+                m.insert("wid".into(), json!(wid));
+                m.insert("writes".into(), J::Array(writes.iter().map(|(id, prop, value)| json!({"id": id, "prop": prop, "value": value})).collect()));
+                op("wr", &mut m)
+            }
             Op::Res { wid, refused } => {
                 m.insert("wid".into(), json!(wid));
                 match refused { Some(w) => { m.insert("refused".into(), json!(w)); } None => { m.insert("ok".into(), json!(true)); } }
@@ -293,8 +336,9 @@ impl Op {
             Op::Ack { seq } => { m.insert("seq".into(), json!(seq)); op("ack", &mut m) }
             Op::Resync { have } => { put_have(&mut m, have); op("resync", &mut m) }
             Op::Pause { have } => { put_have(&mut m, have); op("pause", &mut m) }
-            Op::Chunk { id, r, prop, gen, part, of, data } => {
-                m.insert("id".into(), json!(id)); m.insert("r".into(), json!(r)); m.insert("prop".into(), json!(prop)); m.insert("gen".into(), json!(gen));
+            Op::Chunk { id, r, t, prop, gen, part, of, data } => {
+                m.insert("id".into(), json!(id)); m.insert("r".into(), json!(r));
+                if let Some(t) = t { m.insert("t".into(), json!(t)); } m.insert("prop".into(), json!(prop)); m.insert("gen".into(), json!(gen));
                 m.insert("part".into(), json!(part)); m.insert("of".into(), json!(of)); m.insert("data".into(), json!(data));
                 op("chunk", &mut m)
             }

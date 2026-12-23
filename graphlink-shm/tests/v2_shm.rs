@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 
 use graphlink_core::coalesce::{Owner, OwnerLimits, State};
-use graphlink_core::frame::Target;
 use graphlink_core::link::{Event, Link, Me};
 use graphlink_core::replica::{ReaderLimits, Replica};
 use graphlink_core::transport::Transport;
@@ -15,7 +14,8 @@ struct World { ents: BTreeMap<String, (f64, Map<String, J>)>, rev: f64 }
 impl World { fn set(&mut self, eid: &str, prop: &str, v: J) { self.rev += 1.0; let e = self.ents.entry(eid.into()).or_insert((0.0, Map::new())); e.0 = self.rev; e.1.insert(prop.into(), v); } }
 impl State for World {
     fn entity(&self, eid: &str) -> Option<(f64, Map<String, J>)> { self.ents.get(eid).cloned() }
-    fn ids_under(&self, prefix: &str) -> Vec<String> { self.ents.keys().filter(|k| k.starts_with(prefix)).cloned().collect() }
+    fn is_exported(&self, _eid: &str) -> bool { true }
+    fn exported_ids(&self) -> Vec<String> { self.ents.keys().cloned().collect() }
 }
 
 fn me(ns: &str, initiator: bool) -> Me { Me { ns: ns.into(), build: "t".into(), epoch: 1.0, support: vec![1, 2], initiator } }
@@ -43,7 +43,7 @@ fn a_value_larger_than_the_ring_reaches_the_replica_whole_through_real_rings() {
     w.set("o::Doc:1", "text", json!(big)); w.set("o::Doc:1", "title", json!("t"));
     let lim = OwnerLimits { queue_bytes: 8_192, window: 1_000, stall_s: 60.0, frame_limit: os.frame_limit() };
     let mut owner = Owner::new(lim, 2, 0.0);
-    owner.sub(Target::Prefix("o::".into()), None, &w);
+    owner.join(&w);
     let mut replica = Replica::new(ReaderLimits { reassembly_bytes: 1_000_000 });
     let mut max_pending = 0;
     for turn in 0..100_000 {
@@ -68,13 +68,13 @@ fn a_reader_that_reads_late_gets_the_final_value_and_the_owners_queue_never_pass
     let mut w = World::default();
     let lim = OwnerLimits { queue_bytes: 4_096, window: 1_000_000, stall_s: 60.0, frame_limit: os.frame_limit() };
     let mut owner = Owner::new(lim, 2, 0.0);
-    owner.sub(Target::Prefix("o::".into()), None, &w);
+    owner.join(&w);
     let mut replica = Replica::new(ReaderLimits { reassembly_bytes: 1_000_000 });
     let mut max_pending = 0;
     // 5,000 changes of a 100-byte value over 100 keys while the reader reads nothing
     for i in 0..5_000u32 {
         let key = format!("o::K:{}", i % 100);
-        w.set(&key, "v", json!(format!("{i:0>100}"))); owner.changed(&key);
+        w.set(&key, "v", json!(format!("{i:0>100}"))); owner.changed(&key); owner.commit(i as u64 + 1);
         for f in owner.pump(&w, &mut ol, os.pending_bytes(), i as f64 * 0.001) { os.send(&f).unwrap(); }
         max_pending = max_pending.max(os.pending_bytes());
     }

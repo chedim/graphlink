@@ -24,7 +24,7 @@ fn value(size: usize) -> J { let mut s = format!("{:016}", now_us()); while s.le
 fn stamp(v: &J) -> u64 { v.as_str().and_then(|s| s.get(..16)).and_then(|s| s.parse().ok()).unwrap_or(0) }
 fn key(i: usize) -> String { format!("bench::K:{i}") }
 fn cell_key(i: usize) -> String { format!("{}\u{1}p", key(i)) }
-fn val_frame(n: u64, id: &str, v: J) -> Frame { Frame { v: 1, n, ack: 0, ops: vec![Op::Val { id: id.to_string(), r: n as f64, rid: None, body: ValBody::Props(json!({ "p": v })) }] } }
+fn val_frame(n: u64, id: &str, v: J) -> Frame { Frame { v: 1, n, ack: 0, ops: vec![Op::Val { id: id.to_string(), r: n as f64, t: None, rid: None, body: ValBody::Props(json!({ "p": v })) }] } }
 fn pct(v: &mut Vec<u64>, p: f64) -> u64 { if v.is_empty() { return 0; } v.sort_unstable(); v[(((v.len() - 1) as f64) * p).round() as usize] }
 fn lat_json(mut l: Vec<u64>) -> J { json!({ "seen": l.len(), "p50_us": pct(&mut l, 0.5), "p99_us": pct(&mut l, 0.99), "max_us": pct(&mut l, 1.0) }) }
 
@@ -178,7 +178,7 @@ fn burst(mode: &str, n: u64, nkeys: usize, slow_ms: u64) -> J {
         let coalesce = mode == "events-coalesced";
         let (t0, mut peak, mut sent, mut seq) = (now_us(), 0usize, 0u64, 0u64);
         let mut dirty: BTreeMap<String, J> = BTreeMap::new();
-        let mut send_dirty = |s: &mut Shm, dirty: &mut BTreeMap<String, J>, sent: &mut u64, seq: &mut u64| { for (k, v) in std::mem::take(dirty) { *seq += 1; s.send(&val_frame(*seq, &k, v)).unwrap(); *sent += 1; } };
+        let send_dirty = |s: &mut Shm, dirty: &mut BTreeMap<String, J>, sent: &mut u64, seq: &mut u64| { for (k, v) in std::mem::take(dirty) { *seq += 1; s.send(&val_frame(*seq, &k, v)).unwrap(); *sent += 1; } };
         for i in 0..n {
             let (k, v) = (key(i as usize % nkeys), value(size));
             if coalesce { dirty.insert(k, v); s.flush(); if s.pending_bytes() == 0 { send_dirty(&mut s, &mut dirty, &mut sent, &mut seq); } }

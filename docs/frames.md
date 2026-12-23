@@ -15,13 +15,14 @@ The unit of ordering is the **frame**, a JSON object (the CBOR encoding for devi
 
 | `op` | fields | meaning |
 |---|---|---|
-| `hello` | `ns`, `build`, `epoch`, `have`, `support`, `token`, `seek?` | open: who I am (`token`, optional: my credential, a JWT; the receiving side that asks for one checks it with `graphlink-auth::check_hello`: it must verify and its `ns` claim must be the `ns` of this hello; omitted from the wire when there is none), my boot epoch, the revision I hold per subscribed id (`have`, empty on first join), every protocol version I can speak (`support`, a non-empty list), and `seek` (v3, optional, omitted when absent): the namespace the sender wants this link to reach — a router fronts it and forwards (see "Routing") |
+| `hello` | `ns`, `build`, `epoch`, `have`, `support`, `token`, `seek?`, `pack?` | open: who I am (`token`, optional: my credential, a JWT; the receiving side that asks for one checks it with `graphlink-auth::check_hello`: it must verify and its `ns` claim must be the `ns` of this hello; omitted from the wire when there is none), my boot epoch, the revision I hold per subscribed id (`have`, empty on first join), every protocol version I can speak (`support`, a non-empty list), and `seek` (v3, optional, omitted when absent): the namespace the sender wants this link to reach — a router fronts it and forwards (see "Routing") |
 | `failed` | `support`, `why` | the answer to a `hello` with no version in common; `support` is what the sender speaks; the sender closes after it |
 | `sub` | `id` or `prefix`, `props?`, `limit?` | subscribe; a prefix is bounded by `limit` and REFUSED, not truncated, when more match |
 | `unsub` | `id` or `prefix` | drop |
-| `val` | `id`, `r`, `rid?`, then `props` or `gone` or `refused` | the current value of a node; `r` its revision; `rid` names the `read` it answers (a pushed value has none) |
+| `end` | `t` | closes the group of `val`s of round `t` (0.2.0): the receiver applies the group in one round of its own |
+| `val` | `id`, `r`, `t?`, `rid?`, then `props` or `gone` or `refused` | the current value of a node; `r` its revision; `rid` names the `read` it answers (a pushed value has none) |
 | `read` | `id`, `props`, `rid` | read once, no subscription; answered by a `val` carrying `rid` |
-| `wr` | `wid`, `id`, `prop`, `value` | forwarded write request |
+| `wr` | `wid`, then `id`, `prop`, `value`, or `writes: [{id, prop, value}]` | forwarded write request; the batch form is one setter run's writes to the owner, applied atomically (the op is in 0.2.0; the seat does not send it yet) |
 | `res` | `wid`, then `ok` or `refused` | the answer to a `wr` |
 | `bye` | `why` | close |
 | `q` | `qid`, `prefix` or `class` (exactly one), `after?`, `limit?` | a paged query: the entities under a prefix or of a class, after the id `after` |
@@ -32,6 +33,9 @@ The unit of ordering is the **frame**, a JSON object (the CBOR encoding for devi
 | `signals` | `since` | subscribe to the owner's SIGNAL channel from `since` (the last `seq` acked; 0 to start). The channel carries the OWNER's **uncovered getters** — a getter nothing else handles — whose new value is a signal for a mind. The owner PUSHES `signal` ops and holds un-acked ones, re-sending them on `signals` (one-shot, **at-least-once per subscribed client**) |
 | `signal` | `seq`, `eid`, `cls`, `prop`, `value`, `by?` | one signal, pushed (owner → peer): the uncovered getter `prop` of `eid` (class `cls`) changed to `value`; `seq` is monotonic per owner; `by` is the CAUSE, the round-origin writer, so a mind ignores its own consequences |
 | `ack` | `seq` | the peer has consumed every signal up to `seq`: the owner may drop them (the channel's one-shot rule) |
+
+- **`pack` in a `hello`** (0.2.0): `{name, major, imports: [[pack, major]]}`, the sender's peer pack (docs/c1f-layers.md in the membrane repository, "A peer pack"). When one side's `imports` name the other's pack at another major, both sides fail the link (`failed`, no value moves). A hello with no `pack` is not checked.
+- **`t` on a `val` or a `chunk`** (0.2.0): the round it belongs to; the pieces of a big value are reassembled as they arrive and applied with the group at its `end`.
 
 ## Routing: `seek`, a router, loops (v3)
 
@@ -49,6 +53,7 @@ Protocol 3 adds one optional field to `hello`: `seek`, the namespace the sender 
 - **A frame that is not a JSON object with an `ops` array, or an op that is not an object with an `op` string, or a known op with a required field missing or of the wrong type, is a decode error** (the receiver closes the link with `bye`).
 - **Version negotiation.** A `hello` lists every version its sender speaks in `support`. The receiver picks the HIGHEST version both speak and writes every later frame in that version. If there is none, it answers `failed` with its own `support` and closes; the sender may retry with a version from that list. The `hello` itself is written in the highest version its sender speaks, so a peer that speaks only older versions can still decode it (a `hello` is decodable by every version: it is the one op whose shape never changes).
 - Version 1 remains the default. Version 2 is offered by configured peers (`support: [1, 2]`); its event transport and migration status are in [events-v2.md](events-v2.md).
+- **Delivery differs by version.** In v1 a peer receives what it subscribed to (`sub`, `unsub`). In v2 the owner pushes every change of every entity it exports to every linked peer, with no subscription: [events-v2.md](events-v2.md) section 2b.
 
 ## Ordering (`n` and `ack`)
 
