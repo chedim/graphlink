@@ -3,8 +3,8 @@
 A reactive window of a host's OS onto a GraphLink seat, joined over shared memory: `Host`, `Cpu`, `Memory`, `Mount`, `Net` and `Process`, one entity per observed thing, published as it changes and retired when it is gone.
 
 `graphlink-os serve` attaches the regions a seat made (the same rig as `graphlink-claude`, `graphlink-openai` and `graphlink-store-bridge`) and owns a namespace
-(`os` by default). The observed entities are read-only. A `Process:<name>` is **writable**: the seat launches a program with
-`Process:<name>.spawn = {id, argv, cwd?, env_from?, stdin?, stdin_from?, stdout_to?, timeout_s?}` (argv only -- there is no shell), monitors it through
+(`os` by default). The observed entities are read-only. A `Process:<name>` is **writable**: creating the entity IS starting the program: the seat creates
+`Process:<name>` with `{id, argv, cwd?, env_from?, stdin?, stdin_from?, stdout_to?, timeout_s?}` (argv only -- there is no shell), monitors it through
 `pid`, `status`, `running`, `rc`, `started`, `finished`, `output`, `errors`, and controls it with `.stop`, `.signal = {id, sig}` and `.stdin = {id, text}`. While the program runs, `output`, `errors`, `rc` and `finished` are not published (the seat reads them as pending; `#meta` lists their names) and `wait_s`, its time limit in seconds, says how long to wait; they appear when it ends, and `wait_s` goes. A finished entity is kept `--keep-finished-s` (600) seconds, then it is gone. Each
 write's receipt lands as `<verb>_result` on the same entity. A Process entity is ONE-SHOT: after its program exits (or times out) every further write is refused and the entity's `refused` prop says why; retire it and use a NEW `Process:<key>` for the next spawn. A process may pipe: `stdin_from = {process: <a finished Process's key>}` feeds its collected stdout,
 or `{file: path}` feeds a file; `stdout_to: path` sends the output to a file. `env_from: {CHILD_VAR: ENV_VAR}` hands environment secrets to the program (read when
