@@ -70,9 +70,11 @@ impl Bridge {
         let (_, path) = match self.path_of(&format!("{}::File:{rel}", self.ns)) { Ok(x) => x, Err(why) => return Some(why) };
         match (prop, value) {
             ("", J::Null) => { self.acts.remove(&key); None }
-            ("", v) => {
+            ("", _) | ("text", _) => {
                 if self.acts.contains_key(&key) { return None; }
-                let Some(text) = v.get("props").and_then(|p| p.get("text")).and_then(J::as_str) else { return Some(format!("refused: an append needs its `text`")) };
+                // created with its props, or by writing its `text` (the first write makes the act)
+                let text = if prop == "text" { value.as_str() } else { value.get("props").and_then(|p| p.get("text")).and_then(J::as_str) };
+                let Some(text) = text else { return Some(format!("refused: an append needs its `text`")) };
                 use std::io::Write;
                 let done = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::OpenOptions::new().create(true).append(true).open(&path)).and_then(|mut f| f.write_all(text.as_bytes()));
                 self.files.insert(rel.to_string(), ());

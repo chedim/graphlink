@@ -101,3 +101,12 @@ fn a_move_is_a_create_at_the_new_path_with_the_content_and_a_delete_of_the_old()
     assert!(!root.join("old.txt").exists(), "the old path is gone");
     assert_eq!(std::fs::read_to_string(root.join("sub/new.txt")).unwrap(), "body");
 }
+
+#[test]
+fn writing_the_text_of_an_append_act_makes_it() {
+    let root = dir("append-text");
+    let (mut seat, mut b) = rig("fs-append-text", &root);
+    seat.write("w1", "fs::File:l.txt:append:1", "text", json!("x\n"));
+    wait(&mut seat, &mut b, "fs::File:l.txt:append:1", "delivered", json!(true));
+    assert_eq!(std::fs::read_to_string(root.join("l.txt")).unwrap(), "x\n");
+}
