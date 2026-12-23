@@ -1,0 +1,22 @@
+[package]
+name = "graphlink-fs"
+version.workspace = true
+edition.workspace = true
+description = "graphlink-fs: the files of a directory as a graph over shared memory; the seat edits the graph and the peer makes the disk match"
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "graphlink-fs"
+path = "src/main.rs"
+
+[dependencies]
+graphlink-core = { workspace = true }
+graphlink-shm = { workspace = true }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
