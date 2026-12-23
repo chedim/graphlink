@@ -1,30 +1,71 @@
-//! The HTTP/1.1 client of a Fetch entity, a port of cliffvm's `src/fetch.rs` (plain http; the same request props, the same framing, the same refusals of a cut body) without the engine's Store: the pieces of a stream go to a callback.
+//! The HTTP/1.1 client of a Fetch entity, a port of cliffvm's `src/fetch.rs` (http and https; the same request props, the same framing, the same refusals of a cut body) without the engine's Store: the pieces of a stream go to a callback.
 use serde_json::{json, Map, Value as J};
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
-/// The most body kept (cliffvm's `MAX_BODY`).
-const MAX_BODY: usize = 64 * 1024 * 1024;
-/// The default time limit of a request, in seconds (cliffvm's default).
-const TIMEOUT_S: u64 = 60;
-/// A secret shorter than this is not masked (cliffvm's `MIN_SECRET_CHARS`) and is shown as `MASK` otherwise.
-const MIN_SECRET_CHARS: usize = 16;
+/// What replaces a secret where the server prints it back.
 const MASK: &str = "***";
+
+/// The connection, plain or TLS; a TLS peer that drops the socket without close_notify reads as a plain end of stream (cliffvm's `Tls`).
+trait Conn: Read + Write {}
+impl<T: Read + Write> Conn for T {}
+struct Tls(rustls::StreamOwned<rustls::ClientConnection, TcpStream>);
+impl Read for Tls {
+    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+        match self.0.read(b) { Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(0), r => r }
+    }
+}
+impl Write for Tls {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> { self.0.write(b) }
+    fn flush(&mut self) -> std::io::Result<()> { self.0.flush() }
+}
+
+/// The client config: the webpki roots plus `ca_pem` (cliffvm's `tls_config`).
+fn tls_config(ca_pem: Option<&str>) -> Result<std::sync::Arc<rustls::ClientConfig>, String> {
+    use rustls::pki_types::{pem::PemObject, CertificateDer};
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    if let Some(pem) = ca_pem {
+        let mut n = 0;
+        for der in CertificateDer::pem_slice_iter(pem.as_bytes()) {
+            roots.add(der.map_err(|e| format!("ca_pem: {e}"))?).map_err(|e| format!("ca_pem: {e}"))?;
+            n += 1;
+        }
+        if n == 0 { return Err("ca_pem holds no certificate".into()); }
+    }
+    let cfg = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions().map_err(|e| format!("tls: {e}"))?
+        .with_root_certificates(roots).with_no_client_auth();
+    Ok(std::sync::Arc::new(cfg))
+}
+
+/// TLS over `tcp`; the handshake is finished here so its failure is named (cliffvm's `handshake`).
+fn handshake(tcp: TcpStream, host: &str, cfg: std::sync::Arc<rustls::ClientConfig>) -> Result<Box<dyn Conn>, String> {
+    use rustls::pki_types::ServerName;
+    let name = ServerName::try_from(host.to_string()).map_err(|e| format!("tls server name {host:?}: {e}"))?;
+    let conn = rustls::ClientConnection::new(cfg, name).map_err(|e| format!("tls: {e}"))?;
+    let mut st = rustls::StreamOwned::new(conn, tcp);
+    while st.conn.is_handshaking() {
+        st.conn.complete_io(&mut st.sock).map_err(|e| format!("tls handshake {host}: {e}"))?;
+    }
+    Ok(Box::new(Tls(st)))
+}
 
 pub struct Response { pub head: String, pub http_status: i64, pub headers: Map<String, J>, pub body: Option<String> }
 
-/// `http://host[:port]/path?query` -> (host, port, path+query)
-fn parse(url: &str) -> Result<(String, u16, String), String> {
-    if url.starts_with("https://") { return Err("https is not available in this peer (http only)".into()); }
-    let rest = url.strip_prefix("http://").ok_or_else(|| format!("not an http url: {url:?}"))?;
+/// `http(s)://host[:port]/path?query` -> (tls, host, port, path+query)
+fn parse(url: &str) -> Result<(bool, String, u16, String), String> {
+    let (tls, rest) = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
+        (Some(r), _) => (true, r), (_, Some(r)) => (false, r), _ => return Err(format!("not an http url: {url:?}")),
+    };
     let (hostport, path) = match rest.find('/') { Some(i) => (&rest[..i], &rest[i..]), None => (rest, "/") };
     if hostport.is_empty() || hostport.contains(' ') { return Err(format!("not a url: {url:?}")); }
     let (host, port) = match hostport.rsplit_once(':') {
         Some((h, p)) if !h.ends_with(']') || h.starts_with('[') => (h.trim_matches(|c| c == '[' || c == ']').to_string(), p.parse::<u16>().map_err(|_| format!("bad port in {url:?}"))?),
-        _ => (hostport.to_string(), 80),
+        _ => (hostport.to_string(), if tls { 443 } else { 80 }),
     };
-    Ok((host, port, path.to_string()))
+    Ok((tls, host, port, path.to_string()))
 }
 
 /// Complete UTF-8 text from a byte buffer, keeping an incomplete trailing sequence for the next piece.
@@ -43,10 +84,27 @@ fn take_text(pending: &mut Vec<u8>) -> String {
 
 fn mask(t: &str, secrets: &[String]) -> String { secrets.iter().fold(t.to_string(), |t, s| t.replace(s.as_str(), MASK)) }
 
+/// What may leave `held` now: every secret in it is masked; the tail that could be the start of a secret the next piece completes stays held (`all` releases it: the end). (cliffvm's `release`.)
+fn release(held: &mut String, secrets: &[String], all: bool) -> String {
+    if secrets.is_empty() { return std::mem::take(held); }
+    let masked = secrets.iter().fold(std::mem::take(held), |t, s| t.replace(s.as_str(), MASK));
+    if all { return masked; }
+    let max = secrets.iter().map(|s| s.len()).max().unwrap_or(0);
+    let keep = (1..max.min(masked.len() + 1)).rev().find(|k| masked.is_char_boundary(masked.len() - k) && secrets.iter().any(|s| s.as_bytes().starts_with(&masked.as_bytes()[masked.len() - k..]))).unwrap_or(0);
+    let cut = masked.len() - keep;
+    *held = masked[cut..].to_string();
+    masked[..cut].to_string()
+}
+
 /// Makes the request `req` ({url, method?, headers?, body?, stream?, lines?, keep?, bearer_env?, timeout_s?}). With `stream` each piece of text goes to `on_chunk` as it is read. Err is the reason of a failure.
 pub fn request(req: &J, on_chunk: &mut dyn FnMut(&str)) -> Result<Response, String> {
-    let (host, port, path) = parse(req.get("url").and_then(J::as_str).unwrap_or(""))?;
-    let timeout = Duration::from_secs(req.get("timeout_s").and_then(J::as_u64).unwrap_or(TIMEOUT_S));
+    let (tls, host, port, path) = parse(req.get("url").and_then(J::as_str).unwrap_or(""))?;
+    // the request's own opt-in: with no `timeout_s` nothing is cut short
+    let timeout: Option<Duration> = match req.get("timeout_s") { None | Some(J::Null) => None, Some(v) => Some(Duration::from_secs_f64(v.as_f64().filter(|t| *t > 0.0).ok_or("timeout_s must be a number of seconds above zero")?)) };
+    let tls_cfg = if tls {
+        let ca = match req.get("ca_pem") { None | Some(J::Null) => None, Some(J::String(p)) => Some(p.as_str()), Some(_) => return Err("ca_pem must be PEM text".into()) };
+        Some(tls_config(ca)?)
+    } else { None };
     let stream = req.get("stream").and_then(J::as_bool).unwrap_or(false);
     let by_lines = stream && req.get("lines").and_then(J::as_bool).unwrap_or(false);
     let keep = stream && req.get("keep").and_then(J::as_bool).unwrap_or(false);
@@ -54,18 +112,19 @@ pub fn request(req: &J, on_chunk: &mut dyn FnMut(&str)) -> Result<Response, Stri
     let bearer: Option<String> = match req.get("bearer_env") {
         None | Some(J::Null) => None,
         Some(J::String(var)) => match std::env::var(var) {
-            Ok(v) if !v.is_empty() => { if v.chars().count() >= MIN_SECRET_CHARS { secrets.push(v.clone()); } Some(v) }
+            Ok(v) if !v.is_empty() => { secrets.push(v.clone()); Some(v) }
             _ => return Err(format!("environment variable {var} is not set (for Authorization)")),
         },
         Some(_) => return Err("bearer_env must name an environment variable".into()),
     };
     let addr = (host.as_str(), port).to_socket_addrs().ok().and_then(|mut a| a.next()).ok_or_else(|| format!("connect {host}:{port}: cannot resolve"))?;
-    let mut s = TcpStream::connect_timeout(&addr, timeout).map_err(|e| format!("connect {host}:{port}: {e}"))?;
-    let _ = s.set_read_timeout(Some(timeout));
-    let _ = s.set_write_timeout(Some(timeout));
+    let tcp = match timeout { Some(t) => TcpStream::connect_timeout(&addr, t), None => TcpStream::connect(addr) }.map_err(|e| format!("connect {host}:{port}: {e}"))?;
+    let _ = tcp.set_read_timeout(timeout);
+    let _ = tcp.set_write_timeout(timeout);
+    let mut s: Box<dyn Conn> = match tls_cfg { Some(cfg) => handshake(tcp, &host, cfg)?, None => Box::new(tcp) };
     let method = req.get("method").and_then(J::as_str).unwrap_or("GET").to_ascii_uppercase();
     let body = req.get("body").map(|b| match b { J::String(t) => t.clone(), other => other.to_string() }).unwrap_or_default();
-    let hostport = if port == 80 { host.clone() } else { format!("{host}:{port}") };
+    let hostport = if port == if tls { 443 } else { 80 } { host.clone() } else { format!("{host}:{port}") };
     let mut head = format!("{method} {path} HTTP/1.1\r\nHost: {hostport}\r\nUser-Agent: graphlink-http\r\nConnection: close\r\nAccept: */*\r\n");
     if let Some(h) = req.get("headers").and_then(J::as_object) {
         for (k, v) in h {
@@ -101,14 +160,16 @@ pub fn request(req: &J, on_chunk: &mut dyn FnMut(&str)) -> Result<Response, Stri
     let mut pending: Vec<u8> = Vec::new();
     let mut whole = String::new();
     let mut total = 0usize;
-    // bytes -> text pieces, whatever the framing; `lines`: a piece holds whole lines only. A secret cut across two pieces is not masked (the engine holds the tail back; this port does not yet).
-    let mut feed = |bytes: &[u8], pending: &mut Vec<u8>, body_out: &mut String, whole: &mut String| {
+    // bytes -> text pieces, whatever the framing; `lines`: a piece holds whole lines only. A secret cut across two pieces is masked: the tail that could start one is held back until the next piece (the end releases it).
+    let mut held = String::new();
+    let mut feed = |bytes: &[u8], pending: &mut Vec<u8>, held: &mut String, body_out: &mut String, whole: &mut String| {
         pending.extend_from_slice(bytes);
-        let t = mask(&take_text(pending), &secrets);
+        held.push_str(&take_text(pending));
+        let t = release(held, &secrets, false);
         let mut emit = |text: String| {
             if text.is_empty() { return; }
             if stream { on_chunk(&text); }
-            if (!stream || keep) && body_out.len() < MAX_BODY { body_out.push_str(&text); }
+            if !stream || keep { body_out.push_str(&text); }
         };
         if by_lines { whole.push_str(&t); if let Some(i) = whole.rfind('\n') { let out: String = whole.drain(..=i).collect(); emit(out); } } else { emit(t); }
     };
@@ -124,17 +185,17 @@ pub fn request(req: &J, on_chunk: &mut dyn FnMut(&str)) -> Result<Response, Stri
                 let data = inbuf[i + 2..i + 2 + size].to_vec();
                 inbuf.drain(..i + 2 + size + 2);
                 total += data.len();
-                feed(&data, &mut pending, &mut body_out, &mut whole);
+                feed(&data, &mut pending, &mut held, &mut body_out, &mut whole);
             }
             match s.read(&mut chunk) { Ok(0) => break, Ok(n) => inbuf.extend_from_slice(&chunk[..n]), Err(e) => return Err(format!("read: {e}")) }
         }
     } else {
-        if !rest.is_empty() { total += rest.len(); feed(&rest, &mut pending, &mut body_out, &mut whole); }
+        if !rest.is_empty() { total += rest.len(); feed(&rest, &mut pending, &mut held, &mut body_out, &mut whole); }
         loop {
             if let Some(w) = want { if total >= w { break; } }
             match s.read(&mut chunk) {
                 Ok(0) => break,
-                Ok(n) => { total += n; feed(&chunk[..n], &mut pending, &mut body_out, &mut whole); if total > MAX_BODY { break; } }
+                Ok(n) => { total += n; feed(&chunk[..n], &mut pending, &mut held, &mut body_out, &mut whole); }
                 Err(e) => { if stream || total == 0 { return Err(format!("read: {e}")); } break; }
             }
         }
@@ -142,10 +203,11 @@ pub fn request(req: &J, on_chunk: &mut dyn FnMut(&str)) -> Result<Response, Stri
     // a body cut short is a failure, never a quiet end
     if !terminated { return Err("response truncated: the chunked body ended without its last chunk".into()); }
     if let Some(w) = want.filter(|w| total < *w) { return Err(format!("response truncated: got {total} of {w} bytes")); }
-    if !pending.is_empty() { whole.push_str(&mask(&String::from_utf8_lossy(&pending), &secrets)); }
+    if !pending.is_empty() { held.push_str(&String::from_utf8_lossy(&pending)); }
+    whole.push_str(&release(&mut held, &secrets, true));
     if !whole.is_empty() {
         if stream { on_chunk(&whole); }
-        if (!stream || keep) && body_out.len() < MAX_BODY { body_out.push_str(&whole); }
+        if !stream || keep { body_out.push_str(&whole); }
     }
     Ok(Response { head: status_line, http_status, headers, body: if !stream || keep { Some(body_out) } else { None } })
 }

@@ -162,7 +162,7 @@ fn https_is_checked_against_the_roots_and_the_ca_pem_the_request_names() {
 #[test]
 fn a_secret_cut_across_two_pieces_of_a_stream_is_masked() {
     std::env::set_var("GL_HTTP_TEST_KEY2", "sk-0123456789abcdefXYZ");
-    let body = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10\r\nkey is sk-0123456\r\nc\r\n789abcdefXYZ\r\n0\r\n\r\n".to_vec();
+    let body = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10\r\nkey is sk-012345\r\nd\r\n6789abcdefXYZ\r\n0\r\n\r\n".to_vec();
     let (url, _srv) = server(vec![body]);
     let (mut seat, mut b) = rig("hf-cut");
     seat.write("w1", "http::Fetch:c", "", json!({"cls": "Fetch", "props": {"url": url, "stream": true, "keep": true, "bearer_env": "GL_HTTP_TEST_KEY2"}}));

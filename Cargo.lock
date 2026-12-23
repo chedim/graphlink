@@ -779,7 +779,10 @@ version = "0.3.1"
 dependencies = [
  "graphlink-core",
  "graphlink-shm",
+ "rcgen",
+ "rustls",
  "serde_json",
+ "webpki-roots",
 ]
 
 [[package]]
