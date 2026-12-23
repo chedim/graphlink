@@ -65,7 +65,10 @@ Writing key_from rechecks. \
 Create jira::Issue:<KEY> (like PROJECT-123), with no props, to watch an issue. \
 Create jira::Search:<name> with {jql} to list the keys a query finds; jql can be rewritten. \
 Both are fetched at once and then polled; ready is true once Jira answered, error says why not. \
-Write an Issue's summary, description (text) or labels (list of texts); status with the name of a status it can go to; comment (text) to add a comment. The receipt comes when Jira has answered. Delete with retire = true: it ends the watch and deletes nothing in Jira.";
+Write an Issue's summary, description (text) or labels (list of texts); the receipt comes when Jira has answered. \
+To comment, create jira::Comment:<KEY>:<n> with {body} (n is digits; the Issue must be watched); to change status, create jira::Transition:<KEY>:<n> with {to: <status name>}. \
+The peer does it and shows delivered, result (ok, or why not) and, for a Comment, id on that entity. \
+Delete any entity by removing it: an Issue, Search, Comment or Transition ends here and deletes nothing in Jira.";
 
 /// Attaches to the graph as `name` and serves the `ns` entities until the seat stops.
 pub fn serve(
@@ -103,6 +106,7 @@ pub fn serve_with(
     let (send, results) = channel();
     let (send_found, found) = channel();
     let (send_wrote, wrote) = channel();
+    let (send_acted, acted) = channel();
     let mut state = State {
         ns: ns.to_string(),
         key_cap: numbers.key_cap as usize,
@@ -123,6 +127,9 @@ pub fn serve_with(
         writing: BTreeSet::new(),
         send_wrote,
         wrote,
+        acts: BTreeMap::new(),
+        send_acted,
+        acted,
     };
     loop {
         let seen = peer.before();
@@ -237,7 +244,29 @@ struct State {
     writing: BTreeSet<String>,
     send_wrote: Sender<Wrote>,
     wrote: Receiver<Wrote>,
+    /// The Comments and Transitions, by entity id.
+    acts: BTreeMap<String, Act>,
+    send_acted: Sender<Acted>,
+    acted: Receiver<Acted>,
 }
+
+/// A Comment or a Transition: an entity of its own, attached to the Issue `issue`.
+struct Act {
+    /// "Comment" or "Transition".
+    class: &'static str,
+    /// The name of the entity, `<KEY>:<n>`.
+    name: String,
+    issue: String,
+    /// The body of a Comment, or the status a Transition goes to.
+    said: String,
+    delivered: bool,
+    result: Option<String>,
+    /// The id Jira gave a Comment.
+    id: Option<String>,
+}
+
+/// The entity id of an act, and what Jira answered: the id it gave (a comment) or why not.
+type Acted = (String, Result<Option<String>, String>);
 
 impl State {
     /// One write of the graph. The error is the receipt's reason: it never repeats what was written.
@@ -247,8 +276,7 @@ impl State {
             .and_then(|r| r.strip_prefix("::"))
             .and_then(|r| r.split_once(':'))
             .ok_or("no such entity")?;
-        let delete = (prop.is_empty() && value.is_null())
-            || (prop == "retire" && value.as_bool() == Some(true));
+        let delete = prop.is_empty() && value.is_null();
         match class {
             "Secret" if delete => {
                 self.delete_secret(id, name);
@@ -262,18 +290,30 @@ impl State {
                 Ok(())
             }
             "Issue" | "Search" if delete => {
-                self.watches.remove(id);
+                if let Some(watch) = self.watches.remove(id) {
+                    // The acts on an Issue end with its watch.
+                    self.acts.retain(|_, a| a.issue != watch.name || watch.jql.is_some());
+                }
+                Ok(())
+            }
+            "Comment" | "Transition" if delete => {
+                self.acts.remove(id);
                 Ok(())
             }
             "Secret" if prop.is_empty() => self.create_secret(id, name, props(value)?),
             "Site" if prop.is_empty() => self.create_site(id, name, props(value)?),
             "Issue" if prop.is_empty() => self.create_issue(id, name, props(value)?),
             "Search" if prop.is_empty() => self.create_search(id, name, props(value)?),
+            "Comment" | "Transition" if prop.is_empty() => {
+                let class = if class == "Comment" { "Comment" } else { "Transition" };
+                self.create_act(id, class, name, props(value)?)
+            }
             "Secret" if prop == "value" => self.write_value(id, name, value),
             "Site" => self.write_site(id, prop, value),
             "Search" if prop == "jql" => self.write_jql(id, value),
-            "Secret" => Err("only value and retire can be written".into()),
-            "Search" => Err("only jql and retire can be written".into()),
+            "Secret" => Err("only value can be written; delete the entity to forget it".into()),
+            "Search" => Err("only jql can be written; delete the entity to end the watch".into()),
+            "Comment" | "Transition" => Err("an act is not edited: create another, or delete it".into()),
             "Issue" => self.edit_issue(wid, id, prop, value),
             _ => Err("nothing can be written here".into()),
         }
@@ -329,6 +369,79 @@ impl State {
                 Ok(())
             }
         }
+    }
+
+    /// A Comment or a Transition: taken at once, done on a thread of its own; what came of it is on the entity.
+    fn create_act(
+        &mut self,
+        id: &str,
+        class: &'static str,
+        name: &str,
+        props: Map<String, J>,
+    ) -> Result<(), String> {
+        self.fits(class, name)?;
+        let (issue, n) = name.split_once(':').ok_or("name it <KEY>:<n>, like ABC-1:1")?;
+        if !issue_key(issue) || n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("name it <KEY>:<n>, like ABC-1:1 (n is digits)".into());
+        }
+        let field = if class == "Comment" { "body" } else { "to" };
+        if props.keys().any(|k| k != field) {
+            return Err(format!("a {class} takes only {field}"));
+        }
+        if self.acts.contains_key(id) {
+            return Ok(());
+        }
+        let said = match props.get(field).and_then(J::as_str) {
+            Some(text) if !text.trim().is_empty() => text.to_string(),
+            _ => return Err(format!("{field} must be a non-empty text")),
+        };
+        let issue_id = format!("{}::Issue:{issue}", self.ns);
+        if !self.watches.get(&issue_id).is_some_and(|w| w.jql.is_none()) {
+            return Err("no such Issue: watch it first".into());
+        }
+        let mut act = Act {
+            class,
+            name: name.to_string(),
+            issue: issue.to_string(),
+            said,
+            delivered: false,
+            result: None,
+            id: None,
+        };
+        match self.send_act(id, &act) {
+            Ok(()) => {}
+            Err(why) => act.result = Some(why),
+        }
+        self.acts.insert(id.to_string(), act);
+        Ok(())
+    }
+
+    /// Posts an act to Jira on its own thread.
+    fn send_act(&mut self, id: &str, act: &Act) -> Result<(), String> {
+        let key = self.key().map_err(str::to_string)?;
+        let site = self.site.as_ref().ok_or(NO_SITE)?;
+        let url = format!(
+            "{}/rest/api/2/issue/{}",
+            site.site.trim_end_matches('/'),
+            act.issue
+        );
+        let auth = base64(format!("{}:{key}", site.email).as_bytes());
+        let hidden = self.hidden();
+        let timeout = self.timeout;
+        let send = self.send_acted.clone();
+        let (id, said, comment) = (id.to_string(), act.said.clone(), act.class == "Comment");
+        std::thread::Builder::new()
+            .spawn(move || {
+                let answer = if comment {
+                    post_comment(&url, &auth, &said, timeout)
+                } else {
+                    transit(&url, &auth, &said, timeout).map(|()| None)
+                }
+                .map_err(|why| shown(&why, &hidden));
+                let _ = send.send((id, answer));
+            })
+            .map_err(|_| NO_THREAD.to_string())?;
+        Ok(())
     }
 
     fn write_jql(&mut self, id: &str, value: &J) -> Result<(), String> {
@@ -488,7 +601,7 @@ impl State {
             }
             "email" => site.email = email_text(value)?,
             "key_from" => site.key_from = key_from,
-            _ => return Err("only site, email, key_from and retire can be written".into()),
+            _ => return Err("only site, email and key_from can be written".into()),
         }
         self.check();
         Ok(())
@@ -643,6 +756,25 @@ impl State {
             }
             receipts.push((wid, answer.err()));
         }
+        while let Ok((id, answer)) = self.acted.try_recv() {
+            // An act deleted meanwhile has no one to tell.
+            let Some(act) = self.acts.get_mut(&id) else {
+                continue;
+            };
+            match answer {
+                Ok(jira_id) => {
+                    act.id = jira_id;
+                    act.result = Some("ok".to_string());
+                    act.delivered = true;
+                }
+                Err(why) => act.result = Some(why),
+            }
+            let issue = format!("{}::Issue:{}", self.ns, act.issue);
+            if let Some(watch) = self.watches.get_mut(&issue) {
+                watch.flying = None;
+                watch.due = Instant::now();
+            }
+        }
         while let Ok((check, answer)) = self.results.try_recv() {
             let Some(site) = self.site.as_mut().filter(|s| s.check == check) else {
                 continue;
@@ -689,7 +821,7 @@ impl State {
     /// Sends one write of an Issue to Jira on its own thread.
     fn edit_issue(&mut self, wid: &str, id: &str, prop: &str, value: &J) -> Result<(), String> {
         let name = self.watches.get(id).ok_or("no such Issue")?.name.clone();
-        let edit = edit(prop, value)?;
+        let (field, value) = field_edit(prop, value)?;
         let key = self.key()?;
         let site = self.site.as_ref().ok_or(NO_SITE)?;
         let url = format!(
@@ -703,7 +835,7 @@ impl State {
         let (asked, id) = (wid.to_string(), id.to_string());
         std::thread::Builder::new()
             .spawn(move || {
-                let answer = apply(&url, &auth, edit, timeout).map_err(|why| shown(&why, &hidden));
+                let answer = apply(&url, &auth, field, value, timeout).map_err(|why| shown(&why, &hidden));
                 let _ = send.send((asked, id, answer));
             })
             .map_err(|_| NO_THREAD.to_string())?;
@@ -734,7 +866,7 @@ impl State {
                 "Secret",
                 name,
                 readings,
-                &["value", "retire"],
+                &["value"],
             );
         }
         let hidden = self.hidden();
@@ -753,7 +885,7 @@ impl State {
                 ("observed_at", json!(site.observed_at)),
                 ("state", json!(site.state)),
             ];
-            let setters = ["site", "email", "key_from", "retire"];
+            let setters = ["site", "email", "key_from"];
             self.publish(peer, &mut live, "Site", name, readings, &setters);
         }
         for watch in self.watches.values() {
@@ -762,20 +894,13 @@ impl State {
                     "Search",
                     ("jql", json!(scrub(jql, &hidden))),
                     &SEARCH_DATA,
-                    &["jql", "retire"],
+                    &["jql"],
                 ),
                 None => (
                     "Issue",
                     ("key", json!(watch.name)),
                     &ISSUE_DATA,
-                    &[
-                        "summary",
-                        "description",
-                        "status",
-                        "labels",
-                        "comment",
-                        "retire",
-                    ],
+                    &["summary", "description", "labels"],
                 ),
             };
             let mut readings = vec![first];
@@ -791,6 +916,25 @@ impl State {
             readings.push(("observed_at", json!(watch.observed_at)));
             readings.push(("ready", json!(watch.ready)));
             self.publish(peer, &mut live, class, &watch.name, readings, setters);
+        }
+        for act in self.acts.values() {
+            // `delivered` goes last, like a Site's `state`.
+            let mut readings = vec![
+                ("issue", json!(act.issue)),
+                (
+                    if act.class == "Comment" { "body" } else { "to" },
+                    json!(scrub(&act.said, &hidden)),
+                ),
+            ];
+            if act.class == "Comment" {
+                readings.push(("id", json!(act.id)));
+            }
+            readings.push((
+                "result",
+                json!(act.result.as_ref().map(|r| scrub(r, &hidden))),
+            ));
+            readings.push(("delivered", json!(act.delivered)));
+            self.publish(peer, &mut live, act.class, &act.name, readings, &[]);
         }
         for gone in peer.nodes().into_iter().filter(|n| !live.contains(n)) {
             peer.retire(&gone)?;
@@ -995,39 +1139,24 @@ fn deliver(
 /// The wid of a write, the entity id and Jira's answer.
 type Wrote = (String, String, Result<(), String>);
 
-/// One write of an Issue.
-enum Edit {
-    Field(&'static str, J),
-    Status(String),
-    Comment(String),
-}
-
-/// The write asked for. An error never repeats the value.
-fn edit(prop: &str, value: &J) -> Result<Edit, String> {
+/// The field write asked for. An error never repeats the value.
+fn field_edit(prop: &str, value: &J) -> Result<(&'static str, J), String> {
     let text = || {
         value
             .as_str()
-            .map(str::to_string)
+            .map(|_| value.clone())
             .ok_or_else(|| format!("{prop} must be a text"))
     };
-    let filled = || {
-        let text = text()?;
-        if text.trim().is_empty() {
-            return Err(format!("{prop} must not be empty"));
-        }
-        Ok(text)
-    };
     match prop {
-        "summary" => Ok(Edit::Field("summary", json!(text()?))),
-        "description" => Ok(Edit::Field("description", json!(text()?))),
+        "summary" => Ok(("summary", text()?)),
+        "description" => Ok(("description", text()?)),
         "labels" => match value.as_array() {
-            Some(list) if list.iter().all(J::is_string) => Ok(Edit::Field("labels", value.clone())),
+            Some(list) if list.iter().all(J::is_string) => Ok(("labels", value.clone())),
             _ => Err("labels must be a list of texts".into()),
         },
-        "status" => Ok(Edit::Status(filled()?)),
-        "comment" => Ok(Edit::Comment(filled()?)),
         _ => Err(
-            "only summary, description, labels, status, comment and retire can be written".into(),
+            "only summary, description and labels can be written; a comment is a jira::Comment, a status change a jira::Transition"
+                .into(),
         ),
     }
 }
@@ -1041,53 +1170,52 @@ fn done((status, body): (u16, J)) -> Result<J, String> {
     }
 }
 
-/// Asks Jira for one write of the issue at `url`.
-fn apply(url: &str, auth: &str, edit: Edit, timeout: Duration) -> Result<(), String> {
-    match edit {
-        Edit::Field(field, value) => {
-            let mut fields = Map::new();
-            fields.insert(field.to_string(), value);
-            let body = json!({ "fields": fields });
-            done(deliver(true, url, auth, &body, timeout)?)?;
-        }
-        Edit::Comment(text) => {
-            let url = format!("{url}/comment");
-            done(deliver(
-                false,
-                &url,
-                auth,
-                &json!({ "body": text }),
-                timeout,
-            )?)?;
-        }
-        Edit::Status(name) => {
-            let url = format!("{url}/transitions");
-            let (status, body) = get(&url, auth, timeout)?;
-            if status != 200 {
-                return Err(said(status, &body));
-            }
-            let all = body["transitions"]
-                .as_array()
-                .map_or(&[][..], Vec::as_slice);
-            let Some(found) = all.iter().find(|t| t["to"]["name"] == name.as_str()) else {
-                let names: Vec<String> = all
-                    .iter()
-                    .filter_map(|t| t["to"]["name"].as_str())
-                    .map(|n| format!("\"{n}\""))
-                    .collect();
-                return Err(if names.is_empty() {
-                    "the issue cannot go to any status".into()
-                } else {
-                    format!(
-                        "the issue cannot go to that status; it can go to: {}",
-                        names.join(", ")
-                    )
-                });
-            };
-            let body = json!({ "transition": { "id": found["id"] } });
-            done(deliver(false, &url, auth, &body, timeout)?)?;
-        }
+/// Asks Jira to set one field of the issue at `url`.
+fn apply(url: &str, auth: &str, field: &str, value: J, timeout: Duration) -> Result<(), String> {
+    let body = json!({ "fields": { field: value } });
+    done(deliver(true, url, auth, &body, timeout)?)?;
+    Ok(())
+}
+
+/// `POST <issue>/comment`: the id Jira gave the comment.
+fn post_comment(
+    url: &str,
+    auth: &str,
+    body: &str,
+    timeout: Duration,
+) -> Result<Option<String>, String> {
+    let url = format!("{url}/comment");
+    let made = done(deliver(false, &url, auth, &json!({ "body": body }), timeout)?)?;
+    Ok(made["id"].as_str().map(str::to_string))
+}
+
+/// Moves the issue at `url` to the status named `name`: the transition that leads there is looked up and run.
+fn transit(url: &str, auth: &str, name: &str, timeout: Duration) -> Result<(), String> {
+    let url = format!("{url}/transitions");
+    let (status, body) = get(&url, auth, timeout)?;
+    if status != 200 {
+        return Err(said(status, &body));
     }
+    let all = body["transitions"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let Some(found) = all.iter().find(|t| t["to"]["name"] == name) else {
+        let names: Vec<String> = all
+            .iter()
+            .filter_map(|t| t["to"]["name"].as_str())
+            .map(|n| format!("\"{n}\""))
+            .collect();
+        return Err(if names.is_empty() {
+            "the issue cannot go to any status".into()
+        } else {
+            format!(
+                "the issue cannot go to that status; it can go to: {}",
+                names.join(", ")
+            )
+        });
+    };
+    let body = json!({ "transition": { "id": found["id"] } });
+    done(deliver(false, &url, auth, &body, timeout)?)?;
     Ok(())
 }
 

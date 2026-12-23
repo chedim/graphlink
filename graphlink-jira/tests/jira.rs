@@ -24,6 +24,8 @@ const ABOUT: &str = "jira::About:main";
 const SECRET: &str = "jira::Secret:s";
 const SITE: &str = "jira::Site:main";
 const ISSUE: &str = "jira::Issue:ABC-1";
+const COMMENT: &str = "jira::Comment:ABC-1:1";
+const TRANSITION: &str = "jira::Transition:ABC-1:1";
 const SEARCH: &str = "jira::Search:mine";
 const BASIC: &str = "Basic bWVAZXhhbXBsZS5jb206dGVzdGtleQ==";
 /// base64(email:key), without the scheme
@@ -74,6 +76,20 @@ fn wait(seat: &mut FakeSeat, id: &str, prop: &str, ok: impl Fn(&Value) -> bool) 
     }
 }
 
+/// The reading is gone: the entity was retired.
+fn wait_gone(seat: &mut FakeSeat, id: &str, prop: &str) {
+    let end = Instant::now() + DEADLINE;
+    loop {
+        seat.pump();
+        let now = get(seat, id, prop);
+        if now.is_none() {
+            return;
+        }
+        assert!(Instant::now() < end, "{id}.{prop} is still there: {now:?}");
+        thread::sleep(NAP);
+    }
+}
+
 fn wait_eq(seat: &mut FakeSeat, id: &str, prop: &str, want: Value) {
     wait(seat, id, prop, |v| *v == want);
 }
@@ -120,10 +136,10 @@ fn assert_all_clean(seat: &mut FakeSeat) {
     seat.pump();
     let rows: [(&str, &[&str]); 3] = [
         (ABOUT, &["doc", "text"]),
-        (SECRET, &["value", "set", "set_at", "retire"]),
+        (SECRET, &["value", "set", "set_at"]),
         (
             SITE,
-            &["site", "email", "key_from", "user", "state", "error", "observed_at", "retire"],
+            &["site", "email", "key_from", "user", "state", "error", "observed_at"],
         ),
     ];
     for (id, props) in rows {
@@ -161,13 +177,8 @@ fn create(seat: &mut FakeSeat, wid: &str, id: &str, props: Value) {
     accept(seat, wid, id, "", json!({ "props": props }));
 }
 
-/// Deleting is the write `retire = true` (assumed from the docs' wording).
+/// Deleting is the write of prop "" with value null.
 fn delete(seat: &mut FakeSeat, wid: &str, id: &str) {
-    accept(seat, wid, id, "retire", json!(true));
-}
-
-/// The other form of delete: prop "" with value null.
-fn delete_null(seat: &mut FakeSeat, wid: &str, id: &str) {
     accept(seat, wid, id, "", Value::Null);
 }
 
@@ -422,7 +433,13 @@ fn issue_receipts_hide_the_key() {
     wait_eq(&mut seat, ISSUE, "summary", json!("Fix the boat"));
 
     jira.set_mode(fake::Mode::Echo(400));
-    refuse(&mut seat, "w2", ISSUE, "comment", json!("second"));
+    create(&mut seat, "w2", COMMENT, json!({ "body": "second" }));
+    wait_eq(&mut seat, COMMENT, "delivered", json!(false));
+    let said = wait_has(&mut seat, COMMENT, "result", "HTTP 400");
+    assert_clean(&said.to_string(), "the comment's result");
+    create(&mut seat, "w2b", TRANSITION, json!({ "to": "Done" }));
+    let said = wait_has(&mut seat, TRANSITION, "result", "HTTP 400");
+    assert_clean(&said.to_string(), "the transition's result");
     refuse(&mut seat, "w3", ISSUE, "summary", json!("other"));
     run_for(&mut seat, Duration::from_millis(500));
     let shown = get(&seat, ISSUE, "error").unwrap_or(Value::Null).to_string();
@@ -431,37 +448,27 @@ fn issue_receipts_hide_the_key() {
 }
 
 #[test]
-fn a_secret_can_be_deleted_in_both_forms() {
-    for (tag, null) in [("o", false), ("p", true)] {
-        let mut seat = start(tag);
-        let jira = fake::Fake::start();
-        connect(&mut seat, &jira);
-        if null {
-            delete_null(&mut seat, "w1", SECRET);
-        } else {
-            delete(&mut seat, "w1", SECRET);
-        }
-        wait_eq(&mut seat, SITE, "state", json!("error"));
-        assert_quiet(&mut seat, &jira);
-    }
+fn a_secret_can_be_deleted_and_retire_is_gone() {
+    let mut seat = start("o");
+    let jira = fake::Fake::start();
+    connect(&mut seat, &jira);
+    refuse(&mut seat, "w0", SECRET, "retire", json!(true));
+    refuse(&mut seat, "w0b", SITE, "retire", json!(true));
+    delete(&mut seat, "w1", SECRET);
+    wait_eq(&mut seat, SITE, "state", json!("error"));
+    assert_quiet(&mut seat, &jira);
 }
 
 #[test]
-fn a_site_can_be_deleted_in_both_forms() {
-    for (tag, null) in [("q", false), ("r", true)] {
-        let mut seat = start(tag);
-        let jira = fake::Fake::start();
-        connect(&mut seat, &jira);
-        if null {
-            delete_null(&mut seat, "w1", SITE);
-        } else {
-            delete(&mut seat, "w1", SITE);
-        }
-        assert_quiet(&mut seat, &jira);
-        // only one Site may exist, so this works only if the first is gone
-        create(&mut seat, "w2", "jira::Site:other", site_props(&jira.url));
-        wait_eq(&mut seat, "jira::Site:other", "state", json!("ok"));
-    }
+fn a_site_can_be_deleted() {
+    let mut seat = start("q");
+    let jira = fake::Fake::start();
+    connect(&mut seat, &jira);
+    delete(&mut seat, "w1", SITE);
+    assert_quiet(&mut seat, &jira);
+    // only one Site may exist, so this works only if the first is gone
+    create(&mut seat, "w2", "jira::Site:other", site_props(&jira.url));
+    wait_eq(&mut seat, "jira::Site:other", "state", json!("ok"));
 }
 
 #[test]
@@ -624,19 +631,43 @@ fn issue_writes_reach_jira() {
             && r.body["fields"][prop] == value));
     }
 
-    let listed = refuse(&mut seat, "w5", ISSUE, "status", json!("Nowhere"));
-    assert!(listed.contains("In Progress"), "{listed}");
-    assert!(listed.contains("Done"), "{listed}");
-    accept(&mut seat, "w6", ISSUE, "status", json!("In Progress"));
+    // a status is changed by a Transition, a comment is a Comment: not by writes of the Issue
+    refuse(&mut seat, "w5", ISSUE, "status", json!("In Progress"));
+    refuse(&mut seat, "w5b", ISSUE, "comment", json!("x"));
+    refuse(&mut seat, "w5c", ISSUE, "retire", json!(true));
+
+    create(&mut seat, "w6", "jira::Transition:ABC-1:1", json!({ "to": "Nowhere" }));
+    let listed = wait_has(&mut seat, "jira::Transition:ABC-1:1", "result", "In Progress");
+    assert!(listed.to_string().contains("Done"), "{listed}");
+    wait_eq(&mut seat, "jira::Transition:ABC-1:1", "delivered", json!(false));
+    create(&mut seat, "w6b", "jira::Transition:ABC-1:2", json!({ "to": "In Progress" }));
+    wait_eq(&mut seat, "jira::Transition:ABC-1:2", "delivered", json!(true));
+    wait_eq(&mut seat, "jira::Transition:ABC-1:2", "result", json!("ok"));
+    wait_eq(&mut seat, "jira::Transition:ABC-1:2", "to", json!("In Progress"));
+    wait_eq(&mut seat, "jira::Transition:ABC-1:2", "issue", json!("ABC-1"));
     assert!(jira.requests().iter().any(|r| r.method == "POST"
         && r.path.starts_with("/rest/api/2/issue/ABC-1/transitions")
         && r.body["transition"]["id"].to_string().contains("11")));
 
-    accept(&mut seat, "w7", ISSUE, "comment", json!("second"));
+    create(&mut seat, "w7", COMMENT, json!({ "body": "second" }));
+    wait_eq(&mut seat, COMMENT, "delivered", json!(true));
+    wait_eq(&mut seat, COMMENT, "result", json!("ok"));
+    wait(&mut seat, COMMENT, "id", |v| v.is_string());
+    wait_eq(&mut seat, COMMENT, "body", json!("second"));
     assert!(jira.requests().iter().any(|r| r.method == "POST"
         && r.path.starts_with("/rest/api/2/issue/ABC-1/comment")
         && r.body["body"] == json!("second")));
     wait_has(&mut seat, ISSUE, "comments", "second");
+
+    // the same create again sends nothing; deleting forgets it and deletes nothing in Jira
+    let posts = || jira.requests().iter().filter(|r| r.method == "POST").count();
+    let before = posts();
+    create(&mut seat, "w7b", COMMENT, json!({ "body": "second" }));
+    run_for(&mut seat, Duration::from_millis(500));
+    assert_eq!(posts(), before);
+    delete(&mut seat, "w7c", COMMENT);
+    wait_gone(&mut seat, COMMENT, "delivered");
+    assert!(jira.requests().iter().all(|r| r.method != "DELETE"));
 
     refuse(&mut seat, "w8", ISSUE, "created", json!("2000-01-01"));
     refuse(&mut seat, "w9", ISSUE, "reporter", json!("Me"));
@@ -679,4 +710,27 @@ fn without_a_site_nothing_is_asked() {
     wait_has(&mut seat, ISSUE, "error", "no site");
     wait_has(&mut seat, SEARCH, "error", "no site");
     assert_quiet(&mut seat, &jira);
+}
+
+#[test]
+fn acts_are_attached_to_a_watched_issue() {
+    let mut seat = start("x");
+    let jira = fake::Fake::start();
+    connect(&mut seat, &jira);
+    // no such Issue watched
+    refuse(&mut seat, "w1", COMMENT, "", json!({ "props": { "body": "hi" } }));
+    create(&mut seat, "w2", ISSUE, json!({}));
+    wait_eq(&mut seat, ISSUE, "ready", json!(true));
+    refuse(&mut seat, "w3", COMMENT, "", json!({ "props": {} }));
+    refuse(&mut seat, "w4", COMMENT, "", json!({ "props": { "body": " " } }));
+    refuse(&mut seat, "w5", COMMENT, "", json!({ "props": { "body": "hi", "x": 1 } }));
+    refuse(&mut seat, "w6", "jira::Comment:ABC-1", "", json!({ "props": { "body": "hi" } }));
+    refuse(&mut seat, "w7", "jira::Comment:ABC-1:x", "", json!({ "props": { "body": "hi" } }));
+    refuse(&mut seat, "w8", TRANSITION, "", json!({ "props": { "to": "" } }));
+    create(&mut seat, "w9", COMMENT, json!({ "body": "hi" }));
+    wait_eq(&mut seat, COMMENT, "delivered", json!(true));
+    refuse(&mut seat, "w10", COMMENT, "body", json!("again"));
+    // the acts go with the Issue
+    delete(&mut seat, "w11", ISSUE);
+    wait_gone(&mut seat, COMMENT, "delivered");
 }
