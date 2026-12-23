@@ -58,11 +58,11 @@ impl Bridge {
         let act = [(":signal:", "signal"), (":stdin:", "stdin")].into_iter().find_map(|(sep, kind)| tail.split_once(sep).map(|(k, n)| (k, kind, n)));
         match (act, prop) {
             (Some((key, kind, n)), "") if !value.is_null() => self.jobs.act(key, kind, n, value, now),
+            // an act is made by its first prop (`signo` of a signal, `text` of an input)
+            (Some((key, kind, n)), p) if (kind, p) == ("signal", "signo") || (kind, p) == ("stdin", "text") => self.jobs.act(key, kind, n, &serde_json::json!({ p: value }), now),
             (Some(_), _) => Some(format!("{id}: an act is made by creating it; it is not edited")),
             (None, "") if value.is_null() => self.jobs.delete(tail),
             (None, "") => match value.get("props") { Some(p) => self.jobs.create(tail, p), None => Some(format!("{id}: give the Process its props {{argv, ...}}")) },
-            // an act is made by its first prop (`signo` of a signal, `text` of an input)
-            (Some((key, kind, n)), p) if (kind, p) == ("signal", "signo") || (kind, p) == ("stdin", "text") => self.jobs.act(key, kind, n, &serde_json::json!({ p: value }), now),
             (None, p) if ["id", "argv", "cwd", "env_from", "stdin", "stdin_from", "stdout_to", "timeout_s"].contains(&p) => {
                 // a Process made by separate writes: the props wait until `argv` is there, and the ones after it join the spec
                 let key = tail.to_string();
