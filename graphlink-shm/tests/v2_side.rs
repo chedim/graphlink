@@ -139,6 +139,7 @@ fn ack_only_idle_then_published_data_works_with_small_and_normal_windows() {
         r.seat_says(vec![]);
         r.peer_turn(&mut side, 0.0).unwrap();
         assert_eq!(r.seat_takes(), (1, 1, 1));   // the end of the (empty) first round
+        r.seat_says(vec![]);   // the seat acknowledges it
         r.peer_turn(&mut side, 10.0).unwrap();
         assert_eq!(r.seat_takes(), (0, 0, 0));
         side.publish("p::Doc:1", "n", &json!(1));
