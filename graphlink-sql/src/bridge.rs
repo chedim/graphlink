@@ -1,0 +1,181 @@
+//! The turn of the bridge: a query entity the seat creates is run against the file, and its result is published as props of the same entity.
+use crate::peer::Peer;
+use graphlink_core::frame::Op;
+use graphlink_core::link::Event;
+use rusqlite::{Connection, OpenFlags};
+use serde_json::{json, Map, Value as J};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// How long SQLite waits on a lock before the run fails: the value cliffvm's drivers use (`BUSY_TIMEOUT_MS`), a constant flagged for the owner's decision.
+pub const BUSY_TIMEOUT_MS: u64 = 5000;
+
+pub struct Bridge {
+    pub peer: Peer,
+    pub ns: String,
+    db: PathBuf,
+    mode: String,
+    /// the queries of the graph (name -> the props shown: the statement and its result)
+    queries: BTreeMap<String, Vec<(String, J)>>,
+    seen: HashMap<String, Vec<(String, J)>>,
+}
+
+fn epoch() -> f64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0) }
+fn round3(x: f64) -> f64 { (x * 1000.0).round() / 1000.0 }
+
+fn uri_encode(p: &str) -> String {
+    let mut s = String::from("file:");
+    for b in p.bytes() { if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) { s.push(b as char); } else { s.push_str(&format!("%{b:02X}")); } }
+    s.push_str("?immutable=1");
+    s
+}
+
+fn bind(v: &J) -> rusqlite::types::Value {
+    use rusqlite::types::Value as V;
+    match v {
+        J::Null => V::Null,
+        J::Bool(b) => V::Integer(*b as i64),
+        J::Number(n) => n.as_i64().map(V::Integer).unwrap_or_else(|| V::Real(n.as_f64().unwrap_or(f64::NAN))),
+        J::String(s) => V::Text(s.clone()),
+        other => V::Text(other.to_string()),      // a list or a dict goes in as JSON text
+    }
+}
+
+fn cell(v: rusqlite::types::ValueRef<'_>) -> J {
+    use rusqlite::types::ValueRef as R;
+    match v {
+        R::Null | R::Blob(_) => J::Null,
+        R::Integer(i) => J::from(i),
+        R::Real(f) => if f.is_finite() { J::from(f) } else { J::Null },
+        R::Text(t) => J::String(String::from_utf8_lossy(t).into_owned()),
+    }
+}
+
+impl Bridge {
+    pub fn new(peer: Peer, ns: &str, db: PathBuf, mode: &str) -> Bridge { Bridge { peer, ns: ns.to_string(), db, mode: mode.to_string(), queries: BTreeMap::new(), seen: HashMap::new() } }
+
+    pub fn tick(&mut self, _now: f64) -> Result<(), String> {
+        let seen = self.peer.before();
+        let events = self.peer.poll()?;
+        for e in &events {
+            if let Event::Op(Op::Wr { wid, id, prop, value }) = e {
+                let refused = self.apply(id, prop, value);
+                self.peer.reply(wid, refused)?;
+            }
+        }
+        if self.peer.is_open() { self.sync(); }
+        if let Err(e) = self.peer.after(seen) { eprintln!("graphlink-sql: reclaiming slots: {e}"); }
+        Ok(())
+    }
+
+    fn open(&self) -> Result<Connection, String> {
+        let name = self.db.to_string_lossy().to_string();
+        let cx = if self.mode == "ro" {
+            Connection::open_with_flags(uri_encode(&name), OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+        } else {
+            Connection::open_with_flags(&name, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+        }.map_err(|e| format!("{name}: {e}"))?;
+        cx.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS)).map_err(|e| format!("{name}: {e}"))?;
+        if self.mode == "ro" { cx.execute_batch("PRAGMA query_only = 1").map_err(|e| format!("{name}: {e}"))?; }
+        cx.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(())).map_err(|e| format!("{name}: {e}"))?;   // a file that is no database fails here
+        Ok(cx)
+    }
+
+    /// The statement and its result as the props of the entity. A statement that is refused or fails shows `status: error` and `error`.
+    fn run(&self, sql: &J, params: &J, max_rows: &J) -> Vec<(String, J)> {
+        let (started, clock) = (epoch(), std::time::Instant::now());
+        let mut props: Vec<(String, J)> = vec![("sql".into(), sql.clone()), ("params".into(), params.clone()), ("max_rows".into(), max_rows.clone())];
+        let outcome = self.execute(sql, params, max_rows);
+        let mut res: Vec<(String, J)> = vec![];
+        match outcome {
+            Ok((columns, rows, changes, truncated)) => {
+                res.push(("status".into(), json!("ok")));
+                res.push(("columns".into(), json!(columns)));
+                res.push(("rows".into(), J::Array(rows)));
+                res.push(("rows_affected".into(), json!(changes)));
+                res.push(("truncated".into(), json!(truncated)));
+                res.push(("error".into(), J::Null));
+            }
+            Err(why) => {
+                res.push(("status".into(), json!("error")));
+                for k in ["columns", "rows"] { res.push((k.into(), J::Array(vec![]))); }
+                res.push(("rows_affected".into(), json!(0)));
+                res.push(("truncated".into(), json!(false)));
+                res.push(("error".into(), json!(why)));
+            }
+        }
+        res.push(("started".into(), json!(round3(started))));
+        res.push(("finished".into(), json!(round3(epoch()))));
+        res.push(("ms".into(), json!(clock.elapsed().as_millis() as u64)));
+        props.extend(res);
+        props
+    }
+
+    fn execute(&self, sql: &J, params: &J, max_rows: &J) -> Result<(Vec<String>, Vec<J>, usize, bool), String> {
+        let sql = sql.as_str().filter(|s| !s.trim().is_empty()).ok_or("refused: `sql` is one statement, text, with ? for each argument")?;
+        let args: Vec<J> = match params { J::Null => vec![], J::Array(a) => a.clone(), other => return Err(format!("refused: params must be a list of values bound to the ? of the statement (it was {other}); the statement text is never changed by them")) };
+        let max: Option<usize> = match max_rows { J::Null => None, v => Some(v.as_u64().ok_or_else(|| format!("refused: max_rows must be a whole number, 0 or more (it was {v}); leave it out to take every row"))? as usize) };
+        let cx = self.open()?;
+        let mut stmt = cx.prepare(sql).map_err(|e| e.to_string())?;
+        if stmt.parameter_count() != args.len() { return Err(format!("the statement takes {} argument(s), got {}", stmt.parameter_count(), args.len())); }
+        let names: Vec<String> = stmt.column_names().into_iter().map(String::from).collect();
+        let writes = !stmt.readonly();
+        let bound: Vec<rusqlite::types::Value> = args.iter().map(bind).collect();
+        let (mut rows, mut truncated) = (vec![], false);
+        let before = cx.total_changes();
+        {
+            let mut r = stmt.query(rusqlite::params_from_iter(bound.iter())).map_err(|e| e.to_string())?;
+            while let Some(row) = r.next().map_err(|e| e.to_string())? {
+                if let Some(n) = max { if rows.len() >= n { truncated = true; break; } }
+                let mut m = Map::new();
+                for (i, n) in names.iter().enumerate() { m.insert(n.clone(), cell(row.get_ref(i).map_err(|e| e.to_string())?)); }
+                rows.push(J::Object(m));
+            }
+        }
+        drop(stmt);
+        let changes = if writes { (cx.total_changes() - before) as usize } else { 0 };
+        Ok((names, rows, changes, truncated))
+    }
+
+    /// One edit of the graph, made true in the world. `None` accepted; `Some(why)` is the refusal.
+    fn apply(&mut self, id: &str, prop: &str, value: &J) -> Option<String> {
+        let Some(name) = id.strip_prefix(&format!("{}::Query:", self.ns)).filter(|r| !r.is_empty()) else { return Some(format!("{id}: only {}::Query:<name> can be edited", self.ns)) };
+        match (prop, value) {
+            // the entity is removed from the graph: nothing in the database changes
+            ("", J::Null) => { self.queries.remove(name); None }
+            // the entity is created: the statement runs
+            ("", v) => {
+                if self.queries.contains_key(name) { return Some(format!("refused: {id} exists: delete it and create it again to run it again")); }
+                let p = v.get("props").cloned().unwrap_or(J::Null);
+                let get = |k: &str| p.get(k).cloned().unwrap_or(J::Null);
+                let props = self.run(&get("sql"), &get("params"), &get("max_rows"));
+                self.queries.insert(name.to_string(), props);
+                None
+            }
+            _ => Some(format!("{id}.{prop} is not writable: create the entity to run a statement, delete it to remove it")),
+        }
+    }
+
+    fn sync(&mut self) {
+        let mut live: HashSet<String> = HashSet::new();
+        let mut seen: HashMap<String, Vec<(String, J)>> = HashMap::new();
+        for (name, props) in &self.queries {
+            let eid = format!("{}::Query:{name}", self.ns);
+            live.insert(eid.clone());
+            let meta_id = meta_id(&self.ns, &eid);
+            live.insert(meta_id.clone());
+            if self.seen.get(&eid) != Some(props) {
+                for (k, v) in props { if let Err(e) = self.peer.publish(&eid, k, v) { eprintln!("graphlink-sql: cannot publish {eid}.{k} yet: {e}"); } }
+                let meta = json!({"class": "Query", "parents": ["Query"], "properties": props.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), "getters": [], "setters": []});
+                if let Err(e) = self.peer.publish(&meta_id, "meta", &meta) { eprintln!("graphlink-sql: cannot publish {meta_id} yet: {e}"); }
+            }
+            seen.insert(eid, props.clone());
+        }
+        self.seen = seen;
+        for gone in self.peer.nodes().into_iter().filter(|n| !live.contains(n)) { if let Err(e) = self.peer.retire(&gone) { eprintln!("graphlink-sql: cannot retire {gone}: {e}"); } }
+    }
+}
+
+/// `<ns>::#meta:Query:<name>` for `<ns>::Query:<name>`: the names of a node as the seat reads them.
+fn meta_id(ns: &str, eid: &str) -> String { format!("{ns}::#meta:{}", eid.strip_prefix(&format!("{ns}::")).unwrap_or(eid)) }

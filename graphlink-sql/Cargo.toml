@@ -1,0 +1,23 @@
+[package]
+name = "graphlink-sql"
+version.workspace = true
+edition.workspace = true
+description = "graphlink-sql: the queries of one SQLite file as a graph over shared memory; the seat creates a query entity and the peer runs it and shows the result on the entity"
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "graphlink-sql"
+path = "src/main.rs"
+
+[dependencies]
+graphlink-core = { workspace = true }
+graphlink-shm = { workspace = true }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
