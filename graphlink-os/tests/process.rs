@@ -96,16 +96,19 @@ fn a_process_and_its_acts_are_made_by_writing_their_props_one_at_a_time() {
     let (mut seat, mut b) = rig("pr-props");
     // the props come one write each, `argv` in the middle: the Process exists once it has it, and the ones before and after are its spec
     seat.write("w1", "os::Process:p", "cwd", json!("/tmp"));
-    seat.write("w2", "os::Process:p", "argv", json!(["/bin/cat"]));
+    seat.write("w2", "os::Process:p", "argv", json!(["/bin/sh", "-c", "read l; echo got $l"]));
     seat.write("w3", "os::Process:p", "id", json!("k1"));
     wait(&mut seat, &mut b, "os::Process:p", "status", json!("created"));
     seat.write("w4", "os::Processes:running", "members", json!(["p"]));
     wait(&mut seat, &mut b, "os::Process:p", "status", json!("running"));
-    // an act is made by its first prop
+    // an act is made by its first prop: the line it feeds ends the program, whose output is there once it has ended
     seat.write("w5", "os::Process:p:stdin:1", "text", json!("hello"));
     wait(&mut seat, &mut b, "os::Process:p:stdin:1", "delivered", json!(true));
-    seat.write("w6", "os::Process:p:signal:1", "signo", json!(15));
-    wait(&mut seat, &mut b, "os::Process:p:signal:1", "delivered", json!(true));
-    // the output of a running program is withheld: it is there when the program has ended
-    wait(&mut seat, &mut b, "os::Process:p", "output", json!("hello\n"));
+    wait(&mut seat, &mut b, "os::Process:p", "output", json!("got hello\n"));
+    // a signal is an act too
+    seat.write("w6", "os::Process:q", "argv", json!(["/bin/sleep", "30"]));
+    seat.write("w7", "os::Processes:running", "members", json!(["q"]));
+    wait(&mut seat, &mut b, "os::Process:q", "status", json!("running"));
+    seat.write("w8", "os::Process:q:signal:1", "signo", json!(15));
+    wait(&mut seat, &mut b, "os::Process:q:signal:1", "delivered", json!(true));
 }
