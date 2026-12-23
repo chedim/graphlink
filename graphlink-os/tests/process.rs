@@ -90,3 +90,21 @@ fn the_peer_writes_its_own_doc_and_help_on_its_about_entity() {
     let t = text.as_str().unwrap_or("");
     for want in ["os::Process:", "os::Processes:running", "members", "argv", "output", "rc", "status", "no shell"] { assert!(t.contains(want), "the help names {want:?}: {t}"); }
 }
+
+#[test]
+fn a_process_and_its_acts_are_made_by_writing_their_props_one_at_a_time() {
+    let (mut seat, mut b) = rig("pr-props");
+    // the props come one write each, `argv` in the middle: the Process exists once it has it, and the ones before and after are its spec
+    seat.write("w1", "os::Process:p", "cwd", json!("/tmp"));
+    seat.write("w2", "os::Process:p", "argv", json!(["/bin/cat"]));
+    seat.write("w3", "os::Process:p", "id", json!("k1"));
+    wait(&mut seat, &mut b, "os::Process:p", "status", json!("created"));
+    seat.write("w4", "os::Processes:running", "members", json!(["p"]));
+    wait(&mut seat, &mut b, "os::Process:p", "status", json!("running"));
+    // an act is made by its first prop
+    seat.write("w5", "os::Process:p:stdin:1", "text", json!("hello"));
+    wait(&mut seat, &mut b, "os::Process:p:stdin:1", "delivered", json!(true));
+    wait(&mut seat, &mut b, "os::Process:p", "output", json!("hello\n"));
+    seat.write("w6", "os::Process:p:signal:1", "signo", json!(9));
+    wait(&mut seat, &mut b, "os::Process:p:signal:1", "delivered", json!(true));
+}

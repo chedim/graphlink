@@ -17,11 +17,13 @@ pub struct Bridge {
     jobs: Jobs,
     /// The props last published per eid: a node whose settled props did not move keeps its cells.
     seen: HashMap<String, Vec<(String, J)>>,
+    /// the props of a Process written one at a time, kept until its `argv` comes
+    drafts: HashMap<String, serde_json::Map<String, J>>,
 }
 
 impl Bridge {
     pub fn new(peer: Peer, ns: &str, sources: Vec<Box<dyn Source>>, jobs: Jobs) -> Bridge {
-        Bridge { peer, ns: ns.to_string(), sources, warned: HashSet::new(), jobs, seen: HashMap::new() }
+        Bridge { peer, ns: ns.to_string(), sources, warned: HashSet::new(), jobs, seen: HashMap::new(), drafts: HashMap::new() }
     }
 
     /// One turn: take what the seat sent (an edit of the process graph; anything else is refused), reap/check the processes, and once the link is open make the cells
@@ -59,6 +61,17 @@ impl Bridge {
             (Some(_), _) => Some(format!("{id}: an act is made by creating it; it is not edited")),
             (None, "") if value.is_null() => self.jobs.delete(tail),
             (None, "") => match value.get("props") { Some(p) => self.jobs.create(tail, p), None => Some(format!("{id}: give the Process its props {{argv, ...}}")) },
+            // an act is made by its first prop (`signo` of a signal, `text` of an input)
+            (Some((key, kind, n)), p) if (kind, p) == ("signal", "signo") || (kind, p) == ("stdin", "text") => self.jobs.act(key, kind, n, &serde_json::json!({ p: value }), now),
+            (None, p) if ["id", "argv", "cwd", "env_from", "stdin", "stdin_from", "stdout_to", "timeout_s"].contains(&p) => {
+                // a Process made by separate writes: the props wait until `argv` is there, and the ones after it join the spec
+                let key = tail.to_string();
+                if self.jobs.exists(&key) { return self.jobs.set_prop(&key, p, value); }
+                let draft = self.drafts.entry(key.clone()).or_default();
+                draft.insert(p.to_string(), value.clone());
+                if p == "argv" { let d = serde_json::Value::Object(self.drafts.remove(&key).unwrap_or_default()); return self.jobs.create(&key, &d); }
+                None
+            }
             (None, _) => Some(format!("{id}.{prop} is not writable: change the graph (attach it to Processes:running to run it, remove it to stop it)")),
         }
     }

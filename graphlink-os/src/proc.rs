@@ -115,6 +115,25 @@ impl Jobs {
         None
     }
 
+    pub fn exists(&self, key: &str) -> bool { self.map.contains_key(key) }
+
+    /// A prop of a Process that is only described (not run yet) is written: it joins the spec.
+    pub fn set_prop(&mut self, key: &str, prop: &str, value: &J) -> Option<String> {
+        let Some(j) = self.map.get_mut(key) else { return Some(format!("refused: no Process {key}")) };
+        if j.status != "created" { return Some(format!("refused: Process {key} has started: a Process is one-shot, its props are written before it runs")); }
+        match prop {
+            "cwd" => if let Some(s) = value.as_str() { j.spec.cwd = expand_home(s) },
+            "timeout_s" => if let Some(n) = value.as_f64() { j.spec.timeout_s = n.max(0.05) },
+            "stdin" => j.spec.stdin_text = value.as_str().map(str::to_string),
+            "stdin_from" => j.spec.stdin_from = Some(value.clone()),
+            "stdout_to" => j.spec.stdout_to = value.as_str().map(expand_home),
+            "env_from" => if let Some(o) = value.as_object() { j.spec.env_from = o.iter().filter_map(|(k, v)| v.as_str().map(|x| (k.clone(), x.to_string()))).collect() },
+            "argv" => if let Some(a) = value.as_array() { j.spec.argv = a.iter().filter_map(J::as_str).map(expand_home).collect() },
+            _ => {}
+        }
+        None
+    }
+
     /// The Process entity is removed from the graph. A running one stays until it leaves `Processes:running`.
     pub fn delete(&mut self, key: &str) -> Option<String> {
         match self.map.get(key) {
