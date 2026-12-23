@@ -12,5 +12,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config   # the vault peer's keyring
       - run: cargo test --workspace
       - run: cargo run -q -p graphlink-core --example subs
