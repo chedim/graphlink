@@ -48,6 +48,16 @@ pub fn parse(args: &[String]) -> Result<Serve, String> {
 mod tests {
     use super::*;
     #[test]
+    fn the_busy_timeout_and_the_statement_cache_are_the_owners_opt_in_and_unset_means_no_limit() {
+        let base: Vec<String> = ["--peer", "p", "--db", "/tmp/x.db", "--slots", "1", "--key-cap", "128", "--val-cap", "9", "--epoch", "1", "--spins", "1", "--depth", "32", "--nap-ms", "5"].iter().map(|s| s.to_string()).collect();
+        let none = parse(&base).unwrap();
+        assert_eq!((none.busy_timeout_ms, none.cache_statements), (None, None));
+        let mut a = base.clone(); a.extend(["--busy-timeout-ms", "250", "--cache-statements", "8"].iter().map(|s| s.to_string()));
+        let some = parse(&a).unwrap();
+        assert_eq!((some.busy_timeout_ms, some.cache_statements), (Some(250), Some(8)));
+    }
+
+    #[test]
     fn the_version_2_options_are_taken_like_every_peers() {
         let a: Vec<String> = ["--peer", "p", "--db", "/tmp/x.db", "--slots", "1", "--key-cap", "128", "--val-cap", "9", "--epoch", "1", "--spins", "1", "--depth", "32", "--nap-ms", "5", "--queue-bytes", "1048576", "--window", "64", "--stall-s", "600", "--reassembly-bytes", "4194304"].iter().map(|s| s.to_string()).collect();
         assert!(parse(&a).unwrap().v2.is_some(), "the four numbers make the link version 2");

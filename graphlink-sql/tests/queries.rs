@@ -91,3 +91,42 @@ fn deleting_the_entity_removes_it_from_the_graph_and_leaves_the_database() {
     let n: i64 = rusqlite::Connection::open(&f).unwrap().query_row("SELECT count(*) FROM t", [], |r| r.get(0)).unwrap();
     assert_eq!(n, 2, "the rows stay deleted: removing the entity undoes nothing");
 }
+
+#[test]
+fn the_statement_cache_parses_a_text_once_and_says_how_many_times_it_was_reused() {
+    let f = db("cache");
+    let (mut seat, mut b) = rig("sql-cache", &f, "ro");
+    make(&mut seat, "w1", "a", json!({"sql": "SELECT count(*) AS n FROM t"}));
+    wait(&mut seat, &mut b, "sql::Query:a", "status", json!("ok"));
+    let r = seat.reader();
+    assert_eq!((cell(&r, "sql::Query:a", "prepared"), cell(&r, "sql::Query:a", "reused")), (Some(json!(1)), Some(json!(0))));
+    make(&mut seat, "w2", "b", json!({"sql": "SELECT count(*) AS n FROM t"}));
+    wait(&mut seat, &mut b, "sql::Query:b", "status", json!("ok"));
+    assert_eq!((cell(&r, "sql::Query:b", "prepared"), cell(&r, "sql::Query:b", "reused")), (Some(json!(1)), Some(json!(1))), "the same text was run from the cache");
+    make(&mut seat, "w3", "c", json!({"sql": "SELECT a FROM t"}));
+    wait(&mut seat, &mut b, "sql::Query:c", "status", json!("ok"));
+    assert_eq!((cell(&r, "sql::Query:c", "prepared"), cell(&r, "sql::Query:c", "reused")), (Some(json!(2)), Some(json!(1))));
+}
+
+#[test]
+fn a_long_query_does_not_hold_the_turn_and_the_next_one_waits_its_turn_on_the_connection() {
+    let f = db("slow");
+    let (mut seat, mut b) = rig("sql-slow", &f, "ro");
+    make(&mut seat, "w1", "slow", json!({"sql": "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 30000000) SELECT count(*) AS n FROM c"}));
+    make(&mut seat, "w2", "fast", json!({"sql": "SELECT 1 AS one"}));
+    let r = seat.reader();
+    let mut worst = Duration::ZERO;
+    let end = Instant::now() + Duration::from_secs(120);
+    let mut fast_before_slow = false;
+    while cell(&r, "sql::Query:slow", "status") != Some(json!("ok")) {
+        let t = Instant::now();
+        b.tick(1_000.0).unwrap(); seat.pump();
+        worst = worst.max(t.elapsed());
+        if cell(&r, "sql::Query:fast", "status").is_some() && cell(&r, "sql::Query:slow", "status").is_none() { fast_before_slow = true; }
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(worst < Duration::from_millis(250), "a turn took {worst:?} while a query ran");
+    assert!(!fast_before_slow, "queries run in the order they were created");
+    wait(&mut seat, &mut b, "sql::Query:fast", "rows", json!([{"one": 1}]));
+}
