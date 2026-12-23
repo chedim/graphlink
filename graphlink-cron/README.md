@@ -10,4 +10,6 @@ Timers as a graph on a GraphLink seat, joined over shared memory. The peer EXPOS
 - The peer fires with the clock its program gives the bridge (`Bridge::tick(now)`): the seat's wall clock in `serve`, a number in a test. No thread waits, and a restart forgets the armed timers (the seat arms them again from its entities).
 - The region numbers are the owner's: none has a default.
 
+**What the seat's `cron.c1f` pack needs from this graph.** The pack plans the next `at` itself and the engine's `arm` took `{id, at}` and answered `{id, status, rc, at, fired}` once. Here the pack writes `at` of `cron::Cron:<name>` (null disarms) and reads the same entity: `at` is the slot it armed, `fired` is the clock of the turn that fired it, `status` and `rc` are the receipt. Nothing is lost except the echo of `id`: the arm's identity is its `at` (the pack's own id was `<eid>@<at>`), and a write of a new `at` clears the old firing, so a firing read after a re-arm is always of the `at` shown beside it. A restart forgets the armed timers, as the engine's did (the pack arms them again at boot). There is no limit of any kind to the number of timers or to how late a firing may be; the peer's turn (`--nap-ms`) is the resolution.
+
 Tests: `tests/timers.rs` (a fake seat with an injected clock, the same rig as graphlink-fs).
