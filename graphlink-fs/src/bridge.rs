@@ -15,10 +15,12 @@ pub struct Bridge {
     /// the append acts made (`<path>:append:<n>` -> what they say about themselves): an act is delivered once
     acts: BTreeMap<String, (bool, String)>,
     seen: HashMap<String, Vec<(String, J)>>,
+    /// what a file read as, by path, with the size and mtime it had: a file whose size and mtime did not move is not read again (a large file is read once per change)
+    read: HashMap<String, ((u64, std::time::SystemTime), Vec<(String, J)>)>,
 }
 
 impl Bridge {
-    pub fn new(peer: Peer, ns: &str, root: PathBuf) -> Bridge { Bridge { peer, ns: ns.to_string(), root, files: BTreeMap::new(), acts: BTreeMap::new(), seen: HashMap::new() } }
+    pub fn new(peer: Peer, ns: &str, root: PathBuf) -> Bridge { Bridge { peer, ns: ns.to_string(), root, files: BTreeMap::new(), acts: BTreeMap::new(), seen: HashMap::new(), read: HashMap::new() } }
 
     pub fn tick(&mut self, _now: f64) -> Result<(), String> {
         let seen = self.peer.before();
@@ -94,13 +96,17 @@ impl Bridge {
             let mut props: Vec<(String, J)> = vec![];
             match std::fs::metadata(&path) {
                 Ok(m) => {
-                    props.push(("exists".into(), json!(true)));
-                    props.push(("size".into(), json!(m.len())));
-                    let mtime = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs_f64()).unwrap_or(0.0);
-                    props.push(("mtime".into(), json!(mtime)));
-                    match std::fs::read(&path).map(String::from_utf8) { Ok(Ok(text)) => props.push(("content".into(), json!(text))), Ok(Err(_)) => props.push(("error".into(), json!("not text"))), Err(e) => props.push(("error".into(), json!(e.to_string()))) }
+                    let stamp = (m.len(), m.modified().unwrap_or(std::time::UNIX_EPOCH));
+                    if let Some((_, p)) = self.read.get(rel).filter(|(was, _)| *was == stamp) { props = p.clone(); } else {
+                        props.push(("exists".into(), json!(true)));
+                        props.push(("size".into(), json!(m.len())));
+                        let mtime = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+                        props.push(("mtime".into(), json!(mtime)));
+                        match std::fs::read(&path).map(String::from_utf8) { Ok(Ok(text)) => props.push(("content".into(), json!(text))), Ok(Err(_)) => props.push(("error".into(), json!("not text"))), Err(e) => props.push(("error".into(), json!(e.to_string()))) }
+                        self.read.insert(rel.clone(), (stamp, props.clone()));
+                    }
                 }
-                Err(_) => props.push(("exists".into(), json!(false))),
+                Err(_) => { self.read.remove(rel); props.push(("exists".into(), json!(false))); }
             }
             nodes.push((format!("{}::File:{rel}", self.ns), props));
         }
