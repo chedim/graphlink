@@ -1,7 +1,7 @@
 //! A shared-memory transport for graphlink-core (docs/shared-memory.md: the control ring first). Two single-producer single-consumer rings live in one file that both processes
 //! map: one carries frames from the creator to the attacher, the other the way back. A frame is a 4-byte little-endian length and the frame's JSON bytes, which may wrap around
 //! the end of the ring. `recv` never waits; `send` queues what the ring cannot take yet on the sender and writes it as the reader makes room. No dependency: the mapping is
-//! the `shm_open`, `shm_unlink`, `mmap` and `munmap` calls of the C library, declared here (Unix only). A region is identified by a NAME (`/gl-...`, one slash, at most 31 bytes: the shortest limit among the systems), never a path: RAM only on Linux, no file to clean up, and the same name a Windows backend would give to a named mapping. Every length read from the region is untrusted: it is checked before it is used.
+//! the `shm_open`, `shm_unlink`, `mmap` and `munmap` calls of the C library, declared here (Unix only; on Android, which has no `shm_open`, a region is a file in the folder `GRAPHLINK_SHM_DIR` names, see `filebacked`). A region is identified by a NAME (`/gl-...`, one slash, at most 31 bytes: the shortest limit among the systems), never a path: RAM only on Linux, no file to clean up, and the same name a Windows backend would give to a named mapping. Every length read from the region is untrusted: it is checked before it is used.
 #![cfg(unix)]
 
 pub mod cells;
@@ -9,8 +9,12 @@ pub mod v2;
 
 use std::ffi::CString;
 use std::fs::File;
-use std::os::raw::{c_char, c_int, c_void};
-use std::os::unix::io::{AsRawFd, FromRawFd};
+#[cfg(not(target_os = "android"))]
+use std::os::raw::c_char;
+use std::os::raw::{c_int, c_void};
+#[cfg(not(target_os = "android"))]
+use std::os::unix::io::FromRawFd;
+use std::os::unix::io::AsRawFd;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use graphlink_core::frame::Frame;
@@ -19,24 +23,20 @@ use graphlink_core::transport::Transport;
 #[cfg_attr(target_os = "linux", link(name = "rt"))]
 extern "C" {
     // variadic in C (the mode is an optional third argument): Apple's arm64 passes variadic arguments differently, so it must be declared so
-    fn shm_open(name: *const c_char, oflag: c_int, ...) -> c_int;
-    fn shm_unlink(name: *const c_char) -> c_int;
+    #[cfg(not(target_os = "android"))] fn shm_open(name: *const c_char, oflag: c_int, ...) -> c_int;
+    #[cfg(not(target_os = "android"))] fn shm_unlink(name: *const c_char) -> c_int;
     fn mmap(addr: *mut c_void, len: usize, prot: c_int, flags: c_int, fd: c_int, off: i64) -> *mut c_void;
     fn munmap(addr: *mut c_void, len: usize) -> c_int;
 }
 const PROT_READ: c_int = 1;
 const PROT_WRITE: c_int = 2;
 const MAP_SHARED: c_int = 1;
-const O_RDONLY: c_int = 0;
-const O_RDWR: c_int = 2;
-#[cfg(any(target_os = "linux", target_os = "android"))]
-const O_CREAT: c_int = 0x40;
-#[cfg(any(target_os = "linux", target_os = "android"))]
-const O_EXCL: c_int = 0x80;
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-const O_CREAT: c_int = 0x200;   // macOS and the BSDs
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-const O_EXCL: c_int = 0x800;
+#[cfg(not(target_os = "android"))] const O_RDONLY: c_int = 0;
+#[cfg(not(target_os = "android"))] const O_RDWR: c_int = 2;
+#[cfg(target_os = "linux")] const O_CREAT: c_int = 0x40;
+#[cfg(target_os = "linux")] const O_EXCL: c_int = 0x80;
+#[cfg(not(any(target_os = "linux", target_os = "android")))] const O_CREAT: c_int = 0x200;   // macOS and the BSDs
+#[cfg(not(any(target_os = "linux", target_os = "android")))] const O_EXCL: c_int = 0x800;
 
 /// The longest region name: 31 bytes, the limit of macOS, so a name that works there works everywhere.
 const NAME_MAX: usize = 31;
@@ -50,10 +50,7 @@ fn check_name(name: &str) -> Result<CString, String> {
 /// Open a region by name; with `create_len` it is made (and sized), and fails when the name is taken. `writable` false opens it for reading only.
 pub(crate) fn open_region(name: &str, create_len: Option<usize>, writable: bool) -> Result<File, String> {
     let c = check_name(name)?;
-    let flags = match create_len { Some(_) => O_CREAT | O_EXCL | O_RDWR, None if writable => O_RDWR, None => O_RDONLY };
-    let fd = unsafe { shm_open(c.as_ptr(), flags, 0o600 as c_int) };
-    if fd < 0 { return Err(format!("cannot {} region {name}: {}", if create_len.is_some() { "create" } else { "open" }, std::io::Error::last_os_error())); }
-    let file = unsafe { File::from_raw_fd(fd) };
+    let file = region_open(&c, create_len.is_some(), writable).map_err(|e| format!("cannot {} region {name}: {e}", if create_len.is_some() { "create" } else { "open" }))?;
     if let Some(len) = create_len {
         if let Err(e) = file.set_len(len as u64) { unlink_region(name); return Err(format!("cannot size region {name}: {e}")); }
     }
@@ -64,12 +61,54 @@ pub(crate) fn open_region(name: &str, create_len: Option<usize>, writable: bool)
 /// caller owns: a live creator's region would lose its name (its mapped memory stays valid, but no one new can attach).
 pub fn remove_region(name: &str) -> Result<bool, String> {
     let c = check_name(name)?;
-    if unsafe { shm_unlink(c.as_ptr()) } == 0 { return Ok(true); }
-    let e = std::io::Error::last_os_error();
+    let e = match region_unlink(&c) { Ok(()) => return Ok(true), Err(e) => e };
     if e.kind() == std::io::ErrorKind::NotFound { Ok(false) } else { Err(format!("cannot remove region {name}: {e}")) }
 }
 
-pub(crate) fn unlink_region(name: &str) { if let Ok(c) = CString::new(name) { unsafe { shm_unlink(c.as_ptr()); } } }
+pub(crate) fn unlink_region(name: &str) { if let Ok(c) = CString::new(name) { let _ = region_unlink(&c); } }
+
+/// The system's named regions: `shm_open` and `shm_unlink` (RAM, nothing on disk).
+#[cfg(not(target_os = "android"))]
+fn region_open(name: &CString, create: bool, writable: bool) -> std::io::Result<File> {
+    let flags = if create { O_CREAT | O_EXCL | O_RDWR } else if writable { O_RDWR } else { O_RDONLY };
+    let fd = unsafe { shm_open(name.as_ptr(), flags, 0o600 as c_int) };
+    if fd < 0 { return Err(std::io::Error::last_os_error()); }
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+#[cfg(not(target_os = "android"))]
+fn region_unlink(name: &CString) -> std::io::Result<()> { if unsafe { shm_unlink(name.as_ptr()) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) } }
+
+/// Android has no `shm_open`: a region is a file in the folder the environment variable `GRAPHLINK_SHM_DIR` names, the app's own (its files folder, or a folder of it): the app sets it before it starts a graphlink program
+/// and every program of the device that shares regions gets the same value. There is no default: unset, a region cannot be made or opened, and the error says so.
+#[cfg(target_os = "android")]
+fn region_open(name: &CString, create: bool, writable: bool) -> std::io::Result<File> { filebacked::open(&filebacked::dir_from_env()?, name, create, writable) }
+#[cfg(target_os = "android")]
+fn region_unlink(name: &CString) -> std::io::Result<()> { filebacked::unlink(&filebacked::dir_from_env()?, name) }
+
+/// The file-backed regions (the Android backend; compiled on every Unix for its tests): the region `/gl-x` is the file `<dir>/gl-x`, mode 0600, made new (`create_new`: a taken name fails as `shm_open` with `O_EXCL` does)
+/// and sized by the caller; both processes map it `MAP_SHARED`, so it is the same memory. The file stays on disk (in the app's folder) until its creator drops it or `remove_region` is called.
+#[cfg(any(target_os = "android", test))]
+mod filebacked {
+    use std::ffi::CString;
+    use std::fs::{File, OpenOptions};
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::path::{Path, PathBuf};
+
+    pub fn dir_from_env() -> std::io::Result<PathBuf> {
+        match std::env::var_os("GRAPHLINK_SHM_DIR") {
+            Some(d) if !d.is_empty() => Ok(PathBuf::from(d)),
+            _ => Err(std::io::Error::new(std::io::ErrorKind::Other, "GRAPHLINK_SHM_DIR is not set (Android has no shm_open: name the app's folder for the regions)")),
+        }
+    }
+    /// `/gl-x` is `<dir>/gl-x` (the name was checked: one slash, at the start).
+    pub fn path(dir: &Path, name: &CString) -> PathBuf { dir.join(name.to_string_lossy().trim_start_matches('/')) }
+    pub fn open(dir: &Path, name: &CString, create: bool, writable: bool) -> std::io::Result<File> {
+        let mut o = OpenOptions::new();
+        if create { o.read(true).write(true).create_new(true).mode(0o600); } else { o.read(true).write(writable); }
+        o.open(path(dir, name))
+    }
+    pub fn unlink(dir: &Path, name: &CString) -> std::io::Result<()> { std::fs::remove_file(path(dir, name)) }
+}
 
 /// A region of zeros that is not a graphlink region, removed when this is dropped (for the tests of what attach refuses).
 #[doc(hidden)]
@@ -240,6 +279,41 @@ impl Drop for Shm {
         self.u32_at(if self.creator { H_CLOSED_CREATOR } else { H_CLOSED_ATTACHER }).store(1, Ordering::Release);
         unsafe { munmap(self.base as *mut c_void, self.len); }
         if let Some(n) = &self.name { unlink_region(n); }
+    }
+}
+
+#[cfg(test)]
+mod filebacked_tests {
+    use super::filebacked as fb;
+    use std::ffi::CString;
+    use std::io::{Read, Seek, SeekFrom, Write};
+
+    fn dir(tag: &str) -> std::path::PathBuf { let d = std::env::temp_dir().join(format!("gl-fb-{tag}-{}", std::process::id())); std::fs::create_dir_all(&d).unwrap(); d }
+
+    #[test]
+    fn a_region_is_the_file_of_its_name_in_the_folder_made_new_and_private() {
+        let d = dir("a"); let n = CString::new("/gl-x").unwrap();
+        assert_eq!(fb::path(&d, &n), d.join("gl-x"));
+        let mut f = fb::open(&d, &n, true, true).unwrap();
+        f.set_len(16).unwrap(); f.write_all(b"abcd").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(d.join("gl-x")).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(fb::open(&d, &n, true, true).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists, "a taken name fails, as O_EXCL does");
+        let mut g = fb::open(&d, &n, false, false).unwrap();
+        let mut b = [0u8; 4]; g.seek(SeekFrom::Start(0)).unwrap(); g.read_exact(&mut b).unwrap();
+        assert_eq!(&b, b"abcd", "the second open sees what the first wrote");
+        fb::unlink(&d, &n).unwrap();
+        assert_eq!(fb::open(&d, &n, false, false).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(fb::unlink(&d, &n).unwrap_err().kind(), std::io::ErrorKind::NotFound, "removing what is not there is NotFound, which remove_region answers as Ok(false)");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+    #[test]
+    fn the_folder_comes_from_the_environment_and_has_no_default() {
+        std::env::remove_var("GRAPHLINK_SHM_DIR");
+        assert!(fb::dir_from_env().unwrap_err().to_string().contains("GRAPHLINK_SHM_DIR"));
+        std::env::set_var("GRAPHLINK_SHM_DIR", "/x/y");
+        assert_eq!(fb::dir_from_env().unwrap(), std::path::PathBuf::from("/x/y"));
+        std::env::remove_var("GRAPHLINK_SHM_DIR");
     }
 }
 
