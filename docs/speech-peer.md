@@ -53,7 +53,7 @@ when it is ready; a `Say` deleted meanwhile never plays. `engine::Inline` is the
 ## The speaker
 
 The real `Player` (`aplay::Aplay`) writes a mono 16-bit wav to a file in the peer's own temporary directory and runs `aplay -q -D <--device> <file>`; it ends when `aplay` ends, `stop` kills that child (the one this peer started, by its pid) and removes the file. An `aplay` that exits with an error (the device is busy) makes the `Say` `failed`, with its words as the `reason`.
-`--aplay <path>` names the program (the owner's choice: no default), so the player is tested with a program that sleeps.
+`--aplay <path>` names the program (default `aplay`), so the player is tested with a program that sleeps.
 
 ## The command line
 
