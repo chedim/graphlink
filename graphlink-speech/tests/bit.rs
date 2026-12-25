@@ -5,6 +5,8 @@ use graphlink_speech::wav;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+/// One test at a time: a program written in one test thread and run in another can meet a fork of a third that still holds the file open for writing, and the exec then fails with "Text file busy" on Linux.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 fn scratch(name: &str) -> PathBuf { let d = std::env::temp_dir().join(format!("graphlink-speech-bit-{name}-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); std::fs::create_dir_all(&d).unwrap(); d }
 fn script(dir: &Path, body: &str) -> String {
     let p = dir.join("fake-espeak");
@@ -22,11 +24,13 @@ fn args(log: &Path) -> Vec<String> { std::fs::read_to_string(log).unwrap().lines
 
 #[test]
 fn bit_is_a_voice_of_the_engine() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     assert_eq!(Robot::new("espeak-ng").voices(), vec!["bit".to_string()]);
 }
 
 #[test]
 fn bit_speaks_the_wav_the_program_writes_with_its_rate_and_the_text_as_one_argument() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let d = scratch("wav");
     let (program, log) = fake(&d, &[0.0, 0.5, -0.5, 0.25], 22050);
     let a = Robot::new(&program).synth("boot ok.  \"err\" 0; $(x)", "bit", None, None).unwrap();
@@ -43,6 +47,7 @@ fn bit_speaks_the_wav_the_program_writes_with_its_rate_and_the_text_as_one_argum
 
 #[test]
 fn rate_and_pitch_scale_the_speed_and_the_pitch_the_voice_has() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let d = scratch("scale");
     let (program, log) = fake(&d, &[0.1; 8], 22050);
     let mut bit = Robot::new(&program);
@@ -64,6 +69,7 @@ fn rate_and_pitch_scale_the_speed_and_the_pitch_the_voice_has() {
 
 #[test]
 fn a_missing_program_a_failing_program_and_an_empty_speech_are_each_a_reason_naming_the_program() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let d = scratch("fail");
     let why = Robot::new("/no/such/espeak-ng").synth("boot ok.", "bit", None, None).unwrap_err();
     assert!(why.contains("/no/such/espeak-ng"), "{why}");
@@ -81,5 +87,6 @@ fn a_missing_program_a_failing_program_and_an_empty_speech_are_each_a_reason_nam
 
 #[test]
 fn another_voice_is_not_bits() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     assert!(Robot::new("espeak-ng").synth("hi", "memo", None, None).unwrap_err().contains("memo"));
 }

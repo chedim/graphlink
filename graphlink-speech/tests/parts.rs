@@ -44,6 +44,8 @@ fn a_wav_is_a_mono_sixteen_bit_file_and_a_sample_beyond_one_is_clipped() {
     assert_eq!((s(0), s(1), s(2), s(3)), (0, 16384, -32767, 32767));
 }
 
+/// One program-running test at a time: a script written in one test thread and run in another can meet a fork of a third that still holds the file open for writing, and the exec then fails with "Text file busy" on Linux.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 fn script(dir: &std::path::Path, body: &str) -> String {
     use std::os::unix::fs::PermissionsExt;
     let p = dir.join("fake-aplay");
@@ -55,6 +57,7 @@ fn scratch(name: &str) -> std::path::PathBuf { let d = std::env::temp_dir().join
 
 #[test]
 fn the_real_player_runs_aplay_on_a_wav_ends_when_it_ends_and_stop_kills_only_its_child() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let d = scratch("player");
     let log = d.join("args");
     let quick = script(&d, &format!("echo \"$@\" > {}", log.display()));
@@ -80,6 +83,7 @@ fn the_real_player_runs_aplay_on_a_wav_ends_when_it_ends_and_stop_kills_only_its
 
 #[test]
 fn a_player_whose_aplay_fails_says_why_after_it_ends() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let d = scratch("fails");
     let busy = script(&d, "echo 'audio open error: Device or resource busy' >&2; exit 1");
     let mut p = Aplay::new(&busy, "plughw:1,0", d.join("tmp")).unwrap();
