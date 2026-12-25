@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # PREVIEW, scratch, not product. The face over a LIVE 3D graph on tty1: the layout settles for a few seconds then rests, a finger drags
-# the camera (a drag of d px turns by a = d * 0.01 rad, two fingers zoom), a status bar on top, the views strip at the bottom, the subtitle
+# the camera (a drag of d px turns by a = d * 0.01 rad, two fingers zoom), a status bar on top, the subtitle
 # line shows /home/chedim/face/subtitle.txt. Sensors as in sensor_player.py (accelerometer turns the console, the light sensor dims).
 # Every constant below is a PROPOSAL, not approved (docs/console-face.md). The camera/layout/projection copy cliffvm's field_view.c1f.
 import os, sys, time, json, math, random, struct, fcntl, threading
@@ -45,7 +45,6 @@ PAR_FLIP = 1.0          # the sign of the parallax: -1.0 reverses it (the direct
 PALETTE = ['76,155,232', '240,140,60', '90,190,120', '200,100,200', '230,200,70', '90,200,210',
            '225,95,95', '150,150,240', '170,120,80', '140,200,60', '240,150,190', '120,120,120']   # field_view.c1f: the twelfth serves every class after the eleventh
 SLOTS = [1, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15]            # console colour slots reprogrammed for the 12; 0 black, 2 green, 3 amber, 10 bright green stay for the face and the bar
-TABS = ['Now', 'Field']        # the shell's tabs in its order (Nav order: now 5, field 20); Now is the home and is the face here
 TOUCH_NAME = 'NVTK0603:00 0603:F001'
 WIFI = 'wlp1s0'; PS = '/sys/class/power_supply'
 def log(*a): print(*a, flush=True)
@@ -181,7 +180,7 @@ def turn(dx, dy):                                   # a drag of (dx, dy) px
     cam['rx'], cam['ry'], cam['rz'] = nx, ny, mz
 def zoomby(r): cam['zoom'] = max(ZMIN, min(ZMAX, cam['zoom'] * r))
 
-# ---------- the screen: row 0 the status bar, rows 1..rows-3 the canvas, rows-3 the subtitle, rows-1 the views strip
+# ---------- the screen: row 0 the status bar, rows 1..rows-3 the canvas, rows-3 the subtitle (the mic button floats over the bottom left, mute.py)
 SGR = {1: '\033[2;32m', 2: '\033[32m', 3: '\033[1;32m', 4: '\033[32m', 5: '\033[33m', 6: '\033[7;32m', 7: '\033[2;33m', 8: '\033[92m', 9: '\033[1;97m'}
 S = {'kind': None, 'cols': 0, 'rows': 0, 'faces': None, 'rot': 0, 'scale': 1.0, 'dark': False, 'bar': ([], [])}
 FACES = json.load(open(D + '/faces2.json'))
@@ -467,6 +466,9 @@ def toast_tick(tm):
         if step == 0: T['text'] = None
         return True
     return False
+def mute_overlay(g):
+    """the mic button floats over everything else (docs/console-face.md 5f); drawn last"""
+    mute.draw(g[0], g[1], S['cols'], S['rows'], MIC['muted']); return g
 def toast_overlay(g):
     ch, st = g; T = TOAST
     if T['text'] is None or T['step'] not in (1, 2): return g
@@ -760,7 +762,7 @@ def sgr(sv):
     return ('\033[%s3%dm' % ('2;' if dim else '', c)) if c < 8 else '\033[9%dm' % (c - 8)
 def grid(): return [[' '] * S['cols'] for _ in range(S['rows'])], [[0] * S['cols'] for _ in range(S['rows'])]
 def build_bg(sub):
-    """The layer that does not change with the face: graph, status bar, subtitle, views strip (rebuilt only when one of them moves)."""
+    """The layer that does not change with the face: graph, status bar, subtitle (rebuilt only when one of them moves)."""
     cols, rows = S['cols'], S['rows']
     ch, st = grid()
     def put(x, y, c, s):
@@ -794,12 +796,6 @@ def build_bg(sub):
         x -= len(t)
         for k, c in enumerate(t): ch[0][x + k] = c; st[0][x + k] = 5 if w else (3 if k >= 0 and t[:1].isdigit() else 1)
         x -= 4
-    w = cols // len(TABS); S['tabs'] = []
-    for t, name in enumerate(TABS):
-        a = t*w; txt = (' ' + name + ' ').center(w)
-        for k, c in enumerate(txt): ch[rows-1][a+k] = c; st[rows-1][a+k] = 6 if t == 0 else 1
-        S['tabs'].append((a, a+w, name))
-    mute.draw(ch, st, cols, rows, MIC['muted'])
     S['bg'] = (ch, st); S['pr'] = pr; S['ec'] = ec
 def face_ops(f):
     """A face frame as slice writes, built once per frame: (y, x, chars, style) rows, opaque between the first and last mark of a row."""
@@ -901,10 +897,7 @@ def touch_thread():
                             if abs(u-a) + abs(v-b) <= DRAG_PX and time.time() - t_down.get(slot, 0) < 0.5 and len(fing) == 0:
                                 row = int(v // CELL_H); col = int(u // CELL_W)
                                 touch_tap(u, v)
-                                if row >= S['rows'] - 1:
-                                    for a0, a1, nm in S.get('tabs', []):
-                                        if a0 <= col < a1: log('tap tab', nm)
-                                else: log('tap', col, row)
+                                log('tap', col, row)
                         prev.pop(slot, None); pdist = None
                     else: fing[slot] = fing.get(slot, [0, 0]); t_down[slot] = time.time()
                 elif code == 0x35: fing.setdefault(slot, [0, 0])[0] = val - x0
@@ -1206,8 +1199,8 @@ while True:
         if was != MOOD['on']: lastf = -1; MOOD['changed'] = True
         if S['dirty'] or tt or ap or (MOOD['changed'] if mo else fi != lastf):
             if S['dirty'] or 'bg' not in S: S['dirty'] = False; build_bg(poke_sub(tm, sub))
-            if mo and MOOD['rows'] is not None: MOOD['changed'] = False; nb = draw(*toast_overlay(act_overlay(GAG.overlay(mood_grid(), tm))))
-            else: lastf = fi; nb = draw(*toast_overlay(act_overlay(frame_grid(fq[fi]))))
+            if mo and MOOD['rows'] is not None: MOOD['changed'] = False; nb = draw(*mute_overlay(toast_overlay(act_overlay(GAG.overlay(mood_grid(), tm)))))
+            else: lastf = fi; nb = draw(*mute_overlay(toast_overlay(act_overlay(frame_grid(fq[fi])))))
             st_ms.append((time.monotonic() - t0) * 1000); st_b.append(nb)
         st_ticks += 1
     nxt += PERIOD; d = nxt - time.monotonic()

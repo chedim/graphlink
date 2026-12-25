@@ -1,22 +1,54 @@
-# The mic button of the face (docs/console-face.md 5f "The microphone button"): drawn in the bottom left corner, muted unless a fresh mic.json says it listens, and a tap inside its box.
-# Run: python3 test_mute.py (from this folder)
-import json, os, tempfile, time, unittest
+# The mic button of the face (docs/console-face.md 5f "The microphone button"): a bordered, padded box with a microphone icon that floats over the graph at the bottom left, muted unless a fresh mic.json
+# says it listens; the whole box is the tap area. Run: python3 test_mute.py (from this folder)
+import json, os, tempfile, unittest
 import mute
 
 COLS, ROWS, CW, CH = 100, 40, 8, 16
-def blank(): return [[' '] * COLS for _ in range(ROWS)], [[0] * COLS for _ in range(ROWS)]
-def row(ch, y): return ''.join(ch[y])
+def canvas(c='.'): return [[c] * COLS for _ in range(ROWS)], [[0] * COLS for _ in range(ROWS)]
+def box_rows(ch):
+    x0, y0, w, h = mute.box(COLS, ROWS)
+    return [''.join(ch[y][x0:x0 + w]) for y in range(y0, y0 + h)]
 
 class Mute(unittest.TestCase):
-    def test_the_button_is_drawn_bottom_left_in_the_row_above_the_views_strip(self):
-        ch, st = blank(); mute.draw(ch, st, COLS, ROWS, True)
-        self.assertEqual(row(ch, ROWS - 2).strip(), '[ mic: muted ]')
-        self.assertTrue(row(ch, ROWS - 2).startswith(' [ mic: muted ]'), 'one cell from the left edge')
-        self.assertEqual(sum(1 for y in range(ROWS) if y != ROWS - 2 and row(ch, y).strip()), 0, 'nothing else is drawn')
+    def test_the_box_has_a_border_and_at_least_one_padded_row_above_and_below_the_icon(self):
+        ch, st = canvas(' '); mute.draw(ch, st, COLS, ROWS, True)
+        rows = box_rows(ch); w = len(rows[0])
+        self.assertEqual(rows[0], mute.BORDER[0] + mute.BORDER[1] * (w - 2) + mute.BORDER[0], 'the top border')
+        self.assertEqual(rows[-1], rows[0], 'the bottom border')
+        self.assertTrue(all(r[0] == mute.BORDER[2] and r[-1] == mute.BORDER[2] for r in rows[1:-1]), 'the sides')
+        self.assertGreaterEqual(mute.PAD_ROWS, 1)
+        for r in rows[1:1 + mute.PAD_ROWS] + rows[-1 - mute.PAD_ROWS:-1]: self.assertEqual(r.strip(mute.BORDER[2]).strip(), '', 'the padding rows are blank')
+        self.assertGreaterEqual(len(rows), 2 + 2 * mute.PAD_ROWS + len(mute.LISTENING))
 
-    def test_a_listening_microphone_says_so(self):
-        ch, st = blank(); mute.draw(ch, st, COLS, ROWS, False)
-        self.assertEqual(row(ch, ROWS - 2).strip(), '[ mic: listening ]')
+    def test_the_box_floats_at_the_margins_over_what_is_under_it_and_touches_nothing_else(self):
+        ch, st = canvas('#'); mute.draw(ch, st, COLS, ROWS, True)
+        x0, y0, w, h = mute.box(COLS, ROWS)
+        self.assertEqual((x0, y0 + h), (mute.MARGIN_COLS, ROWS - mute.MARGIN_ROWS), 'the margins from the left edge and the bottom')
+        for y in range(ROWS):
+            for x in range(COLS):
+                inside = x0 <= x < x0 + w and y0 <= y < y0 + h
+                if not inside: self.assertEqual(ch[y][x], '#', 'nothing is drawn outside the box (%d,%d)' % (x, y))
+        self.assertNotIn('#', ''.join(box_rows(ch)), 'the box is opaque: the graph does not show through its padding')
+
+    def test_the_two_icons_differ_and_have_the_same_size(self):
+        a, b = canvas(' '), canvas(' ')
+        mute.draw(*a, COLS, ROWS, True); mute.draw(*b, COLS, ROWS, False)
+        self.assertNotEqual(box_rows(a[0]), box_rows(b[0]))
+        self.assertEqual(len(box_rows(a[0])), len(box_rows(b[0])))
+        self.assertTrue(any('X' in r for r in box_rows(a[0])) and not any('X' in r for r in box_rows(b[0])))
+
+    def test_the_hit_area_is_the_whole_box_and_nothing_more(self):
+        x0, y0, w, h = mute.box(COLS, ROWS)
+        hit = lambda x, y: mute.hit(x * CW + 1, y * CH + 1, COLS, ROWS, CW, CH)
+        for y in range(y0, y0 + h):
+            for x in range(x0, x0 + w): self.assertTrue(hit(x, y), 'inside the box (%d,%d): border and padding count' % (x, y))
+        self.assertFalse(hit(x0 - 1, y0 + 1) or hit(x0 + w, y0 + 1) or hit(x0 + 1, y0 - 1) or hit(x0 + 1, y0 + h), 'one cell outside on each side')
+        self.assertFalse(hit(COLS // 2, ROWS // 2), 'the middle of the screen')
+        self.assertTrue(mute.hit(x0 * CW, y0 * CH, COLS, ROWS, CW, CH) and not mute.hit((x0 + w) * CW, y0 * CH, COLS, ROWS, CW, CH), 'the edges in pixels')
+
+    def test_a_finger_can_land_on_it_at_the_real_cell_size(self):
+        x0, y0, w, h = mute.box(COLS, ROWS)
+        self.assertGreaterEqual(w * CW, 64); self.assertGreaterEqual(h * CH, 96)   # proposal: about a fingertip at the Legion Go's density; the number is a reading, not a rule
 
     def test_the_state_is_muted_unless_a_fresh_file_says_it_listens(self):
         d = tempfile.mkdtemp(); p = os.path.join(d, 'mic.json'); now = 1000.0
@@ -26,18 +58,5 @@ class Mute(unittest.TestCase):
         open(p, 'w').write(json.dumps({'muted': False, 'at': now - 600})); self.assertTrue(mute.read_muted(p, now), 'an old file: muted')
         open(p, 'w').write(json.dumps({'muted': True, 'at': now - 1})); self.assertTrue(mute.read_muted(p, now))
         open(p, 'w').write(json.dumps({'muted': 'no', 'at': now - 1})); self.assertTrue(mute.read_muted(p, now), 'only a real false is listening')
-
-    def test_the_hit_box_is_the_label_and_a_cell_round_it_in_the_bottom_left(self):
-        hit = lambda x, y: mute.hit(x * CW + 1, y * CH + 1, COLS, ROWS, CW, CH)
-        self.assertTrue(hit(1, ROWS - 2) and hit(10, ROWS - 2), 'on the label')
-        self.assertTrue(hit(0, ROWS - 2), 'the margin')
-        self.assertTrue(hit(5, ROWS - 3), 'the margin above')
-        self.assertFalse(hit(40, ROWS - 2), 'far to the right')
-        self.assertFalse(hit(5, 10), 'the middle of the screen')
-
-    def test_the_hit_box_is_as_wide_as_the_longer_label(self):
-        edge = len(mute.LISTENING) + 1
-        self.assertTrue(mute.hit(edge * CW + 1, (ROWS - 2) * CH + 1, COLS, ROWS, CW, CH))
-        self.assertFalse(mute.hit((edge + 3) * CW, (ROWS - 2) * CH + 1, COLS, ROWS, CW, CH))
 
 if __name__ == '__main__': unittest.main()
