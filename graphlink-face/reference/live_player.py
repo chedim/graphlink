@@ -191,7 +191,7 @@ FACES = json.load(open(D + '/faces2.json'))
 import faceparam
 import headrender
 import gag
-import battery, rear, voice, cue, flip, mute, plug
+import battery, rear, voice, cue, flip, mute, plug, bored
 # ---- THE HEAD TURN: after a long time without a touch, the whole head (a 3D ellipsoid carrying the same face: headrender.py) turns toward the graph's strongest recent activity ----
 IDLE_TURN_S = 5.0        # OPERATOR'S CHOICE (2026-12-24): 5 s for now, for testing; they chose 60 s earlier: put it back to 60 when they say
 HEAD_MAX_YAW = 35.0      # proposal: degrees, the head's largest turn to the side
@@ -431,10 +431,13 @@ def poke_tick(tm):
     if bl != P.get('bl'): P['bl'] = bl; ch = True
     cl = CUES.line(tm)                                                 # a cue's line (5j), while the cue lasts
     if cl != P.get('cl'): P['cl'] = cl; ch = True
+    bo = BORED.line(tm)                                                # a bored activity's line (5v), while it lasts
+    if bo != P.get('bo'): P['bo'] = bo; ch = True
     return ch
 def poke_sub(tm, sub):
     if tm < POKE['until']: S['subst'] = 1; return POKE['line']
     if POKE.get('cl'): S['subst'] = 1; return POKE['cl']                          # a cue's line
+    if POKE.get('bo'): S['subst'] = 1; return POKE['bo']                         # a bored activity's line
     if POKE.get('bl'): S['subst'] = 1; return POKE['bl']                         # the poke line is dim, the real subtitle stays in its file
     if ROLL['line'] is not None: S['subst'] = 1; return ROLL['line']                    # after a flip the character says what it felt
     S['subst'] = 3; return sub
@@ -582,6 +585,8 @@ def mood_face_rows(pose, hq=(0.0, 0.0), sw=(0.0, 0.0), rq=0, back=False):
       except Exception:
           if not rq: raise                                         # not the roll: as before
           roll_fail('the rolled head'); rows = HEAD['r'][key].render(pose, hq[0], hq[1], swing=sw[0], tm=sw[1])
+    pr = BORED.prop(time.monotonic())
+    if pr: rows = bored.draw_prop(rows, *pr)                         # the prop of a bored activity (5v), beside the head
     if HEAD_TEST:
         HEAD['ms'].append((time.perf_counter() - t0) * 1000)
         if time.monotonic() - HEAD['log'] >= 2.0 and HEAD['ms']:
@@ -596,6 +601,7 @@ BAT = battery.Battery(); BAT_FILE = os.environ.get('FACE_BATTERY_FILE'); BAT_POL
 BATS = {'rd': None, 'chk': -9.0, 'name': None}
 MUTE_FILE = os.environ.get('FACE_MUTE_FILE', D + '/mute')       # a file there silences every cue's sound (docs/console-face.md 5j); the animation and the line still show
 SPK = voice.Speaker(mute=MUTE_FILE)                             # off unless FACE_SOUND=1 in the environment; one wav at a time through aplay (the system's volume)
+BORED = bored.Bored(); QUIET = bored.Quiet(); OWN_CUE = [None]; QUIET_EXT = [0.0]     # the bored activities and the player's own cues (docs/console-face.md 5v): the time of the player's last own cue and of the last cue from outside
 CUES = cue.Cues(); CUE_FILE = os.environ.get('FACE_CUE_FILE', IN + '/cue.json'); CUE_POLL = 0.25   # the seat's cue (Face:main.cue -> face/cue.json, 5j) read this often (s); CUE_SQ = the squash of the cue in play
 CS = {'name': None, 'chk': -9.0}; CUE_SQ = [1.0]
 def cue_tick(tm):
@@ -603,8 +609,8 @@ def cue_tick(tm):
     v = boops_voice()
     if v != CS['name']:
         CS['name'] = v
-        try: CUES.configure((json.load(open(faceparam.CHAR_FILE)).get(v) or {}).get('cues'))
-        except Exception: CUES.configure(None)
+        try: rec = json.load(open(faceparam.CHAR_FILE)).get(v) or {}; CUES.configure(rec.get('cues')); BORED.configure(rec.get('bored'))
+        except Exception: CUES.configure(None); BORED.configure(None)
     if tm - CS['chk'] >= CUE_POLL:
         CS['chk'] = tm
         try: txt = open(CUE_FILE).read()
@@ -614,16 +620,25 @@ def cue_tick(tm):
     if CUES.cur is not CS.get('cur'):
         CS['cur'] = CUES.cur
         if CUES.cur: log('cue', CUES.cur['name'])
-    for e in CUES.pop_events(): SPK.play_recipe(e)
+        if CUES.cur and CUES.cur['t0'] != OWN_CUE[0]: QUIET_EXT[0] = CUES.cur['t0']        # a cue from outside ends the quiet; the player's own do not
+    for e in CUES.pop_events() + BORED.pop_events(): SPK.play_recipe(e)
 PLUG = plug.Plug(); HELD = plug.Held(); PLUGS = {'chk': -9.0}; PLUG_POLL = 1.0     # the power cues (docs/console-face.md 5j): the charger and the charge read this often (s)
 def plug_tick(tm):
-    """the cues of a change of the charger or the charge (plugged, unplugged, low_battery) played on the head shown, for every character; Butters' own battery reactions are left to him, a head turned away holds the cue"""
-    names = []
+    """the player's own cues played on the head shown, for every character: a change of the charger or the charge (plugged, unplugged, low_battery), `startup` at the start and `idle` after a long quiet; Butters' own battery reactions are left to him, a head turned away holds the cue"""
+    names = QUIET.poll(tm, quiet_s(tm))
     if tm - PLUGS['chk'] >= PLUG_POLL:
         PLUGS['chk'] = tm; skip = plug.skip_for_battery(BAT.state) if BAT.on else ()
-        names = [n for n in PLUG.poll() if n not in skip]
+        names += [n for n in PLUG.poll() if n not in skip]
     n = HELD.take(names, MUTE_TURN[0] <= 0.0)
-    if n: CUES.play(n, tm)                                      # (cue_tick logs a cue that starts)
+    if n: OWN_CUE[0] = tm; CUES.play(n, tm)                    # (cue_tick logs a cue that starts)
+def quiet_s(tm):
+    """s since the last touch, tap, poke, boop or cue from outside (or the player's start); 0 while a finger is down. The graph's activity does not count: the head watching it is what gets boring"""
+    if TOUCH['down']: return 0.0
+    return tm - max(TOUCH['up_t'], TOUCH['tap_t'], POKE['last'], POKE['boop_t'], QUIET_EXT[0], HEAD['t0'])
+def bored_tick(tm):
+    """a bored activity (bored.py) starts when the head has been quiet and nothing else owns the face, and ends at once when something does"""
+    owned = bool(CUES.look(tm) or CUES.line(tm) or tm < POKE['until'] or POKE.get('cl') or GAG.active or BAT.state != 'fine' or MIC['muted'] or MUTE_TURN[0] > 0.0 or os.path.exists(MUTE_FILE) or ROLL['line'] is not None)
+    BORED.tick(tm, quiet_s(tm), owned, time.localtime().tm_hour)
 def bat_tick(tm):
     """the character's battery data (only `battery: "butters"` reacts), the battery read once a second (never when the character does not react), and the state machine"""
     B = BATS
@@ -659,7 +674,7 @@ def bat_rows(pose, hq, sw, rq, tm):
 def mood_tick(tm):
     """True when the mood face is on. Eases the pose, the look, the blink, the colour; re-renders the face only when its quantised pose changed."""
     global EASE_T
-    M = MOOD; char_tick(tm); GAG.tick(tm); cue_tick(tm); plug_tick(tm); flip_tick(tm)
+    M = MOOD; char_tick(tm); GAG.tick(tm); cue_tick(tm); plug_tick(tm); bored_tick(tm); flip_tick(tm)
     if tm - M['read'] >= MOOD_POLL: M['read'] = tm; mood_read(tm)
     t = M['tgt']
     tg = touch_gaze(tm); pk = poke_look(tm); ag = act_gaze(tm, tg, pk)
@@ -688,10 +703,10 @@ def mood_tick(tm):
     pose = (round(q(eyes, .04), 3), round(q(M['lh'], .1), 2), round(q(M['lv'], .1), 2), round(q(min(1.0, cur[1] + TOUCH_STARTLE * tg['k'] + ROLL_STARTLE * ROLL['fall']), .1), 2), round(q(cur[2], .1), 2), round(q(cur[3] * (1 - pk['flat']), .1), 2), round(q(cur[4] * (1 - pk['flat']), .08), 2), round(q(pk['cross'], .1), 2))
     hq = head_tick(tm); sw = swing_tick(tm); rq = ROLL['hq']
     mdt = min(0.25, tm - MUTE_T[0]) if MUTE_T[0] else PERIOD; MUTE_T[0] = tm; MUTE_TURN[0] = rear.mute_turn(MUTE_TURN[0], MIC['muted'], mdt)
-    bat_tick(tm); bl = BAT.look(tm); bk = (BAT.key(tm), FLIP.key(), round(MUTE_TURN[0] * 20))
+    bat_tick(tm); bl = BAT.look(tm); bk = (BAT.key(tm), FLIP.key(), round(MUTE_TURN[0] * 20), BORED.prop(tm))
     if bl:                                                         # complaining: the eye squints, the mouth opens, the head shakes
         pose = (round(pose[0] * bl['eyes'], 3),) + pose[1:6] + (max(pose[6], bl['mopen']),) + pose[7:]; st = headrender.ANGLE_STEP; hq = (round((HEAD['yaw'] + bl['shake']) / st) * st, hq[1])
-    cl = CUES.look(tm); CUE_SQ[0] = cl.get('squash', 1.0) if cl else 1.0; ck = None
+    cl = CUES.look(tm) or BORED.look(tm); CUE_SQ[0] = cl.get('squash', 1.0) if cl else 1.0; ck = None
     if cl:                                                         # a cue's animation: offsets of the eyes, the look, the mouth, the head's turn and the squash (cue.anim_at)
         clamp = lambda x: max(-1.0, min(1.0, x)); st = headrender.ANGLE_STEP
         pose = (round(round(min(1.0, max(pose[0] * cl.get('eyes', 1.0), cl.get('eyes_min', 0.0))) / .04) * .04, 3), round(clamp(pose[1] + cl.get('lh', 0.0)), 1), round(clamp(pose[2] + cl.get('lv', 0.0)), 1)) + pose[3:6] + (max(pose[6], round(cl.get('mopen', 0.0), 1)),) + pose[7:]

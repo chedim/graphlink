@@ -2,9 +2,10 @@
 # Pure logic: no I/O but the reading of the text it is handed. Every number is a PROPOSAL, not approved.
 import json, math
 CUE_NAMES = ("startup", "notify", "done", "error", "question", "thinking", "plugged", "unplugged", "low_battery", "idle")
-ANIMS = {"nod": 600, "shake": 700, "tilt": 900, "bounce": 500, "blink": 400, "squash": 500, "spin-eyes": 1200, "shiver": 600, "pop": 400}      # name -> the default length, ms
+ANIMS = {"nod": 600, "shake": 700, "tilt": 900, "bounce": 500, "blink": 400, "squash": 500, "spin-eyes": 1200, "shiver": 600, "pop": 400, "dance": 2400}      # name -> the default length, ms
 KINDS = ("beep", "chirp", "noise", "tone", "formant", "seq", "builtin")
 WAVES = ("square", "sine", "triangle"); BANDS = ("low", "band", "high"); ENVS = ("decay", "swell", "flat"); VOICES = ("bell", "hoot", "whistle"); VOWELS = ("m", "e", "o", "w", "a", "i", "u"); BUILTINS = ("meow", "flat", "zap", "done")
+DANCE_HZ, DANCE_YAW_DEG, DANCE_PITCH_DEG = 1.5, 6.0, 3.0   # proposal: the dance's sways a second, its sway of the head (degrees of yaw) and its bounce (degrees of pitch)
 HZ_LO, HZ_HI = 20, 7999          # a frequency the synth can make (its sample rate is 16,000: below half of it)
 CUE_GAP_S = 2.0                  # proposal: a cue that arrives sooner than this after the last one played is dropped
 MIN_LINE_S = 2.0                 # proposal: a cue's line is shown at least this long
@@ -92,6 +93,7 @@ def anim_at(name, t, ms=None):
     ms = ANIMS[name] if ms is None else ms; T = ms / 1000.0
     if t < 0 or t >= T: return None
     u = t / T; pi = math.pi
+    if name == "dance": w = _s(2 * pi * DANCE_HZ * t); return {"yaw": DANCE_YAW_DEG * w, "pitch": DANCE_PITCH_DEG * abs(w)}
     if name == "nod": return {"pitch": -12.0 * _s(pi * u)}
     if name == "shake": return {"yaw": 14.0 * _s(2 * pi * 3 * u) * (1.0 - u)}
     if name == "tilt": s = min(1.0, 2.2 * _s(pi * u)); return {"yaw": 10.0 * s, "pitch": -6.0 * s}

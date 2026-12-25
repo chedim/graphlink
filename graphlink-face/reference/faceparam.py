@@ -104,7 +104,7 @@ SPARKLE_PTS = ()      # proposal (gem): twinkles at these points (u, v, phase 0.
 SPARKLE_PERIOD_S = 2.4   # proposal: seconds a twinkle takes to come round again
 CHAR_FILE = os.environ.get('FACE_CHARACTERS', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'characters.json'))   # (the env override is for test runs only)
 _BASE = {k: v for k, v in dict(globals()).items() if k.isupper() and k not in ('RAMP', 'CHAR_FILE')}   # the vulcan: what every other character overrides
-DATA_KEYS = ('cues', 'flip_lines', 'boops', 'roll_lines', 'battery', 'meow_lines', 'chomp_lines', 'done_line', 'rear')    # the keys of a characters.json entry that are the player's data, not renderer constants (a character's poke lines, BOOPS.md; cues: docs/console-face.md 5j; flip_lines: Bit's bit-flip)
+DATA_KEYS = ('cues', 'flip_lines', 'boops', 'roll_lines', 'battery', 'meow_lines', 'chomp_lines', 'done_line', 'rear', 'bored')    # the keys of a characters.json entry that are the player's data, not renderer constants (a character's poke lines, BOOPS.md; cues: docs/console-face.md 5j; flip_lines: Bit's bit-flip)
 ACC0 = 0xE000    # an accent cell is the ramp character shifted into this private range: the player prints the ramp character in the accent colour
 def ridx(ch): return ord(ch) - ACC0 if ord(ch) >= ACC0 else RAMP.index(ch)
 def rch(i, acc): return chr(ACC0 + i) if acc else RAMP[i]

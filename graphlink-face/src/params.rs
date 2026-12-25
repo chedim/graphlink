@@ -3,7 +3,7 @@
 use serde_json::{Map, Value};
 
 /// The keys of a characters.json entry that are the player's data, not renderer constants (the reference's `DATA_KEYS`).
-const DATA_KEYS: [&str; 9] = ["cues", "flip_lines", "boops", "roll_lines", "battery", "meow_lines", "chomp_lines", "done_line", "rear"];
+const DATA_KEYS: [&str; 10] = ["cues", "flip_lines", "boops", "roll_lines", "battery", "meow_lines", "chomp_lines", "done_line", "rear", "bored"];
 /// The constants of features not ported yet: a character must leave them at the default.
 const NOT_YET: [&str; 38] = [
     "SQUARENESS", "WOOL", "BITE", "RIM", "FACET_SEEDS", "BEAK", "BEAK_X", "TUFTS", "PATCH", "CROWN_V", "MANTLE_SPOTS", "EAR_POINT", "EAR_BLUNT", "EAR_INNER", "EYE_SLANT", "EYE_ARCH", "EYE_DROOP", "EYE_SHAPE", "SLIT_HALF", "EYE_LID", "MISSING_EYE", "MOUTH_DOUBLE",

@@ -83,6 +83,12 @@
   }
  },
  "tux": {
+  "bored": [
+   {"name": "Waddle", "every_s": 1800, "steps": [{"anim": {"name": "tilt", "ms": 700}, "line": "Waddle waddle."}, {"anim": {"name": "tilt", "ms": 700}}, {"anim": {"name": "tilt", "ms": 700}}, {"anim": {"name": "tilt", "ms": 700}}]},
+   {"name": "Fishing", "prop": "rod", "steps": [{"anim": {"name": "nod", "ms": 2000}, "line": "Casting a line."}, {"anim": {"name": "nod", "ms": 2400}, "line": "Waiting..."}, {"anim": {"name": "pop"}, "line": "Got one! (A small one.)"}]},
+   {"name": "Belly slide", "steps": [{"anim": {"name": "bounce", "ms": 900}, "line": "Wheee!"}, {"anim": {"name": "squash"}, "line": "...on my belly."}]},
+   {"name": "Dance", "prop": "note", "steps": [{"anim": {"name": "dance", "ms": 2400}, "line": "Happy feet!"}, {"anim": {"name": "dance", "ms": 2400}}, {"anim": {"name": "bounce"}, "line": "Happy feet!"}]}
+  ],
   "HEAD_A": 0.56,
   "HEAD_B": 0.64,
   "HEAD_CY": 0.0,
@@ -486,6 +492,12 @@
   }
  },
  "baby": {
+  "bored": [
+   {"name": "Peekaboo", "prop": "hands", "after_s": 1800, "every_s": 3600, "steps": [{"anim": {"name": "blink", "ms": 1200}, "line": "Where did it go?"}, {"anim": {"name": "pop"}, "line": "Peekaboo!"}]},
+   {"name": "Dance", "prop": "note", "steps": [{"anim": {"name": "dance", "ms": 2400}, "line": "la la la"}, {"anim": {"name": "dance", "ms": 2400}}, {"anim": {"name": "bounce"}, "line": "Ta-da!"}]},
+   {"name": "Storybook", "prop": "book", "steps": [{"anim": {"name": "nod", "ms": 2000}, "line": "Once upon a time..."}, {"anim": {"name": "tilt", "ms": 2400}, "line": "...a very small bear."}, {"anim": {"name": "blink"}, "line": "The end."}]},
+   {"name": "Bubbles", "prop": "bubble", "steps": [{"anim": {"name": "bounce", "ms": 900}, "line": "Bubble!"}, {"anim": {"name": "pop"}, "line": "Pop!"}, {"anim": {"name": "bounce"}, "line": "Another bubble!"}]}
+  ],
   "HEAD_A": 0.58,
   "HEAD_B": 0.55,
   "HEAD_CY": 0.03,
@@ -818,6 +830,12 @@
   }
  },
  "babytux": {
+  "bored": [
+   {"name": "Dawn peeps", "prop": "note", "every_s": 3600, "hours": [[6, 9]], "steps": [{"anim": {"name": "bounce", "ms": 1500}, "line": "Peep peep peep!"}, {"anim": {"name": "bounce"}}]},
+   {"name": "Worm hunt", "steps": [{"anim": {"name": "nod"}, "line": "Peck peck."}, {"anim": {"name": "nod"}, "line": "Peck peck peck."}, {"anim": {"name": "pop"}, "line": "Got it! (Imaginary.)"}]},
+   {"name": "Fluff dance", "prop": "note", "steps": [{"anim": {"name": "dance", "ms": 2400}, "line": "Peep peep, peep peep."}, {"anim": {"name": "shiver"}, "line": "*fluffs up*"}]},
+   {"name": "Egg hat", "prop": "egg", "steps": [{"anim": {"name": "tilt", "ms": 2400}, "line": "Trying on the old shell."}, {"anim": {"name": "pop"}, "line": "Very fashionable."}]}
+  ],
   "HEAD_A": 0.58,
   "HEAD_B": 0.55,
   "HEAD_CY": 0.02,
@@ -1312,6 +1330,12 @@
   }
  },
  "cossack": {
+  "bored": [
+   {"name": "Moustache", "after_s": 900, "steps": [{"anim": {"name": "tilt"}, "line": "Ahem."}, {"anim": {"name": "nod"}, "line": "Fine moustache."}]},
+   {"name": "Hopak", "prop": "note", "steps": [{"anim": {"name": "dance", "ms": 2400}, "line": "Hop! Hop!"}, {"anim": {"name": "bounce"}, "line": "Hop!"}, {"anim": {"name": "bounce"}, "line": "Hop!"}]},
+   {"name": "Saber shine", "prop": "spark", "steps": [{"anim": {"name": "nod", "ms": 2400}, "line": "*polishes the saber*"}, {"anim": {"name": "pop"}, "line": "Shiny."}]},
+   {"name": "Steppe song", "prop": "note", "steps": [{"anim": {"name": "tilt", "ms": 2400}, "line": "Oi, the wide steppe..."}, {"anim": {"name": "nod"}, "line": "...la la."}]}
+  ],
   "HEAD_A": 0.58,
   "HEAD_B": 0.8,
   "HEAD_CY": -0.02,
@@ -1704,6 +1728,13 @@
   }
  },
  "octopus": {
+  "bored": [
+   {"name": "Camouflage", "every_s": 1200, "steps": [{"anim": {"name": "shiver"}, "line": "You didn't see me."}, {"anim": {"name": "pop"}, "line": "Ta-da!"}]},
+   {"name": "Eight arms", "prop": "ball", "every_s": 43200, "hours": [[8, 9], [20, 21]], "steps": [{"anim": {"name": "bounce"}, "line": "All eight arms on deck."}, {"anim": {"name": "bounce"}, "line": "Juggling."}]},
+   {"name": "Juggling", "prop": "ball", "steps": [{"anim": {"name": "bounce", "ms": 900}, "line": "One..."}, {"anim": {"name": "bounce", "ms": 900}, "line": "...two..."}, {"anim": {"name": "bounce"}, "line": "...eight!"}]},
+   {"name": "Ink painting", "prop": "brush", "steps": [{"anim": {"name": "nod", "ms": 2400}, "line": "Painting. In ink."}, {"anim": {"name": "pop"}, "line": "A masterpiece."}]},
+   {"name": "Octopus dance", "prop": "note", "steps": [{"anim": {"name": "dance", "ms": 2400}, "line": "Eight-legged shuffle."}, {"anim": {"name": "dance", "ms": 2400}}]}
+  ],
   "HEAD_A": 0.52,
   "HEAD_B": 0.62,
   "HEAD_CY": -0.3,
@@ -2477,6 +2508,12 @@
   }
  },
  "vulcan": {
+  "bored": [
+   {"name": "Chapter", "prop": "book", "after_s": 3600, "every_s": 3600, "steps": [{"anim": {"name": "nod", "ms": 2400}, "line": "Chapter 7."}, {"anim": {"name": "blink"}, "line": "Fascinating."}]},
+   {"name": "Meditation", "prop": "star", "steps": [{"anim": {"name": "nod", "ms": 2400}, "line": "Meditating."}, {"anim": {"name": "blink"}, "line": "Meditation: complete."}]},
+   {"name": "Chess", "prop": "ball", "steps": [{"anim": {"name": "tilt", "ms": 2400}, "line": "Playing chess. Against myself."}, {"anim": {"name": "nod"}, "line": "Logical. I win."}]},
+   {"name": "Stargazing", "prop": "star", "steps": [{"anim": {"name": "tilt", "ms": 2400}, "line": "Counting the stars."}, {"anim": {"name": "nod"}, "line": "Many."}]}
+  ],
   "roll_lines": [
    "Fascinating. The floor moved.",
    "Orientation changed. Adjusting.",
@@ -2848,6 +2885,12 @@
   }
  },
  "bit": {
+  "bored": [
+   {"name": "Tinker", "prop": "gear", "after_s": 600, "steps": [{"anim": {"name": "shiver", "ms": 1600}, "line": "Tightening a screw."}, {"anim": {"name": "nod"}, "line": "(tick)"}, {"anim": {"name": "pop"}, "line": "Calibrated."}]},
+   {"name": "Idle loop", "every_s": 60, "steps": [{"anim": {"name": "nod", "ms": 2000}, "line": "while(true) { wait(); }"}, {"anim": {"name": "blink"}, "line": "(tick)"}]},
+   {"name": "Robot dance", "prop": "note", "steps": [{"anim": {"name": "dance", "ms": 2400}, "line": "beep boop beep boop"}, {"anim": {"name": "dance", "ms": 2400}}, {"anim": {"name": "pop"}, "line": "Dance routine: done."}]},
+   {"name": "Parity check", "prop": "book", "steps": [{"anim": {"name": "blink", "ms": 2000}, "line": "Reading the manual."}, {"anim": {"name": "nod"}, "line": "Parity: even. Probably."}]}
+  ],
   "HEAD_A": 0.6,
   "HEAD_B": 0.6,
   "HEAD_C": 0.58,
@@ -3170,6 +3213,12 @@
   }
  },
  "owl": {
+  "bored": [
+   {"name": "Night watch", "prop": "star", "every_s": 1800, "hours": [[22, 24], [0, 5]], "steps": [{"anim": {"name": "tilt"}, "line": "Hoo goes there?"}, {"anim": {"name": "spin-eyes"}, "line": "*scans the dark*"}]},
+   {"name": "Reading", "prop": "book", "steps": [{"anim": {"name": "blink", "ms": 2400}, "line": "*reads, slowly*"}, {"anim": {"name": "nod"}, "line": "Wise words."}]},
+   {"name": "Head turn", "steps": [{"anim": {"name": "spin-eyes", "ms": 2400}, "line": "*turns the head, a lot*"}, {"anim": {"name": "nod"}, "line": "Still here."}]},
+   {"name": "Stargazing", "prop": "star", "steps": [{"anim": {"name": "nod", "ms": 2400}, "line": "Counting stars."}, {"anim": {"name": "tilt"}, "line": "Hoo knows how many."}]}
+  ],
   "HAIR_V": -9.0,
   "HAIR_SIDE_V": -9.0,
   "FRINGE_FADE": 0.01,
@@ -3565,6 +3614,12 @@
   }
  },
  "crow": {
+  "bored": [
+   {"name": "Gift", "prop": "gift", "every_s": 7200, "steps": [{"anim": {"name": "pop"}, "line": "Brought you a thing."}, {"anim": {"name": "nod"}, "line": "(A very shiny thing.)"}]},
+   {"name": "Caw at dawn", "prop": "note", "every_s": 43200, "hours": [[6, 8]], "steps": [{"anim": {"name": "bounce"}, "line": "CAW."}]},
+   {"name": "Shiny collecting", "prop": "spark", "steps": [{"anim": {"name": "tilt", "ms": 2400}, "line": "*inspects a shiny thing*"}, {"anim": {"name": "nod"}, "line": "Added to the collection."}]},
+   {"name": "Reading", "prop": "book", "steps": [{"anim": {"name": "nod", "ms": 2400}, "line": "Reading the news. Caw."}, {"anim": {"name": "tilt"}, "line": "Hmm."}]}
+  ],
   "HAIR_V": -9.0,
   "HAIR_SIDE_V": -9.0,
   "FRINGE_FADE": 0.01,
@@ -4082,6 +4137,13 @@
   }
  },
  "butters": {
+  "bored": [
+   {"name": "Loaf", "after_s": 1800, "every_s": 1800, "steps": [{"anim": {"name": "squash"}, "line": "Loaf mode."}]},
+   {"name": "Zoomies", "prop": "ball", "every_s": 86400, "hours": [[3, 4]], "steps": [{"anim": {"name": "bounce", "ms": 900}, "line": "ZOOMIES!!"}, {"anim": {"name": "shake"}}, {"anim": {"name": "bounce", "ms": 900}}]},
+   {"name": "I meant to do that", "every_s": 1800, "steps": [{"anim": {"name": "tilt"}, "line": "I meant to do that."}, {"anim": {"name": "nod"}, "line": "(I did.)"}]},
+   {"name": "Yarn", "prop": "ball", "steps": [{"anim": {"name": "bounce", "ms": 900}, "line": "Yarn!"}, {"anim": {"name": "shake"}, "line": "Got it."}, {"anim": {"name": "nod"}, "line": "It was mine anyway."}]},
+   {"name": "Cat dance", "prop": "note", "steps": [{"anim": {"name": "dance", "ms": 2400}, "line": "Mrrp mrrp mrrp."}, {"anim": {"name": "dance", "ms": 2400}}]}
+  ],
   "HAIR_V": -9.0,
   "HAIR_SIDE_V": -9.0,
   "FRINGE_FADE": 0.01,
@@ -4891,6 +4953,12 @@
   }
  },
  "dolphin": {
+  "bored": [
+   {"name": "Clicks", "prop": "bubble", "every_s": 600, "steps": [{"anim": {"name": "bounce"}, "line": "click-click-click."}, {"anim": {"name": "bounce"}, "line": "click."}]},
+   {"name": "Dusk song", "prop": "note", "every_s": 3600, "hours": [[18, 19]], "steps": [{"anim": {"name": "tilt", "ms": 2400}, "line": "wheee-ooo"}, {"anim": {"name": "tilt"}, "line": "wheee-ooo"}]},
+   {"name": "Ring trick", "prop": "ball", "steps": [{"anim": {"name": "spin-eyes", "ms": 2000}, "line": "Through the ring!"}, {"anim": {"name": "pop"}, "line": "Splashy flip!"}]},
+   {"name": "Wave riding", "prop": "bubble", "steps": [{"anim": {"name": "dance", "ms": 2400}, "line": "Surf is up."}, {"anim": {"name": "bounce"}, "line": "Splash!"}]}
+  ],
   "HAIR_V": -9.0,
   "HAIR_SIDE_V": -9.0,
   "FRINGE_FADE": 0.01,
@@ -5335,6 +5403,12 @@
   }
  },
  "dog": {
+  "bored": [
+   {"name": "Sit", "prop": "ball", "after_s": 1200, "steps": [{"anim": {"name": "squash"}, "line": "Sit."}, {"anim": {"name": "nod"}, "line": "Good dog?"}]},
+   {"name": "Fetch", "prop": "ball", "steps": [{"anim": {"name": "bounce", "ms": 1000}, "line": "Fetch! Fetch!"}, {"anim": {"name": "bounce", "ms": 1000}}, {"anim": {"name": "pop"}, "line": "Got it!"}]},
+   {"name": "Tail dance", "prop": "note", "steps": [{"anim": {"name": "dance", "ms": 2400}, "line": "*thump thump thump*"}, {"anim": {"name": "dance", "ms": 2400}}]},
+   {"name": "Sniff trail", "prop": "leaf", "steps": [{"anim": {"name": "nod", "ms": 2000}, "line": "sniff sniff sniff."}, {"anim": {"name": "pop"}, "line": "Found a stick."}]}
+  ],
   "HAIR_V": -9.0,
   "HAIR_SIDE_V": -9.0,
   "FRINGE_FADE": 0.01,
@@ -5846,6 +5920,12 @@
   }
  },
  "parrot": {
+  "bored": [
+   {"name": "Tune the hour", "prop": "note", "every_s": 3600, "hours": [[12, 13], [18, 19]], "steps": [{"anim": {"name": "bounce"}, "line": "Tweedle!"}, {"anim": {"name": "bounce"}, "line": "Tweedle-dee!"}]},
+   {"name": "Preening", "prop": "feather", "steps": [{"anim": {"name": "tilt", "ms": 2000}, "line": "*preens*"}, {"anim": {"name": "shiver"}, "line": "*ruffles*"}]},
+   {"name": "Parrot dance", "prop": "note", "steps": [{"anim": {"name": "dance", "ms": 2400}, "line": "Dance dance dance!"}, {"anim": {"name": "dance", "ms": 2400}}, {"anim": {"name": "pop"}, "line": "Squawk!"}]},
+   {"name": "Mimic", "prop": "book", "steps": [{"anim": {"name": "tilt", "ms": 2000}, "line": "Reading aloud. Aloud."}, {"anim": {"name": "nod"}, "line": "Reading aloud."}]}
+  ],
   "HAIR_V": -9.0,
   "HAIR_SIDE_V": -9.0,
   "FRINGE_FADE": 0.01,
@@ -6364,6 +6444,12 @@
   }
  },
  "axolotl": {
+  "bored": [
+   {"name": "Gill flutter", "prop": "bubble", "steps": [{"anim": {"name": "shiver"}, "line": "*flutters gills*"}, {"anim": {"name": "pop"}, "line": "(:"}]},
+   {"name": "Paddle", "prop": "bubble", "steps": [{"anim": {"name": "tilt"}, "line": "Paddle paddle."}, {"anim": {"name": "bounce"}, "line": "Wheee. (slowly)"}]},
+   {"name": "Tiny dance", "prop": "note", "steps": [{"anim": {"name": "dance", "ms": 2400}, "line": "blub blub blub"}, {"anim": {"name": "dance", "ms": 2400}}]},
+   {"name": "Pond reading", "prop": "book", "steps": [{"anim": {"name": "nod", "ms": 2400}, "line": "Reading by the pond."}, {"anim": {"name": "blink"}, "line": "Good chapter."}]}
+  ],
   "HAIR_V": -9.0,
   "HAIR_SIDE_V": -9.0,
   "FRINGE_FADE": 0.01,
@@ -6850,6 +6936,12 @@
   }
  },
  "hedgehog": {
+  "bored": [
+   {"name": "Night rustle", "prop": "leaf", "every_s": 900, "hours": [[2, 4]], "steps": [{"anim": {"name": "tilt"}, "line": "rustle rustle."}, {"anim": {"name": "nod"}, "line": "rustle."}]},
+   {"name": "Leaf collecting", "prop": "leaf", "steps": [{"anim": {"name": "nod", "ms": 2000}, "line": "Found a nice leaf."}, {"anim": {"name": "pop"}, "line": "Added to the pile."}]},
+   {"name": "Curl up", "steps": [{"anim": {"name": "squash", "ms": 2000}, "line": "*rolls up a bit*"}, {"anim": {"name": "pop"}, "line": "*rolls back*"}]},
+   {"name": "Snuffle dance", "prop": "note", "steps": [{"anim": {"name": "dance", "ms": 2400}, "line": "snuffle snuffle snuffle"}, {"anim": {"name": "dance", "ms": 2400}}]}
+  ],
   "HAIR_V": -9.0,
   "HAIR_SIDE_V": -9.0,
   "FRINGE_FADE": 0.01,
@@ -7503,6 +7595,12 @@
   }
  },
  "whale": {
+  "bored": [
+   {"name": "Surface", "prop": "bubble", "after_s": 3600, "every_s": 3600, "steps": [{"anim": {"name": "bounce"}, "line": "Pffshh."}, {"anim": {"name": "bounce"}, "line": "Pfffshh!"}]},
+   {"name": "Dusk song", "prop": "note", "every_s": 3600, "hours": [[18, 19]], "steps": [{"anim": {"name": "tilt", "ms": 2400}, "line": "(whale song)"}, {"anim": {"name": "tilt", "ms": 2400}}]},
+   {"name": "Drift dance", "prop": "note", "steps": [{"anim": {"name": "dance", "ms": 2400}, "line": "Slow waltz."}, {"anim": {"name": "dance", "ms": 2400}}]},
+   {"name": "Bubble ring", "prop": "bubble", "steps": [{"anim": {"name": "nod", "ms": 2400}, "line": "Blowing a bubble ring."}, {"anim": {"name": "pop"}, "line": "Pop."}]}
+  ],
   "HAIR_V": -9.0,
   "HAIR_SIDE_V": -9.0,
   "FRINGE_FADE": 0.01,
@@ -7968,6 +8066,13 @@
   }
  },
  "octopus6": {
+  "bored": [
+   {"name": "Camouflage", "every_s": 1200, "steps": [{"anim": {"name": "shiver"}, "line": "You didn't see me."}, {"anim": {"name": "pop"}, "line": "Ta-da!"}]},
+   {"name": "Eight arms", "prop": "ball", "every_s": 43200, "hours": [[8, 9], [20, 21]], "steps": [{"anim": {"name": "bounce"}, "line": "All eight arms on deck."}, {"anim": {"name": "bounce"}, "line": "Juggling."}]},
+   {"name": "Juggling", "prop": "ball", "steps": [{"anim": {"name": "bounce", "ms": 900}, "line": "One..."}, {"anim": {"name": "bounce", "ms": 900}, "line": "...two..."}, {"anim": {"name": "bounce"}, "line": "...eight!"}]},
+   {"name": "Ink painting", "prop": "brush", "steps": [{"anim": {"name": "nod", "ms": 2400}, "line": "Painting. In ink."}, {"anim": {"name": "pop"}, "line": "A masterpiece."}]},
+   {"name": "Octopus dance", "prop": "note", "steps": [{"anim": {"name": "dance", "ms": 2400}, "line": "Eight-legged shuffle."}, {"anim": {"name": "dance", "ms": 2400}}]}
+  ],
   "HEAD_A": 0.5,
   "HEAD_B": 0.44,
   "HEAD_CY": -0.34,
@@ -8662,6 +8767,12 @@
   }
  },
  "kilobit": {
+  "bored": [
+   {"name": "Tinker", "prop": "gear", "steps": [{"anim": {"name": "shiver", "ms": 1800}, "line": "Warming up the 1s and 0s."}, {"anim": {"name": "pop"}, "line": "Ready."}]},
+   {"name": "Sorting", "prop": "ball", "steps": [{"anim": {"name": "tilt", "ms": 2400}, "line": "Sorting socks by bit depth."}, {"anim": {"name": "nod"}, "line": "Sorted."}]},
+   {"name": "Robot dance", "prop": "note", "steps": [{"anim": {"name": "dance", "ms": 2400}, "line": "ping ping ping"}, {"anim": {"name": "dance", "ms": 2400}}]},
+   {"name": "Spec sheet", "prop": "book", "steps": [{"anim": {"name": "nod", "ms": 2400}, "line": "Reading the spec sheet."}, {"anim": {"name": "blink"}, "line": "Page 2 of 2."}]}
+  ],
   "HEAD_A": 0.62,
   "HEAD_B": 0.54,
   "HEAD_C": 0.58,
@@ -9026,6 +9137,12 @@
   }
  },
  "megabit": {
+  "bored": [
+   {"name": "Rollover", "prop": "gear", "every_s": 43200, "hours": [[0, 1]], "steps": [{"anim": {"name": "nod"}, "line": "New day. Queue cleared."}]},
+   {"name": "Routing", "prop": "spark", "steps": [{"anim": {"name": "spin-eyes", "ms": 2400}, "line": "Routing nothing, very fast."}, {"anim": {"name": "pop"}, "line": "Delivered."}]},
+   {"name": "Robot dance", "prop": "note", "steps": [{"anim": {"name": "dance", "ms": 2400}, "line": "whirr whirr whirr"}, {"anim": {"name": "dance", "ms": 2400}}, {"anim": {"name": "bounce"}, "line": "Buffering... done."}]},
+   {"name": "Cable tidy", "prop": "gear", "steps": [{"anim": {"name": "tilt", "ms": 2400}, "line": "Tidying the cables."}, {"anim": {"name": "nod"}, "line": "Neat."}]}
+  ],
   "HEAD_A": 0.66,
   "HEAD_B": 0.54,
   "HEAD_C": 0.58,
@@ -9436,6 +9553,12 @@
   }
  },
  "byte": {
+  "bored": [
+   {"name": "Parity", "prop": "book", "every_s": 43200, "hours": [[0, 1]], "steps": [{"anim": {"name": "nod"}, "line": "Even parity. All good."}]},
+   {"name": "Eight!", "prop": "ball", "steps": [{"anim": {"name": "bounce", "ms": 1200}, "line": "1... 2... 3..."}, {"anim": {"name": "bounce"}, "line": "...8! 1 byte!"}]},
+   {"name": "Nibble", "steps": [{"anim": {"name": "tilt"}, "line": "Nibble nibble."}, {"anim": {"name": "pop"}, "line": "(Half a byte.)"}]},
+   {"name": "Robot dance", "prop": "note", "steps": [{"anim": {"name": "dance", "ms": 2400}, "line": "01101 01101"}, {"anim": {"name": "dance", "ms": 2400}}, {"anim": {"name": "pop"}, "line": "Byte-sized dance!"}]}
+  ],
   "HEAD_A": 0.73,
   "HEAD_B": 0.7,
   "HEAD_C": 0.58,
@@ -9871,6 +9994,12 @@
   }
  },
  "kilobyte": {
+  "bored": [
+   {"name": "Archive", "prop": "book", "every_s": 43200, "hours": [[0, 1]], "steps": [{"anim": {"name": "nod"}, "line": "Archiving the day."}]},
+   {"name": "Defrag", "prop": "ball", "after_s": 3600, "every_s": 7200, "steps": [{"anim": {"name": "squash", "ms": 1500}, "line": "Defragmenting..."}, {"anim": {"name": "squash"}, "line": "...tidier."}]},
+   {"name": "Library", "prop": "book", "steps": [{"anim": {"name": "nod", "ms": 2400}, "line": "Indexing the quiet."}, {"anim": {"name": "tilt"}, "line": "Shelf 4: all in order."}]},
+   {"name": "Robot dance", "prop": "note", "steps": [{"anim": {"name": "dance", "ms": 2400}, "line": "chunk chunk chunk"}, {"anim": {"name": "dance", "ms": 2400}}]}
+  ],
   "HEAD_A": 0.73,
   "HEAD_B": 0.7,
   "HEAD_C": 0.58,
@@ -10333,6 +10462,12 @@
   }
  },
  "megabyte": {
+  "bored": [
+   {"name": "Vault check", "prop": "gear", "every_s": 43200, "hours": [[4, 5]], "steps": [{"anim": {"name": "nod"}, "line": "Backups verified."}]},
+   {"name": "Loading", "prop": "gear", "steps": [{"anim": {"name": "squash"}, "line": "Loading... 99%..."}, {"anim": {"name": "pop"}, "line": "100%."}]},
+   {"name": "Weightlifting", "prop": "ball", "steps": [{"anim": {"name": "squash", "ms": 2400}, "line": "Lifting... a heavy file."}, {"anim": {"name": "pop"}, "line": "Lifted!"}]},
+   {"name": "Robot dance", "prop": "note", "steps": [{"anim": {"name": "dance", "ms": 2400}, "line": "thud thud thud"}, {"anim": {"name": "dance", "ms": 2400}}, {"anim": {"name": "bounce"}, "line": "Ground stays level."}]}
+  ],
   "HEAD_A": 0.74,
   "HEAD_B": 0.7,
   "HEAD_C": 0.58,
@@ -10795,6 +10930,12 @@
   }
  },
  "amoeba": {
+  "bored": [
+   {"name": "Split", "prop": "bubble", "every_s": 900, "steps": [{"anim": {"name": "squash"}, "line": "Bloop."}, {"anim": {"name": "squash"}, "line": "Bloop-bloop. (There were two of me.)"}]},
+   {"name": "Stretch", "steps": [{"anim": {"name": "tilt", "ms": 2400}, "line": "Stretching. Everywhere."}, {"anim": {"name": "squash"}}]},
+   {"name": "Jelly dance", "steps": [{"anim": {"name": "dance", "ms": 2400}, "line": "Jelly jelly jelly."}, {"anim": {"name": "dance", "ms": 2400}}]},
+   {"name": "Microscope", "prop": "lens", "steps": [{"anim": {"name": "nod", "ms": 2000}, "line": "Looking at a smaller me."}, {"anim": {"name": "tilt"}, "line": "Hello, little one."}]}
+  ],
   "HAIR_V": -9.0,
   "HAIR_SIDE_V": -9.0,
   "FRINGE_FADE": 0.01,
@@ -11228,6 +11369,12 @@
   }
  },
  "atom": {
+  "bored": [
+   {"name": "Orbit trick", "prop": "spark", "steps": [{"anim": {"name": "spin-eyes", "ms": 2400}, "line": "Electrons: all present."}, {"anim": {"name": "pop"}, "line": "Ta-da!"}]},
+   {"name": "Particle juggling", "prop": "ball", "steps": [{"anim": {"name": "bounce", "ms": 900}, "line": "Up..."}, {"anim": {"name": "bounce", "ms": 900}, "line": "...and down."}, {"anim": {"name": "bounce"}, "line": "Caught it!"}]},
+   {"name": "Stargazing", "prop": "star", "steps": [{"anim": {"name": "nod", "ms": 2400}, "line": "Other atoms are out there."}, {"anim": {"name": "tilt"}, "line": "Hello, other atoms!"}]},
+   {"name": "Quantum hop", "prop": "spark", "every_s": 3600, "steps": [{"anim": {"name": "bounce", "ms": 700}, "line": "Hop."}, {"anim": {"name": "pop"}, "line": "(A small one.)"}]}
+  ],
   "HAIR_V": -9.0,
   "HAIR_SIDE_V": -9.0,
   "FRINGE_FADE": 0.01,
@@ -11569,6 +11716,12 @@
   }
  },
  "gascloud": {
+  "bored": [
+   {"name": "Drift", "every_s": 600, "steps": [{"anim": {"name": "tilt", "ms": 2400}, "line": "Drifting thin."}, {"anim": {"name": "nod"}}]},
+   {"name": "Swirl", "prop": "spark", "steps": [{"anim": {"name": "spin-eyes", "ms": 2400}, "line": "*swirls*"}, {"anim": {"name": "squash"}, "line": "Puff."}]},
+   {"name": "Cloud shapes", "prop": "bubble", "steps": [{"anim": {"name": "tilt", "ms": 2400}, "line": "That one looks like a rabbit."}, {"anim": {"name": "nod"}, "line": "Now a boat."}]},
+   {"name": "Slow dance", "prop": "note", "steps": [{"anim": {"name": "dance", "ms": 2400}, "line": "Slow, slow, quick-quick."}, {"anim": {"name": "dance", "ms": 2400}}]}
+  ],
   "HAIR_V": -9.0,
   "HAIR_SIDE_V": -9.0,
   "FRINGE_FADE": 0.01,
@@ -11949,6 +12102,12 @@
   }
  },
  "star": {
+  "bored": [
+   {"name": "Flare", "prop": "spark", "every_s": 3600, "steps": [{"anim": {"name": "bounce"}, "line": "Flare!"}, {"anim": {"name": "pop"}, "line": "Ta-da!"}]},
+   {"name": "Sunrise", "prop": "spark", "every_s": 43200, "hours": [[6, 7]], "steps": [{"anim": {"name": "pop"}, "line": "Good morning."}]},
+   {"name": "Twinkle dance", "prop": "star", "steps": [{"anim": {"name": "dance", "ms": 2400}, "line": "twinkle twinkle"}, {"anim": {"name": "dance", "ms": 2400}}]},
+   {"name": "Constellations", "prop": "star", "steps": [{"anim": {"name": "nod", "ms": 2400}, "line": "Drawing a constellation."}, {"anim": {"name": "pop"}, "line": "A tiny bear."}]}
+  ],
   "HAIR_V": -9.0,
   "HAIR_SIDE_V": -9.0,
   "FRINGE_FADE": 0.01,
@@ -12347,6 +12506,12 @@
   }
  },
  "crystal": {
+  "bored": [
+   {"name": "Facet polish", "prop": "spark", "steps": [{"anim": {"name": "nod", "ms": 2400}, "line": "Polishing a facet."}, {"anim": {"name": "pop"}, "line": "Clear."}]},
+   {"name": "Rainbow", "prop": "spark", "steps": [{"anim": {"name": "shiver"}, "line": "*throws a tiny rainbow*"}, {"anim": {"name": "pop"}, "line": "Rainbow!"}]},
+   {"name": "Chime", "prop": "note", "steps": [{"anim": {"name": "bounce"}, "line": "ting."}, {"anim": {"name": "bounce"}, "line": "ting-ting."}]},
+   {"name": "Crystal dance", "prop": "note", "steps": [{"anim": {"name": "dance", "ms": 2400}, "line": "Sparkle step."}, {"anim": {"name": "dance", "ms": 2400}}]}
+  ],
   "HAIR_V": -9.0,
   "HAIR_SIDE_V": -9.0,
   "FRINGE_FADE": 0.01,
@@ -12734,6 +12899,12 @@
   }
  },
  "gem": {
+  "bored": [
+   {"name": "Glint", "prop": "spark", "every_s": 300, "steps": [{"anim": {"name": "pop"}, "line": "glint."}]},
+   {"name": "Polish", "prop": "spark", "steps": [{"anim": {"name": "nod", "ms": 2400}, "line": "*gets polished*"}, {"anim": {"name": "pop"}, "line": "Shiny!"}]},
+   {"name": "Sparkle show", "prop": "spark", "steps": [{"anim": {"name": "shiver"}, "line": "sparkle sparkle."}, {"anim": {"name": "pop"}, "line": "Ta-da!"}]},
+   {"name": "Gem dance", "prop": "note", "steps": [{"anim": {"name": "dance", "ms": 2400}, "line": "Cut and dazzle!"}, {"anim": {"name": "dance", "ms": 2400}}]}
+  ],
   "HAIR_V": -9.0,
   "HAIR_SIDE_V": -9.0,
   "FRINGE_FADE": 0.01,
@@ -13160,6 +13331,12 @@
   }
  },
  "alien": {
+  "bored": [
+   {"name": "Transmission", "prop": "antenna", "every_s": 600, "steps": [{"anim": {"name": "tilt"}, "line": "blorp-zee-ah?"}, {"anim": {"name": "nod"}, "line": "(Home says hi.)"}]},
+   {"name": "Antenna dance", "prop": "antenna", "steps": [{"anim": {"name": "dance", "ms": 2400}, "line": "zee-zee-blorp!"}, {"anim": {"name": "dance", "ms": 2400}}]},
+   {"name": "Sky survey", "prop": "star", "steps": [{"anim": {"name": "nod", "ms": 2400}, "line": "Surveying the sky."}, {"anim": {"name": "tilt"}, "line": "Nice planet."}]},
+   {"name": "Souvenir", "prop": "gift", "steps": [{"anim": {"name": "pop"}, "line": "Collecting a souvenir."}, {"anim": {"name": "nod"}, "line": "One rock. Lovely."}]}
+  ],
   "HAIR_V": -9.0,
   "HAIR_SIDE_V": -9.0,
   "FRINGE_FADE": 0.01,
