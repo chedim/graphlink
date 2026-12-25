@@ -9,7 +9,20 @@ A query is the entity `sql::Query:<name>`:
 - **Run** a statement by creating `sql::Query:<name>` with `{sql, params, max_rows}`: `sql` is ONE statement with `?` for each argument; `params` is a list bound to the `?` and never spliced into the text (a list or dict inside it goes in as JSON text); `max_rows` is optional (whole number, 0 or more; left out: every row). Creating it runs it.
 - **Read the result** from props of the same entity: `status` (`ok` or `error`), `columns` (the column names), `rows` (a list of dicts; a BLOB reads as null), `rows_affected` (changes made by a statement that writes, else 0), `truncated` (true when `max_rows` cut the rows), `error` (SQLite's words, or why the run was refused), `started`, `finished` (epoch seconds), `ms`, `prepared` and `reused` (how many statements this peer has parsed and how many it has run from its statement cache so far, as the engine's receipt counted them). The result is read when `status` is there: a query that is still running shows only what was asked. The entity also shows `sql`, `params`, `max_rows`.
 - **Run again** by deleting the entity and creating it again. Deleting an entity removes it from the graph and changes nothing in the database.
-- Anything else written to a query is refused. The region numbers and `--db` are the owner's: none has a default (`--mode` has the one `SqlSource` had).
+- Anything else written to a query is refused. 
+Every flag but `--peer` has a default; a flag given beats it. The defaults are the seat wizard's, so a seat that declares the peer with its defaults needs no number here.
+
+| flag | default | why |
+|---|---|---|
+| `--ns` | the peer's own name | the namespace |
+| `--slots` `--key-cap` `--val-cap` | 256, 128, 65536 | the regions (they must equal the seat's `peers` fact) |
+| `--epoch` `--spins` `--depth` | 1, 1000000, 32 | as for the other peers |
+| `--nap-ms` | 500 | the loop's nap |
+| `--queue-bytes --window --stall-s --reassembly-bytes` | none (all four or none) | without them the link is version 1; the v2 limits are the owner's |
+| `--token-file` | none | no token, no grants |
+| `--db` | `:memory:` | no file named: a database that lives as long as the peer (name a file for a real one) |
+| `--mode` | `ro` | read only, as `SqlSource` had it; `rw` is the owner's opt-in |
+
 
 The peer keeps ONE connection to the file, on its own worker thread, with a statement cache: a statement text is parsed once and reused (`prepared`, `reused`). Queries run on that thread one after the other, in the order they were created, so a long query does not hold the peer's turn (the graph, the other peers' reads and the seat's writes go on) and does not run beside another one on the same connection.
 
