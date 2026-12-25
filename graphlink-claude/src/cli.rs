@@ -1,4 +1,4 @@
-//! The command line of `graphlink-claude serve`, the program the seat starts from its `peers` fact. Every number is the owner's and has no default (the regions' sizes must
+//! The command line of `graphlink-claude serve`, the program the seat starts from its `peers` fact. Every flag but `--peer` has a default (the regions' sizes must
 //! equal what the seat declared). The API key is never an option: it is the environment variable `ANTHROPIC_API_KEY` of this process.
 use crate::handler::Auth;
 use crate::peer::Numbers;
@@ -42,10 +42,10 @@ pub fn parse(args: &[String]) -> Result<Serve, String> {
         got.insert(opt, v);
         i += 2;
     }
+    let text_or = |o: &str, d: &str| -> Result<String, String> { match got.get(o) { Some(v) if !v.is_empty() => Ok(v.to_string()), Some(_) => Err(format!("{o} is empty")), None => Ok(d.to_string()) } };
     let text = |o: &str| got.get(o).filter(|v| !v.is_empty()).map(|v| v.to_string()).ok_or_else(|| format!("missing {o} (no default: it is the owner's choice)"));
-    fn num<T: std::str::FromStr>(got: &HashMap<&str, &str>, o: &str) -> Result<T, String> {
-        let v = got.get(o).ok_or_else(|| format!("missing {o} (no default: it is the owner's number)"))?;
-        v.parse::<T>().map_err(|_| format!("{o}: {v:?} is not a number"))
+    fn num<T: std::str::FromStr>(got: &HashMap<&str, &str>, o: &str, d: T) -> Result<T, String> {
+        match got.get(o) { None => Ok(d), Some(v) => v.parse::<T>().map_err(|_| format!("{o}: {v:?} is not a number")) }
     }
     let auth = match got.get("--auth").copied() {
         None | Some("api_key") => Auth::ApiKey,
@@ -55,8 +55,8 @@ pub fn parse(args: &[String]) -> Result<Serve, String> {
     let v2 = graphlink_shm::v2::V2Params::parse(&|o| got.get(o).map(|v| v.to_string()))?;
     Ok(Serve {
         v2,
-        peer: text("--peer")?, ns: text("--ns")?, claude_bin: text("--claude-bin")?, model: text("--model")?, auth,
-        numbers: Numbers { slots: num(&got, "--slots")?, key_cap: num(&got, "--key-cap")?, val_cap: num(&got, "--val-cap")?, epoch: num(&got, "--epoch")?, spins: num(&got, "--spins")?, depth: num(&got, "--depth")? },
-        nap_ms: num(&got, "--nap-ms")?, term_wait_ms: num(&got, "--term-wait-ms")?, die_with_parent, token_file: got.get("--token-file").map(|v| v.to_string()),
+        peer: text("--peer")?, ns: text_or("--ns", "claude")?, claude_bin: text_or("--claude-bin", "claude")?, model: text_or("--model", "sonnet")?, auth,
+        numbers: Numbers { slots: num(&got, "--slots", 2048)?, key_cap: num(&got, "--key-cap", 128)?, val_cap: num(&got, "--val-cap", 65536)?, epoch: num(&got, "--epoch", 1)?, spins: num(&got, "--spins", 1_000_000)?, depth: num(&got, "--depth", 32)? },
+        nap_ms: num(&got, "--nap-ms", 500)?, term_wait_ms: num(&got, "--term-wait-ms", 5000)?, die_with_parent, token_file: got.get("--token-file").map(|v| v.to_string()),
     })
 }

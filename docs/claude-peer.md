@@ -56,7 +56,24 @@ A run is one `--model <alias>`, so a seat that wants two models runs two instanc
 
 ## Numbers
 
-All required on the command line, no default: `--slots`, `--key-cap`, `--val-cap`, `--epoch`, `--spins`, `--depth` (the regions and their reading, equal to the seat's `peers` fact), `--nap-ms` (the loop's nap), `--term-wait-ms` (how long to wait for a child after SIGTERM), and `--model` (the alias). There is no `--max-turns`. Constants in the code, not options: four chunks (what the seat reads) and 2000 bytes of stderr in an error.
+Only `--peer` is required.
+
+Every flag but `--peer` has a default; a flag given beats it. The defaults are the seat wizard's, so a seat that declares the peer with its defaults needs no number here.
+
+| flag | default | why |
+|---|---|---|
+| `--ns` | `claude` | the namespace (one instance per model needs its own) |
+| `--slots` `--key-cap` `--val-cap` | 2048, 128, 65536 | the regions (they must equal the seat's `peers` fact) |
+| `--epoch` `--spins` `--depth` | 1, 1000000, 32 | as for the other peers |
+| `--nap-ms` | 500 | the loop's nap |
+| `--queue-bytes --window --stall-s --reassembly-bytes` | none (all four or none) | without them the link is version 1; the v2 limits are the owner's |
+| `--token-file` | none | no token, no grants |
+| `--claude-bin` | `claude` | the CLI, found on the `PATH` |
+| `--model` | `sonnet` | the alias handed to the CLI (a proposal) |
+| `--term-wait-ms` | 5000 | how long to wait for a child after SIGTERM |
+| `--auth` | `api_key` | the login is opt-in |
+
+The regions equal the seat's `peers` fact. There is no `--max-turns`. Constants in the code, not options: four chunks (what the seat reads) and 2000 bytes of stderr in an error.
 
 ## Not verified
 

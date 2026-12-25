@@ -1,4 +1,4 @@
-//! The command line of `graphlink-claude serve`: every number is the owner's and has no default; the key is never an option.
+//! The command line of `graphlink-claude serve`: every flag but `--peer` has a default (tests/defaults.rs); the key is never an option.
 use graphlink_claude::cli::parse;
 use graphlink_claude::handler::Auth;
 
@@ -14,14 +14,12 @@ fn all_the_options_make_a_config_and_the_login_is_not_the_default() {
 }
 
 #[test]
-fn every_number_and_the_model_is_required() {
-    for opt in ["--slots", "--key-cap", "--val-cap", "--epoch", "--spins", "--depth", "--nap-ms", "--term-wait-ms", "--model", "--claude-bin", "--peer", "--ns"] {
-        let mut v = args(ALL);
-        let i = v.iter().position(|a| a == opt).unwrap();
-        v.drain(i..i + 2);
-        let e = parse(&v).unwrap_err();
-        assert!(e.contains(opt), "{opt}: {e}");
-    }
+fn only_the_peer_is_required_and_a_number_given_is_checked() {
+    let mut v = args(ALL);
+    let i = v.iter().position(|a| a == "--peer").unwrap();
+    v.drain(i..i + 2);
+    assert!(parse(&v).unwrap_err().contains("--peer"));
+    assert!(parse(&args(&format!("{ALL} --nap-ms soon"))).is_err());
 }
 
 #[test]
