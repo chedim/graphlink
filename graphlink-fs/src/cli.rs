@@ -28,16 +28,16 @@ pub fn parse(args: &[String]) -> Result<Serve, String> {
         got.insert(opt, v);
         i += 2;
     }
+    let text_or = |o: &str, d: &str| -> Result<String, String> { match got.get(o) { Some(v) if !v.is_empty() => Ok(v.to_string()), Some(_) => Err(format!("{o} is empty")), None => Ok(d.to_string()) } };
     let text = |o: &str| got.get(o).filter(|v| !v.is_empty()).map(|v| v.to_string()).ok_or_else(|| format!("missing {o} (no default: it is the owner's choice)"));
-    fn num<T: std::str::FromStr>(got: &HashMap<&str, &str>, o: &str) -> Result<T, String> {
-        let v = got.get(o).ok_or_else(|| format!("missing {o} (no default: it is the owner's number)"))?;
-        v.parse::<T>().map_err(|_| format!("{o}: {v:?} is not a number"))
+    fn num<T: std::str::FromStr>(got: &HashMap<&str, &str>, o: &str, d: T) -> Result<T, String> {
+        match got.get(o) { None => Ok(d), Some(v) => v.parse::<T>().map_err(|_| format!("{o}: {v:?} is not a number")) }
     }
     let v2 = graphlink_shm::v2::V2Params::parse(&|o| got.get(o).map(|v| v.to_string()))?;
     Ok(Serve {
-        v2, peer: text("--peer")?, ns: got.get("--ns").filter(|v| !v.is_empty()).map(|v| v.to_string()).unwrap_or_else(|| "fs".into()), root: text("--root")?,
-        numbers: Numbers { slots: num(&got, "--slots")?, key_cap: num(&got, "--key-cap")?, val_cap: num(&got, "--val-cap")?, epoch: num(&got, "--epoch")?, spins: num(&got, "--spins")?, depth: num(&got, "--depth")? },
-        nap_ms: num(&got, "--nap-ms")?, die_with_parent, token_file: got.get("--token-file").map(|v| v.to_string()),
+        v2, peer: text("--peer")?, ns: got.get("--ns").filter(|v| !v.is_empty()).map(|v| v.to_string()).unwrap_or_else(|| "fs".into()), root: text_or("--root", ".")?,
+        numbers: Numbers { slots: num(&got, "--slots", 256)?, key_cap: num(&got, "--key-cap", 128)?, val_cap: num(&got, "--val-cap", 65536)?, epoch: num(&got, "--epoch", 1)?, spins: num(&got, "--spins", 1_000_000)?, depth: num(&got, "--depth", 32)? },
+        nap_ms: num(&got, "--nap-ms", 500)?, die_with_parent, token_file: got.get("--token-file").map(|v| v.to_string()),
     })
 }
 
