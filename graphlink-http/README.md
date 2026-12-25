@@ -11,7 +11,19 @@ Removing the entity forgets the request: its props go, and a response still in f
 **No limits.** There is no default cap on a body (the engine's 64 MiB is gone), no default time limit (`timeout_s` is the request's own opt-in) and no minimum length for a masked secret. A body larger than the seat's link takes is the link's matter: over protocol v2 the seat's `reassembly_bytes` is the only bound.
 
 ```
-graphlink-http serve --peer http --slots 8192 --key-cap 128 --val-cap 4096 --epoch 1 --spins 1000000 --depth 32 --nap-ms 20
+graphlink-http serve --peer http
 ```
 
-Every number is the owner's; the four protocol v2 options work as in graphlink-os. Not here: the inbound door (`Http.listen`, `Request.*`), which is the engine's listener.
+
+Every flag but `--peer` has a default; a flag given beats it. The defaults are the seat wizard's, so a seat that declares the peer with its defaults needs no number here.
+
+| flag | default | why |
+|---|---|---|
+| `--ns` | the peer's own name | the namespace |
+| `--slots` `--key-cap` `--val-cap` | 256, 128, 65536 | the regions (they must equal the seat's `peers` fact) |
+| `--epoch` `--spins` `--depth` | 1, 1000000, 32 | as for the other peers |
+| `--nap-ms` | 500 | the loop's nap |
+| `--queue-bytes --window --stall-s --reassembly-bytes` | none (all four or none) | without them the link is version 1; the v2 limits are the owner's |
+| `--token-file` | none | no token, no grants |
+
+The four protocol v2 options work as in graphlink-os. Not here: the inbound door (`Http.listen`, `Request.*`), which is the engine's listener.
