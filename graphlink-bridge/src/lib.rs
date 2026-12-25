@@ -340,7 +340,7 @@ pub fn run() {
         Some(l)
     } else { None };
     // `own` serves one remote after another: what belongs to the peer's side (its link, the cell table, the reader) is kept when a remote goes and used by the next one
-    let mut kept: Option<(Link, Published, Option<CellsReader>, String)> = None;
+    let mut kept: Option<(Link, Published, Option<CellsReader>, String, Vec<Op>)> = None;
     let mut seat_hello = seat_hello;
     let mut seat_table = seat_table;
     loop {
@@ -408,9 +408,10 @@ pub fn run() {
             Some(Cells::create(format!("/gl-{}-{made}", cfg.peer), cfg.slots, cfg.key_cap, cfg.val_cap, cfg.epoch).unwrap_or_else(|e| fail(&format!("cannot make the cell table: {e}"))))
         }
     };
-    let (mut seat, mut table, mut reader, mut events) = match again {
+    let (mut seat, mut table, mut reader, events, peer_subs) = match again {
         // the next remote of an `own` bridge: the peer's link is open, the table and the reader are as they were; the remote asks for what it wants again
-        Some((seat, mut table, reader, _)) => { table.last = BTreeMap::new(); table.pending = BTreeMap::new(); (seat, table, reader, vec![]) }
+        // and what the peer subscribed to (once, to a seat that is now a new connection) is asked of this remote again
+        Some((seat, mut table, reader, _, peer_subs)) => { table.last = BTreeMap::new(); table.pending = BTreeMap::new(); (seat, table, reader, vec![], peer_subs) }
         None => {
             let table = Published { cells: cells.unwrap(), last: BTreeMap::new(), pending: BTreeMap::new() };
             let reader: Option<CellsReader> = if own { None } else { Some(CellsReader::attach(format!("/gl-{}-{read}", cfg.peer)).unwrap_or_else(|e| fail(&format!("cannot attach the seat's cell table: {e}")))) };
@@ -419,12 +420,13 @@ pub fn run() {
             let _ = ctl.send(&seat.open());
             let (events, reply) = match seat_hello.take() { Some(h) => seat.receive(h), None => (vec![], None) };
             if let Some(r) = reply { let _ = ctl.send(&r); }
-            (seat, table, reader, events)
+            (seat, table, reader, events, vec![])
         }
     };
+    let (events, mut peer_subs) = (events, peer_subs);
     let (mut reclaim, mut ack_failed) = (Reclaim::new(), false);
     let mut subs = Subs::default();
-    let mut to_remote: Vec<Op> = vec![];
+    let mut to_remote: Vec<Op> = peer_subs.clone();
     let mut to_seat: Vec<Op> = vec![];
     let mut done = events.iter().any(|e| matches!(e, Event::Failed { .. } | Event::Closed { .. }));
     if from_remote(early, &remote_ns, &wire, &mut table, &mut subs, &mut to_seat, &mut to_remote) { done = true; }
@@ -441,7 +443,15 @@ pub fn run() {
                         else { to_seat.push(Op::Res { wid, refused: Some(format!("not a node of {remote_ns}: {id}")) }); }
                     }
                     Event::Op(Op::Res { wid, refused }) => to_remote.push(Op::Res { wid, refused }),
-                    Event::Op(op @ (Op::Sub { .. } | Op::Unsub { .. } | Op::Read { .. } | Op::Query { .. } | Op::Resync { .. } | Op::Pause { .. })) => to_remote.push(op),
+                    Event::Op(op @ (Op::Sub { .. } | Op::Unsub { .. } | Op::Read { .. } | Op::Query { .. } | Op::Resync { .. } | Op::Pause { .. })) => {
+                        // what the peer keeps subscribed is remembered, for the next remote of an `own` bridge
+                        match &op {
+                            Op::Sub { target, .. } => { peer_subs.retain(|o| !matches!(o, Op::Sub { target: t, .. } if t == target)); peer_subs.push(op.clone()); }
+                            Op::Unsub { target } => peer_subs.retain(|o| !matches!(o, Op::Sub { target: t, .. } if t == target)),
+                            _ => {}
+                        }
+                        to_remote.push(op)
+                    }
                     Event::Failed { .. } | Event::Closed { .. } => done = true,
                     _ => {}
                 }
@@ -473,7 +483,7 @@ pub fn run() {
     // either end went: tell the other and end. With `own` the peer is not told when the REMOTE went: its link stays open for the next remote
     if let Ok(f) = remote.send(vec![Op::Bye { why: "the seat went".into() }]) { let _ = tcp.send(&f); }
     if own && !ctl.is_closed() && seat.is_open() {
-        kept = Some((seat, table, reader, remote_ns));
+        kept = Some((seat, table, reader, remote_ns, peer_subs));
         continue;
     }
     if let Ok(f) = seat.send(vec![Op::Bye { why: "the remote went".into() }]) { let _ = ctl.send(&f); }

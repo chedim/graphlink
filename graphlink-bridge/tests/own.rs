@@ -298,3 +298,38 @@ fn a_second_remote_is_served_after_the_first_went_and_the_peer_is_never_told_the
     assert!(line_with(&lines, 10000, |j| j["props"]["text"] == json!("hello")).is_some(), "the second remote was not served the peer's cells");
     assert!(peer._bridge.0.try_wait().unwrap().is_none(), "the bridge ended");
 }
+
+/// the peer subscribed once (to the seat's `LlmRequest` nodes): the next remote, the seat's restarted bridge, knows nothing of it and must be told, or no request of the new connection ever reaches the peer
+#[test]
+fn what_the_peer_subscribed_to_is_asked_again_of_the_next_remote_and_its_values_become_cells() {
+    let mut peer = Peer::start();
+    let (mut tcp, mut link) = dial(&peer.addr);
+    assert!(peer.until(10000, opened));
+    peer.send(vec![Op::Sub { target: Target::Prefix("membrane::LlmRequest:".into()), props: None, limit: None }]);
+    let got = |tcp: &mut Tcp, link: &mut Link| -> bool {
+        let end = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < end {
+            if let Ok(Some(f)) = tcp.recv() {
+                let (events, reply) = link.receive(f);
+                if let Some(r) = reply { tcp.send(&r).unwrap(); }
+                if events.iter().any(|e| matches!(e, Event::Op(Op::Sub { target: Target::Prefix(p), .. }) if p == "membrane::LlmRequest:")) { return true; }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    };
+    assert!(got(&mut tcp, &mut link), "the first remote never got the peer's subscription");
+    drop((tcp, link));   // the seat restarts
+    let (mut tcp2, mut link2) = dial(&peer.addr);
+    assert!(got(&mut tcp2, &mut link2), "the next remote was never told what the peer subscribed to");
+    let f = link2.send(vec![Op::Val { id: "membrane::LlmRequest:7".into(), r: 1.0, t: None, rid: None, body: ValBody::Props(json!({"model": "m"})) }]).unwrap();
+    tcp2.send(&f).unwrap();
+    let sc = loop_attach(&format!("/gl-{}-sc", peer.name));
+    let end = Instant::now() + Duration::from_secs(10);
+    let mut seen = None;
+    while Instant::now() < end && seen.is_none() {
+        seen = sc.get("membrane::LlmRequest:7\u{1}model", SPINS, DEPTH).ok().flatten().filter(|c| c.state == CellState::Live).map(|c| c.value);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(seen, Some(json!("m")), "the next remote's value never became a cell");
+}
