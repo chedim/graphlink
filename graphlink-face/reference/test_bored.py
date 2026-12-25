@@ -32,6 +32,12 @@ class Bored(unittest.TestCase):
         b = runner(act('N', hours=[[22, 24], [0, 5]]))
         for h, ok in ((21, False), (22, True), (23, True), (0, True), (4, True), (5, False), (12, False)):
             b.cur = None; b.last_any = -1e9; b.last_name = None; b.last_at.clear(); self.assertEqual(bool(b.pick(0.0, Q, h, random.Random(1))), ok, 'hour %d' % h)
+    def test_a_head_turned_away_skips_what_is_made_of_eyes_and_plays_the_rest(self):
+        eyes = act('E', steps=[{'anim': {'name': 'blink'}, 'line': 'e'}]); body = act('D', steps=[{'anim': {'name': 'dance'}, 'line': 'd'}])
+        b = runner(eyes); self.assertFalse(b.pick(0.0, Q, 12, random.Random(1), back=True), 'a blink is not seen from behind'); self.assertTrue(b.pick(0.0, Q, 12, random.Random(1)))
+        b = runner(eyes, body)
+        for k in range(6): b.cur = None; b.last_any = -1e9; b.last_name = None; b.last_at.clear(); self.assertTrue(b.pick(0.0, Q, 12, random.Random(k), back=True)); self.assertEqual(b.cur['name'], 'D')
+        for anim in ('blink', 'spin-eyes'): self.assertIn(anim, bored.EYE_ANIMS)
     def test_a_touch_ends_a_scene_at_once(self):
         b = runner(act('A')); b.pick(0.0, Q, 12, random.Random(1)); self.assertTrue(b.active(0.5))
         b.tick(0.6, quiet=0.2, owned=False); self.assertFalse(b.active(0.6), 'something happened after it began: it is over'); self.assertIsNone(b.look(0.6))

@@ -32,11 +32,6 @@ class Plug(unittest.TestCase):
         S = plug.skip_for_battery
         self.assertEqual(S('fine'), {'low_battery'}); self.assertEqual(S('complaining'), {'low_battery', 'plugged'})
         self.assertEqual(S('eating'), {'low_battery', 'unplugged'}); self.assertEqual(S('done'), {'low_battery', 'unplugged'})
-    def test_a_head_turned_away_holds_the_newest_cue_until_it_faces_us(self):
-        h = plug.Held()
-        self.assertIsNone(h.take(['plugged'], facing=False)); self.assertIsNone(h.take(['unplugged'], facing=False), 'still turned')
-        self.assertEqual(h.take([], facing=True), 'unplugged', 'the newest, when it turns back'); self.assertIsNone(h.take([], facing=True), 'once')
-        self.assertEqual(h.take(['plugged'], facing=True), 'plugged', 'facing us: at once')
     def test_the_cue_engine_plays_a_named_cue_of_every_pack(self):
         import json, faceparam
         for n, d in json.load(open(faceparam.CHAR_FILE)).items():

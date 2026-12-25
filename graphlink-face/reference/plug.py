@@ -27,11 +27,3 @@ class Plug:
 def skip_for_battery(state):
     """the names not raised for Butters while his battery machine (5i) is in `state`: it reacts to them itself (he meows when low, eats when plugged while complaining, stops when unplugged while eating)"""
     return {'low_battery'} | ({'plugged'} if state == 'complaining' else set()) | ({'unplugged'} if state in ('eating', 'done') else set())
-class Held:
-    """a head turned away does not play a cue: the newest is held and given back when the head faces us"""
-    def __init__(self): self.name = None
-    def take(self, names, facing):
-        """the cue to play now, or None: `names` (newest last) come in, `facing` says whether the head faces us"""
-        if names: self.name = names[-1]
-        if not facing or self.name is None: return None
-        n, self.name = self.name, None; return n

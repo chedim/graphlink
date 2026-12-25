@@ -30,6 +30,22 @@ class RearMute(unittest.TestCase):
             same = sum(a == b for ra, rb in zip(blank(back), blank(front)) for a, b in zip(ra, rb)); self.assertGreater(same, W * H * 0.95, n + ': the same silhouette')
             self.assertFalse(any(ord(c) >= faceparam.ACC0 for c in ''.join(region(back, faceparam.UP_BOX))), n + ': no accent where the eyes were')
 
+    def test_the_back_stays_within_the_front_views_own_extent_nothing_below_the_head(self):
+        def box(rows):
+            cs = [(j, i) for j, r in enumerate(rows) for i, c in enumerate(r) if c != ' ']; return min(j for j, i in cs), max(j for j, i in cs), min(i for j, i in cs), max(i for j, i in cs)
+        for n in NAMES:
+            f, front = built(n); back = rear.head_back(f); fb, bb = box(front), box(back)
+            self.assertTrue(fb[0] <= bb[0] and bb[1] <= fb[1] and fb[2] <= bb[2] and bb[3] <= fb[3], '%s: the back %s is inside the front %s: no rump, tail or seat' % (n, bb, fb))
+    def test_butters_eating_turn_is_his_head_from_behind_and_the_rump_is_gone(self):
+        self.assertFalse(any(hasattr(rear, x) for x in ('rows', 'field', 'sparks', 'RUMP', 'FEET', 'TAIL', 'SOCKET')), 'no rump, tail, feet or socket is drawn any more')
+    def test_the_back_follows_a_turn_and_a_nod_and_never_leaves_the_box(self):
+        f, front = built('vulcan'); back = rear.head_back(f)
+        r = rear.shift_rows(back, 3, 0); self.assertNotEqual(r, back); self.assertEqual(r[10][8 + 3], back[10][8]); self.assertEqual(rear.shift_rows(back, 0, 0), back)
+        self.assertEqual(rear.shift_rows(back, -5, 2)[2 + 0], rear.shift_rows(back, -5, 0)[0], 'down by two rows')
+        self.assertEqual((len(r), len(r[0])), (H, W)); self.assertEqual(rear.shift_rows(back, W, 0), [' ' * W] * H, 'all the way out: empty, not wrapped')
+        y, p = rear.back_shift(W, H, 10.0, 0.0), rear.back_shift(W, H, 0.0, 10.0)
+        self.assertGreater(y[0], 0); self.assertEqual(y[1], 0); self.assertEqual(p[0], 0); self.assertLess(p[1], 0, 'a nod up moves the back up'); self.assertEqual(rear.back_shift(W, H, 0.0, 0.0), (0, 0))
+        self.assertEqual(rear.back_shift(W, H, -10.0, 0.0)[0], -y[0])
     def test_the_back_is_the_same_every_time_and_does_not_change_the_character(self):
         f, front = built('baby'); a = rear.head_back(f); self.assertEqual(a, rear.head_back(f)); self.assertEqual(headrender.Head3D(f).render(POSE), front)
 
