@@ -1,0 +1,27 @@
+[package]
+name = "graphlink-speech"
+version.workspace = true
+edition.workspace = true
+description = "graphlink-speech: the room's speaker as a peer: the seat creates a Say entity with the words and a voice, the peer speaks it and shows how it went on the entity"
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "graphlink-speech"
+path = "src/main.rs"
+required-features = ["engines"]
+
+[features]
+# the engines (Piper and Kokoro on ONNX Runtime) and the program; the protocol and the pure parts build without it
+engines = ["dep:ort"]
+
+[dependencies]
+graphlink-core = { workspace = true }
+graphlink-shm = { workspace = true }
+ort = { version = "=2.0.0-rc.15", optional = true }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }

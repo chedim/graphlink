@@ -1,0 +1,20 @@
+//! graphlink-speech: the room's speaker as a peer (docs/speech-peer.md). The seat creates a `Say` entity; the peer speaks it and shows how it went on the entity.
+pub mod aplay;
+pub mod bridge;
+pub mod cli;
+pub mod engine;
+pub mod espeak;
+pub mod owner;
+pub mod peer;
+pub mod phon;
+pub mod play;
+pub mod robot;
+pub mod serve;
+pub mod synth;
+pub mod wav;
+#[cfg(feature = "engines")]
+pub mod kokoro;
+#[cfg(feature = "engines")]
+pub mod onnx;
+#[cfg(feature = "engines")]
+pub mod piper;

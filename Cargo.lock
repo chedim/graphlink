@@ -967,6 +967,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "graphlink-speech"
+version = "0.3.3"
+dependencies = [
+ "graphlink-core",
+ "graphlink-shm",
+ "ort",
+ "serde_json",
+]
+
+[[package]]
 name = "graphlink-sql"
 version = "0.3.3"
 dependencies = [
