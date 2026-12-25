@@ -482,7 +482,7 @@ def key_thread(path):
     while True:
         for code in volume.keys(os.read(fd, 24 * 64)):
             tm = time.monotonic(); VOL.key(code, tm); S['dirty'] = True
-            if PRIV.ask(VOL.level(), MIC['muted']):                 # volume 0: the mic is asked to mute through the button's own channel (touch.json kind mute); a raise asks nothing
+            if PRIV.ask(VOL.level(), MIC['muted']):                 # volume 0 mutes the mic, a raise from 0 unmutes what the screen muted: both through the button's own channel (touch.json kind mute); the seat flips it
                 MIC['pend'] = mute.tap_pending(MIC['muted'], tm); touch_out('mute', 0, 0)
 def key_devs():
     for b in open('/proc/bus/input/devices').read().split('\n\n'):

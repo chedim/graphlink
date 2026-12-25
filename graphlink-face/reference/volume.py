@@ -52,10 +52,17 @@ def draw(ch, st, cols, rows, vol, now):
     for i, g in enumerate(txt):
         if 0 <= BAR_ROW < rows and 0 <= x0 + i < cols: ch[BAR_ROW][x0 + i] = g; st[BAR_ROW][x0 + i] = 2
 class Privacy:
-    """volume 0 asks for the microphone to be muted, once per descent; a raise asks nothing (only the button unmutes)"""
-    def __init__(self): self.asked = False
+    """the privacy screen at the TRANSITIONS of the volume (docs/console-face.md 5w): `ask(level, mic_muted)` is 'mute' once per descent to 0 while the mic listens, 'unmute' once per ascent from 0 when the mic is muted and THIS screen muted it
+    (proposal: a button mute stays), and None otherwise"""
+    def __init__(self): self.owned = False; self.down = False; self.up = False
     def ask(self, level, mic_muted):
-        if level is None: return False
-        if level > 0 or mic_muted: self.asked = level == 0 and mic_muted and self.asked; return False
-        if self.asked: return False
-        self.asked = True; return True
+        if level is None: return None
+        if level == 0:
+            self.up = False
+            if mic_muted or self.down: return None
+            self.down = True; self.owned = True; return 'mute'
+        self.down = False
+        if not self.owned: return None
+        if not mic_muted: self.owned = False; return None       # it listens already (the button): the screen's mute is over
+        if self.up: return None
+        self.up = True; self.owned = False; return 'unmute'
