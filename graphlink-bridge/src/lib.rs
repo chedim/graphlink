@@ -11,6 +11,9 @@
 //!   (TLS: `listen --tls-dir <dir> [--tls-san <name>]...` speaks TLS with a self-signed certificate made in <dir> at the first run (its names: the address, `localhost` when it is loopback, and the --tls-san ones);
 //!    `connect --tls-cert <file> [--tls-name <name>]` trusts exactly that certificate and checks it covers the name dialled)
 //!   graphlink-bridge listen  <addr> --peer <name> ... the same ... [--allow-remote]   wait for the remote to connect (a loopback address unless --allow-remote)
+//!   graphlink-bridge own     <addr> --peer <name> --ns <ns> --ring <bytes> ... the same numbers ... [--allow-remote]   the other way round: no seat. The bridge makes the rings and the seat's cell table
+//!   (`/gl-<name>-ctl`, `/gl-<name>-sc`) as a seat would, so an unmodified shared-memory peer attaches and makes `/gl-<name>-pc`; it listens as `listen` does and to the remote it is the peer's namespace `--ns`.
+//!   The remote's `sub`, `read`, `query` and `wr` of the peer's nodes are answered from the peer's cells and the rings; the peer's reads of the seat's nodes go to the remote and its values become cells in `-sc`.
 //!
 //! The seat makes `/gl-<name>-ctl` (control rings) and `/gl-<name>-sc` (its own cell table) first; the bridge attaches the rings, connects to `<addr>`, learns the remote's namespace from its
 //! `hello`, makes `/gl-<name>-pc` (the bridge's cell table: the remote's values, as the seat reads them) and answers the seat's `hello` with that namespace. Toward the remote the bridge says the
@@ -37,14 +40,15 @@ use serde_json::{json, Value as J};
 const OPTIONS: [&str; 7] = ["--peer", "--slots", "--key-cap", "--val-cap", "--epoch", "--spins", "--depth"];
 
 fn usage(msg: &str) -> ! {
-    eprintln!("{msg}\nusage:\n  graphlink-bridge connect|listen <addr> --peer <name> --slots <n> --key-cap <n> --val-cap <n> --epoch <n> --spins <n> --depth <n> [--allow-remote (listen)]");
+    eprintln!("{msg}\nusage:\n  graphlink-bridge connect|listen|own <addr> --peer <name> --slots <n> --key-cap <n> --val-cap <n> --epoch <n> --spins <n> --depth <n> [--allow-remote (listen, own)] [--ns <ns> --ring <bytes> (own)]");
     exit(2)
 }
 
-struct Config { seat_name: Option<String>, tls_dir: Option<String>, tls_cert: Option<String>, tls_name: Option<String>, sans: Vec<String>, token_file: Option<String>, remote_token_file: Option<String>, secret_file: Option<String>, seek: Option<(String, u32)>, listen: bool, addr: String, peer: String, slots: u64, key_cap: u32, val_cap: u32, epoch: u64, spins: u64, depth: usize }
+struct Config { seat_name: Option<String>, tls_dir: Option<String>, tls_cert: Option<String>, tls_name: Option<String>, sans: Vec<String>, token_file: Option<String>, remote_token_file: Option<String>, secret_file: Option<String>, seek: Option<(String, u32)>, listen: bool, ns: Option<String>, ring: Option<usize>, addr: String, peer: String, slots: u64, key_cap: u32, val_cap: u32, epoch: u64, spins: u64, depth: usize }
 
 fn parse(args: &[String]) -> Config {
-    let listen = match args.first().map(String::as_str) { Some("connect") => false, Some("listen") => true, _ => usage("the command is `connect` or `listen`") };
+    let own = args.first().map(String::as_str) == Some("own");
+    let listen = match args.first().map(String::as_str) { Some("connect") => false, Some("listen") | Some("own") => true, _ => usage("the command is `connect`, `listen` or `own`") };
     let addr = args.get(1).filter(|a| !a.starts_with("--")).unwrap_or_else(|| usage("connect and listen need an address")).clone();
     let mut allow_remote = false;
     let mut sans: Vec<String> = vec![];
@@ -57,7 +61,7 @@ fn parse(args: &[String]) -> Config {
             let parent = std::env::var("GRAPHLINK_PARENT").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or_else(std::os::unix::process::parent_id);
             PARENT.store(parent, std::sync::atomic::Ordering::Relaxed); i += 1; continue; }
         if args[i] == "--tls-san" { sans.push(args.get(i + 1).unwrap_or_else(|| usage("--tls-san needs a value")).clone()); i += 2; continue; }
-        if let Some(o) = ["--token-file", "--remote-token-file", "--secret-file", "--tls-dir", "--tls-cert", "--tls-name", "--seat-name", "--seek", "--seek-ttl"].iter().find(|o| **o == args[i]) {
+        if let Some(o) = ["--token-file", "--remote-token-file", "--secret-file", "--tls-dir", "--tls-cert", "--tls-name", "--seat-name", "--seek", "--seek-ttl", "--ns", "--ring"].iter().find(|o| **o == args[i]) {
             optional.insert(o, args.get(i + 1).unwrap_or_else(|| usage(&format!("{o} needs a value"))).clone());
             i += 2;
             continue;
@@ -88,7 +92,14 @@ fn parse(args: &[String]) -> Config {
         _ => usage("--seek and --seek-ttl go together"),
     };
     if listen && seek.is_some() { usage("--seek is for `connect`: a listening bridge waits for the remote to dial it"); }
-    Config { seat_name: optional.get("--seat-name").cloned(), tls_dir: optional.get("--tls-dir").cloned(), tls_cert: optional.get("--tls-cert").cloned(), tls_name: optional.get("--tls-name").cloned(), sans, token_file: optional.get("--token-file").cloned(), remote_token_file: optional.get("--remote-token-file").cloned(), secret_file: optional.get("--secret-file").cloned(), seek, listen, addr, peer: given["--peer"].clone(), slots: num(&given, "--slots"), key_cap: num(&given, "--key-cap"), val_cap: num(&given, "--val-cap"), epoch: num(&given, "--epoch"), spins: num(&given, "--spins"), depth: num(&given, "--depth") }
+    // `own`: the bridge makes the rings a seat would make, so a shared-memory peer on a machine with no seat attaches to them; the peer's namespace and the ring size are the owner's numbers
+    if own {
+        let missing: Vec<&str> = ["--ns", "--ring"].into_iter().filter(|o| !optional.contains_key(o)).collect();
+        if !missing.is_empty() { usage(&format!("missing: {} (the numbers are the owner's: there are no defaults)", missing.join(", "))); }
+        if let Some(o) = ["--seat-name", "--seek", "--token-file", "--remote-token-file", "--tls-cert", "--tls-name"].into_iter().find(|o| optional.contains_key(o)) { usage(&format!("{o} is not for `own`: the bridge is the seat to the peer and the peer's namespace to the remote")); }
+    } else if let Some(o) = ["--ns", "--ring"].into_iter().find(|o| optional.contains_key(o)) { usage(&format!("{o} is for `own`")); }
+    let ring: Option<usize> = optional.get("--ring").map(|r| r.parse().unwrap_or_else(|_| usage(&format!("--ring is a number of bytes, not {r}"))));
+    Config { seat_name: optional.get("--seat-name").cloned(), tls_dir: optional.get("--tls-dir").cloned(), tls_cert: optional.get("--tls-cert").cloned(), tls_name: optional.get("--tls-name").cloned(), sans, token_file: optional.get("--token-file").cloned(), remote_token_file: optional.get("--remote-token-file").cloned(), secret_file: optional.get("--secret-file").cloned(), seek, listen, ns: optional.get("--ns").cloned(), ring, addr, peer: given["--peer"].clone(), slots: num(&given, "--slots"), key_cap: num(&given, "--key-cap"), val_cap: num(&given, "--val-cap"), epoch: num(&given, "--epoch"), spins: num(&given, "--spins"), depth: num(&given, "--depth") }
 }
 
 fn fail(msg: &str) -> ! { eprintln!("graphlink-bridge: {msg}"); exit(1) }
@@ -287,14 +298,27 @@ pub fn run() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cfg = parse(&args);
 
-    // the seat's end first: its rings, and the hello it has already sent
-    let mut ctl = Shm::attach(format!("/gl-{}-ctl", cfg.peer)).unwrap_or_else(|e| fail(&format!("cannot attach the seat's control rings: {e}")));
-    let seat_hello: Frame = loop {
-        match ctl.recv() { Ok(Some(f)) => break f, Ok(None) => { if ctl.is_closed() { exit(0); } nap(); } Err(e) => fail(&format!("the seat's rings: {e}")) }
+    // the rings first. A seat made them and has already sent its hello; with `own` there is no seat: the bridge makes the rings and the seat's cell table (a peer attaches to them as it would to a
+    // seat's) and the hello waits for the remote's namespace. `wire` is what the rings side is called across the link: the seat's namespace, or with `own` the peer's.
+    let (mut ctl, seat_hello, wire, seat_table) = match &cfg.ns {
+        None => {
+            let mut ctl = Shm::attach(format!("/gl-{}-ctl", cfg.peer)).unwrap_or_else(|e| fail(&format!("cannot attach the seat's control rings: {e}")));
+            let seat_hello: Frame = loop {
+                match ctl.recv() { Ok(Some(f)) => break f, Ok(None) => { if ctl.is_closed() { exit(0); } nap(); } Err(e) => fail(&format!("the seat's rings: {e}")) }
+            };
+            let seat_ns = seat_hello.ops.iter().find_map(|o| if let Op::Hello { ns, .. } = o { Some(ns.clone()) } else { None }).unwrap_or_else(|| fail("the seat's first frame is not a hello"));
+            // what the seat is called across the link
+            (ctl, Some(seat_hello), Wire { name: cfg.seat_name.clone().unwrap_or_else(|| seat_ns.clone()), named: cfg.seat_name.is_some() }, None)
+        }
+        Some(ns) => {
+            // what a bridge that was killed left under these names is removed first (the peer makes `-pc` itself)
+            for part in ["ctl", "sc", "pc"] { graphlink_shm::remove_region(&format!("/gl-{}-{part}", cfg.peer)).unwrap_or_else(|e| fail(&format!("cannot clear the old {part} region: {e}"))); }
+            let ctl = Shm::create(format!("/gl-{}-ctl", cfg.peer), cfg.ring.unwrap_or_else(|| fail("own needs --ring"))).unwrap_or_else(|e| fail(&format!("cannot make the control rings: {e}")));
+            let sc = Cells::create(format!("/gl-{}-sc", cfg.peer), cfg.slots, cfg.key_cap, cfg.val_cap, cfg.epoch).unwrap_or_else(|e| fail(&format!("cannot make the seat's cell table: {e}")));
+            (ctl, None, Wire { name: ns.clone(), named: false }, Some(sc))
+        }
     };
-    let seat_ns = seat_hello.ops.iter().find_map(|o| if let Op::Hello { ns, .. } = o { Some(ns.clone()) } else { None }).unwrap_or_else(|| fail("the seat's first frame is not a hello"));
-    // what the seat is called across the link
-    let wire = Wire { name: cfg.seat_name.clone().unwrap_or_else(|| seat_ns.clone()), named: cfg.seat_name.is_some() };
+    let own = seat_table.is_some();
     let read = |path: &str| std::fs::read_to_string(path).unwrap_or_else(|e| fail(&format!("cannot read {path}: {e}"))).trim().to_string();
     let secret: Option<Vec<u8>> = cfg.secret_file.as_deref().map(|p| read(p).into_bytes());
     let remote_token: Option<String> = cfg.remote_token_file.as_deref().map(read);
@@ -363,18 +387,26 @@ pub fn run() {
         }
     };
 
-    // toward the seat: the remote's table, then the answer to the seat's hello in the remote's name
-    // this name is the bridge's own: what a bridge that was killed left under it is removed first
-    graphlink_shm::remove_region(&format!("/gl-{}-pc", cfg.peer)).unwrap_or_else(|e| fail(&format!("cannot clear the old cell table: {e}")));
-    let cells = Cells::create(format!("/gl-{}-pc", cfg.peer), cfg.slots, cfg.key_cap, cfg.val_cap, cfg.epoch).unwrap_or_else(|e| fail(&format!("cannot make the cell table: {e}")));
+    // toward the rings side: the remote's table, then the hello in the remote's name (the answer to the seat's, or with `own` the seat's own: the peer answers it)
+    // the table and the reader are the two cell tables of the peer's rings: a bridge toward a seat makes `-pc` (the remote's values) and reads `-sc` (the seat's); with `own` it is the other way round
+    // (`-sc` made above, and `-pc` is the peer's: it is attached once the peer has made it)
+    let (made, read) = if own { ("sc", "pc") } else { ("pc", "sc") };
+    let cells = match seat_table {
+        Some(sc) => sc,
+        None => {
+            // this name is the bridge's own: what a bridge that was killed left under it is removed first
+            graphlink_shm::remove_region(&format!("/gl-{}-{made}", cfg.peer)).unwrap_or_else(|e| fail(&format!("cannot clear the old cell table: {e}")));
+            Cells::create(format!("/gl-{}-{made}", cfg.peer), cfg.slots, cfg.key_cap, cfg.val_cap, cfg.epoch).unwrap_or_else(|e| fail(&format!("cannot make the cell table: {e}")))
+        }
+    };
     let mut table = Published { cells, last: BTreeMap::new(), pending: BTreeMap::new() };
     let (mut reclaim, mut ack_failed) = (Reclaim::new(), false);
-    let reader = CellsReader::attach(format!("/gl-{}-sc", cfg.peer)).unwrap_or_else(|e| fail(&format!("cannot attach the seat's cell table: {e}")));
+    let mut reader: Option<CellsReader> = if own { None } else { Some(CellsReader::attach(format!("/gl-{}-{read}", cfg.peer)).unwrap_or_else(|e| fail(&format!("cannot attach the seat's cell table: {e}")))) };
     let mut subs = Subs::default();
-    let mut seat = Link::new(me(&remote_ns, false));
+    let mut seat = Link::new(me(&remote_ns, own));
     if let Some(t) = &seat_token { seat = seat.with_token(t.clone()); }
     let _ = ctl.send(&seat.open());
-    let (events, reply) = seat.receive(seat_hello);
+    let (events, reply) = match seat_hello { Some(h) => seat.receive(h), None => (vec![], None) };
     if let Some(r) = reply { let _ = ctl.send(&r); }
     let mut to_remote: Vec<Op> = vec![];
     let mut to_seat: Vec<Op> = vec![];
@@ -409,12 +441,16 @@ pub fn run() {
         if tcp.is_closed() { done = true; }
         // reclaiming slots (docs/shared-memory.md, section 4b): read the count of the seat's removals BEFORE the pass that reads what the remote subscribed to, and
         // say it has been seen after; and give this table's Gone slots the seat has acknowledged to the cells that wait for one
-        let seen = Reclaim::before(&reader);
-        subs.relay(&reader, cfg.spins, cfg.depth, &wire, &mut to_remote);
-        if let Err(e) = reclaim.after(seen, &reader, &mut table.cells, cfg.spins, cfg.depth) { if !ack_failed { ack_failed = true; eprintln!("graphlink-bridge: reclaiming slots: {e}"); } }
+        if reader.is_none() { reader = CellsReader::attach(format!("/gl-{}-{read}", cfg.peer)).ok(); }   // `own`: the peer makes its table when it has seen the hello
+        if let Some(reader) = &reader {
+            let seen = Reclaim::before(reader);
+            subs.relay(reader, cfg.spins, cfg.depth, &wire, &mut to_remote);
+            if let Err(e) = reclaim.after(seen, reader, &mut table.cells, cfg.spins, cfg.depth) { if !ack_failed { ack_failed = true; eprintln!("graphlink-bridge: reclaiming slots: {e}"); } }
+        }
         if !table.pending.is_empty() { table.retry(); }
         if !to_remote.is_empty() { if let Ok(f) = remote.send(std::mem::take(&mut to_remote)) { let _ = tcp.send(&f); } }
-        if !to_seat.is_empty() { if let Ok(f) = seat.send(std::mem::take(&mut to_seat)) { let _ = ctl.send(&f); } }
+        // what the remote asked waits for the rings side's link to open: with `own` a remote can write before the peer has answered the hello, and the write must not be lost
+        if !to_seat.is_empty() && seat.is_open() { if let Ok(f) = seat.send(std::mem::take(&mut to_seat)) { let _ = ctl.send(&f); } }
         if !done { nap(); }
     }
 
