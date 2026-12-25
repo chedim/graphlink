@@ -56,20 +56,27 @@ class Privacy(unittest.TestCase):
         self.assertIsNone(p.ask(30, False), 'volume up: nothing')
         self.assertEqual(p.ask(0, False), 'mute')
         self.assertIsNone(p.ask(0, False), 'no double request: the seat has not answered yet')
-    def test_the_ascent_after_a_screen_mute_unmutes_once(self):
+    def test_the_ascent_from_zero_unmutes_once(self):
         p = volume.Privacy(); self.assertEqual(p.ask(0, False), 'mute')
-        self.assertEqual(p.ask(20, True), 'unmute', 'the screen muted it: the raise gives it back')
-        self.assertIsNone(p.ask(20, True), 'no double request')
-        self.assertIsNone(p.ask(25, False), 'nothing more once it listens')
-    def test_the_ascent_after_a_button_mute_does_not_unmute(self):
-        p = volume.Privacy(); self.assertIsNone(p.ask(50, True), 'muted with the button at volume 50')
+        self.assertEqual(p.ask(20, True), 'unmute', 'the raise from 0 gives it back')
+        self.assertIsNone(p.ask(20, True), 'no double request'); self.assertIsNone(p.ask(25, True), 'a press that stays above 0 changes nothing')
+    def test_the_ascent_after_a_button_mute_unmutes_too_unconditionally(self):
+        p = volume.Privacy(); p.seed(0)                           # volume 0 and muted with the button
         self.assertIsNone(p.ask(0, True), 'volume 0 while already muted asks nothing')
-        self.assertIsNone(p.ask(30, True), 'the screen did not mute it: a raise leaves it muted')
+        self.assertEqual(p.ask(30, True), 'unmute')
+    def test_a_button_mute_above_zero_stays_muted_while_the_volume_moves(self):
+        p = volume.Privacy(); p.seed(50)
+        self.assertIsNone(p.ask(55, True)); self.assertIsNone(p.ask(45, True)); self.assertIsNone(p.ask(40, False))
+    def test_an_ascent_while_the_mic_listens_asks_nothing(self):
+        p = volume.Privacy(); p.seed(0); self.assertIsNone(p.ask(30, False))
+    def test_a_rise_before_the_seat_reported_the_mute_still_unmutes_once(self):
+        p = volume.Privacy(); self.assertEqual(p.ask(0, False), 'mute')
+        self.assertEqual(p.ask(10, False), 'unmute', 'the mute is on its way: the unmute is asked all the same')
+        self.assertIsNone(p.ask(15, False)); self.assertIsNone(p.ask(15, True))
+    def test_the_first_press_after_a_start_at_zero_unmutes_with_the_seeded_level(self):
+        p = volume.Privacy(); p.seed(0); self.assertEqual(p.ask(5, True), 'unmute')
     def test_a_press_that_stays_above_zero_changes_nothing(self):
-        p = volume.Privacy(); self.assertIsNone(p.ask(40, True)); self.assertIsNone(p.ask(45, True)); self.assertIsNone(p.ask(40, False))
-    def test_a_microphone_the_person_unmuted_at_zero_is_not_unmuted_again(self):
-        p = volume.Privacy(); p.ask(0, False); self.assertIsNone(p.ask(0, False)); self.assertIsNone(p.ask(30, False), 'it listens already (the button): nothing to ask')
-        self.assertIsNone(p.ask(35, True), 'and the screen no longer owns a mute that is not its own')
+        p = volume.Privacy(); p.seed(40); self.assertIsNone(p.ask(40, True)); self.assertIsNone(p.ask(45, True)); self.assertIsNone(p.ask(40, False))
     def test_a_new_descent_mutes_again_after_the_volume_rose(self):
         p = volume.Privacy(); p.ask(0, False); p.ask(40, True); self.assertEqual(p.ask(0, False), 'mute')
     def test_an_unknown_level_asks_nothing(self): self.assertIsNone(volume.Privacy().ask(None, False)); self.assertIsNone(volume.Privacy().ask(None, True))

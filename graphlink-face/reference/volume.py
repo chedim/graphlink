@@ -52,17 +52,16 @@ def draw(ch, st, cols, rows, vol, now):
     for i, g in enumerate(txt):
         if 0 <= BAR_ROW < rows and 0 <= x0 + i < cols: ch[BAR_ROW][x0 + i] = g; st[BAR_ROW][x0 + i] = 2
 class Privacy:
-    """the privacy screen at the TRANSITIONS of the volume (docs/console-face.md 5w): `ask(level, mic_muted)` is 'mute' once per descent to 0 while the mic listens, 'unmute' once per ascent from 0 when the mic is muted and THIS screen muted it
-    (proposal: a button mute stays), and None otherwise"""
-    def __init__(self): self.owned = False; self.down = False; self.up = False
+    """the privacy screen at the TRANSITIONS of the volume (docs/console-face.md 5w): `ask(level, mic_muted)` is 'mute' once per descent to 0 while the mic listens, 'unmute' once per ascent from 0 when the mic is muted (whoever muted it) or a mute is on its way, None otherwise;
+    `seed(level)` is the volume the player found at its start"""
+    def __init__(self): self.prev = None; self.pend = False
+    def seed(self, level): self.prev = level
     def ask(self, level, mic_muted):
         if level is None: return None
+        prev, self.prev = self.prev, level
+        if mic_muted: self.pend = False
         if level == 0:
-            self.up = False
-            if mic_muted or self.down: return None
-            self.down = True; self.owned = True; return 'mute'
-        self.down = False
-        if not self.owned: return None
-        if not mic_muted: self.owned = False; return None       # it listens already (the button): the screen's mute is over
-        if self.up: return None
-        self.up = True; self.owned = False; return 'unmute'
+            if mic_muted or prev == 0: return None
+            self.pend = True; return 'mute'
+        if prev == 0 and (mic_muted or self.pend): self.pend = False; return 'unmute'
+        return None

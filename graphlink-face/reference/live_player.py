@@ -476,13 +476,13 @@ def mute_overlay(g):
     pt = TOUCH['pt']; pressed = bool(TOUCH['down'] and pt and mute.hit(pt[0], pt[1], S['cols'], S['rows'], CELL_W, CELL_H))
     mute.draw(g[0], g[1], S['cols'], S['rows'], mute.shown(MIC['muted'], MIC['pend'], tm), pressed)
     volume.draw(g[0], g[1], S['cols'], S['rows'], VOL, tm); return g
-VOL = volume.Volume(volume.amixer(os.environ.get('FACE_MIXER_CARD', volume.CARD))); PRIV = volume.Privacy()   # the volume keys (docs/console-face.md 5w): the system volume, and volume 0 as the privacy screen
+VOL = volume.Volume(volume.amixer(os.environ.get('FACE_MIXER_CARD', volume.CARD))); PRIV = volume.Privacy(); PRIV.seed(VOL.level())   # the volume keys (docs/console-face.md 5w): the system volume, and volume 0 as the privacy screen
 def key_thread(path):
     fd = os.open(path, os.O_RDONLY); log('keys', path)
     while True:
         for code in volume.keys(os.read(fd, 24 * 64)):
             tm = time.monotonic(); VOL.key(code, tm); S['dirty'] = True
-            if PRIV.ask(VOL.level(), MIC['muted']):                 # volume 0 mutes the mic, a raise from 0 unmutes what the screen muted: both through the button's own channel (touch.json kind mute); the seat flips it
+            if PRIV.ask(VOL.level(), MIC['muted']) is not None:                 # volume 0 mutes the mic, a raise from 0 unmutes what the screen muted: both through the button's own channel (touch.json kind mute); the seat flips it
                 MIC['pend'] = mute.tap_pending(MIC['muted'], tm); touch_out('mute', 0, 0)
 def key_devs():
     for b in open('/proc/bus/input/devices').read().split('\n\n'):
