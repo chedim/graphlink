@@ -57,8 +57,23 @@ The real `Player` (`aplay::Aplay`) writes a mono 16-bit wav to a file in the pee
 
 ## The command line
 
-`graphlink-speech serve --peer <name> --slots <n> --key-cap <n> --val-cap <n> --epoch <n> --spins <n> --depth <n> [--token-file <file>] [--queue-bytes <n> --window <n> --stall-s <n> --reassembly-bytes <n>] --device <alsa> --aplay <path> --espeak <path> --nap-ms <n> [--ns <ns>] [--keep <n>] [--max-chars <n>] [--piper <name>=<model.onnx>]... [--kokoro-model <file>
---kokoro-tokens <file> --kokoro-voice <name>=<file>...] [--die-with-parent]`. Every number is the owner's (`--keep` defaults to 20 as in the voice peer); `--peer` and the region numbers are required (the bridge does the TCP and the TLS, as for `graphlink-voice`).
+`graphlink-speech serve --peer <name>`: the name is the one flag with no default. A flag given beats its default.
+
+| flag | default | why |
+|---|---|---|
+| `--ns` | `speech` | the namespace of the entities |
+| `--slots` `--key-cap` `--val-cap` | 512, 128, 65536 | the regions (equal to the seat's `peers` fact) |
+| `--epoch` `--spins` `--depth` | 1, 1000000, 32 | as for the other peers |
+| `--queue-bytes --window --stall-s --reassembly-bytes` | none (all four or none) | without them the link is version 1; the v2 limits are the owner's |
+| `--token-file` | none | no token, no grants |
+| `--device` | `default` | the ALSA device `aplay` plays to; a machine's card (`plughw:1,0`) is the launcher's flag |
+| `--aplay` `--espeak` | `aplay`, `espeak-ng` | the programs, found on the `PATH` |
+| `--nap-ms` | 20 | the loop's nap |
+| `--keep` | 20 | finished `Say` entities kept |
+| `--max-chars` | none | no length limit of its own |
+| `--piper <name>=<model.onnx>`, `--kokoro-model`, `--kokoro-tokens`, `--kokoro-voice <name>=<file>` | none | the voices are the owner's files: with none the peer starts and every `Say` fails naming the voices (a missing model file names its path) |
+
+The bridge does the TCP and the TLS, as for `graphlink-voice`.
 
 ## Tests
 
