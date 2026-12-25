@@ -1,0 +1,25 @@
+[package]
+name = "graphlink-voice"
+version.workspace = true
+edition.workspace = true
+description = "graphlink-voice: the room's microphone as a peer: voice activity and speech to text on the machine, the words as entities"
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "graphlink-voice"
+path = "src/main.rs"
+
+[dependencies]
+graphlink-core = { workspace = true }
+graphlink-shm = { workspace = true }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+ort = "=2.0.0-rc.15"
+whisper-rs = "0.16"
+hound = "3"
