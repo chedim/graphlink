@@ -191,7 +191,7 @@ FACES = json.load(open(D + '/faces2.json'))
 import faceparam
 import headrender
 import gag
-import battery, rear, voice, cue, flip, mute, muffle
+import battery, rear, voice, cue, flip, mute
 # ---- THE HEAD TURN: after a long time without a touch, the whole head (a 3D ellipsoid carrying the same face: headrender.py) turns toward the graph's strongest recent activity ----
 IDLE_TURN_S = 5.0        # OPERATOR'S CHOICE (2026-12-24): 5 s for now, for testing; they chose 60 s earlier: put it back to 60 when they say
 HEAD_MAX_YAW = 35.0      # proposal: degrees, the head's largest turn to the side
@@ -329,6 +329,7 @@ def nose_rect():
 def nose_hit(u, v):
     r = nose_rect()
     return bool(r) and r[0] <= u <= r[2] and r[1] <= v <= r[3]
+MUTE_TURN = [0.0]; MUTE_T = [None]       # how far the head has turned its back for a muted microphone: 0 facing us .. 1 the back (rear.mute_turn)
 MIC_FILE = os.environ.get('FACE_MIC_FILE', IN + '/mic.json'); MIC = {'muted': True}   # the mic button (docs/console-face.md 5f): what the seat says (face/mic.json), muted unless it is fresh and says otherwise
 def touch_tap(u, v):
     TOUCH['tap_t'] = time.monotonic(); TOUCH['tap_id'] += 1
@@ -430,13 +431,10 @@ def poke_tick(tm):
     if bl != P.get('bl'): P['bl'] = bl; ch = True
     cl = CUES.line(tm)                                                 # a cue's line (5j), while the cue lasts
     if cl != P.get('cl'): P['cl'] = cl; ch = True
-    mu = muffle.look(tm)['line'] if MIC['muted'] else None             # the muffled line (docs/console-face.md 5f), while the mic is muted
-    if mu != P.get('mu'): P['mu'] = mu; ch = True
     return ch
 def poke_sub(tm, sub):
     if tm < POKE['until']: S['subst'] = 1; return POKE['line']
     if POKE.get('cl'): S['subst'] = 1; return POKE['cl']                          # a cue's line
-    if POKE.get('mu'): S['subst'] = 1; return POKE['mu']                         # the muffled head's mmph
     if POKE.get('bl'): S['subst'] = 1; return POKE['bl']                         # the poke line is dim, the real subtitle stays in its file
     if ROLL['line'] is not None: S['subst'] = 1; return ROLL['line']                    # after a flip the character says what it felt
     S['subst'] = 3; return sub
@@ -573,21 +571,22 @@ def char_tick(tm):
     new = name != CHAR['name']; CHAR['name'] = name; CHAR['key'] = (name, q); MOOD['fr'].clear(); HEAD['r'].clear(); MOOD['pose'] = None
     if new: HEAD['yaw'] = HEAD['pitch'] = 0.0; log('character', name)      # (an age step keeps the head's turn: only the faces are built again, at the next render)
     if q is not None: log('age', q)
-def mood_face_rows(pose, hq=(0.0, 0.0), sw=(0.0, 0.0), rq=0):
+def mood_face_rows(pose, hq=(0.0, 0.0), sw=(0.0, 0.0), rq=0, back=False):
     key = (S['faces']['fw'], S['faces']['fh'])
     sc = getattr(faceparam, 'SCALE', 1.0); sk = key if sc == 1.0 else (max(8, int(round(key[0] * sc))), max(4, int(round(key[1] * sc))))
     if key not in MOOD['fr']: MOOD['fr'][key] = faceparam.FaceR(*sk); HEAD['r'][key] = headrender.Head3D(MOOD['fr'][key])
     t0 = time.perf_counter()
-    try: rows = HEAD['r'][key].render(pose, hq[0], hq[1], swing=sw[0], tm=sw[1], roll_deg=rq * headrender.ROLL_STEP)
-    except Exception:
-        if not rq: raise                                         # not the roll: as before
-        roll_fail('the rolled head'); rows = HEAD['r'][key].render(pose, hq[0], hq[1], swing=sw[0], tm=sw[1])
+    if back: rows = rear.head_back(MOOD['fr'][key])                 # the muted head is seen from behind (docs/console-face.md 5f)
+    else:
+      try: rows = HEAD['r'][key].render(pose, hq[0], hq[1], swing=sw[0], tm=sw[1], roll_deg=rq * headrender.ROLL_STEP)
+      except Exception:
+          if not rq: raise                                         # not the roll: as before
+          roll_fail('the rolled head'); rows = HEAD['r'][key].render(pose, hq[0], hq[1], swing=sw[0], tm=sw[1])
     if HEAD_TEST:
         HEAD['ms'].append((time.perf_counter() - t0) * 1000)
         if time.monotonic() - HEAD['log'] >= 2.0 and HEAD['ms']:
             HEAD['log'] = time.monotonic(); m = HEAD['ms']; HEAD['ms'] = []
             log('head yaw %.1f pitch %.1f | face render ms mean %.2f max %.2f (n %d)' % (HEAD['yaw'], HEAD['pitch'], sum(m) / len(m), max(m), len(m)))
-    if MIC['muted']: ml = muffle.look(time.monotonic()); rows = muffle.apply(rows, sk[0], sk[1], faceparam, ml['bulge'], hq[0], hq[1])      # the muffled head (docs/console-face.md 5f): headphones and a gag while the microphone is muted
     if sk != key:
         ox, oy = (key[0] - sk[0]) // 2, (key[1] - sk[1]) // 2; out = [' ' * key[0] for _ in range(key[1])]
         for j, r in enumerate(rows): out[j + oy] = ' ' * ox + r + ' ' * (key[0] - ox - sk[0])
@@ -641,13 +640,13 @@ def flip_tick(tm):
     FLIP.tick(tm)
 def bat_rows(pose, hq, sw, rq, tm):
     """the face, or while he turns away (a squash in x through the centre line) and while he eats, his back"""
-    p = BAT.turn
+    p = max(BAT.turn, MUTE_TURN[0])                                   # his own turn to the bowl, or the turn of a muted microphone (rear.MUTE_TURN_S): the larger one shows
     if p <= 0.0:
         rows = mood_face_rows(pose, hq, sw, rq); w = CUE_SQ[0]
         return rear.squash(rows, w) if w < 0.99 else rows           # a cue's squash (5j)
-    w = abs(math.cos(math.pi * p))
-    if p < 0.5: return rear.squash(mood_face_rows(pose, hq, sw, rq), w)
-    return rear.squash(rear.rows(S['faces']['fw'], S['faces']['fh'], BAT.bob(tm) if BAT.state == 'eating' else 0.0, tm, rq * headrender.ROLL_STEP, BAT.data.get('rear')), w)
+    if p < 0.5: return rear.turn_rows(p, mood_face_rows(pose, hq, sw, rq), None)
+    if MUTE_TURN[0] >= BAT.turn: return rear.turn_rows(p, None, mood_face_rows(pose, hq, sw, rq, back=True))
+    return rear.turn_rows(p, None, rear.rows(S['faces']['fw'], S['faces']['fh'], BAT.bob(tm) if BAT.state == 'eating' else 0.0, tm, rq * headrender.ROLL_STEP, BAT.data.get('rear')))
 def mood_tick(tm):
     """True when the mood face is on. Eases the pose, the look, the blink, the colour; re-renders the face only when its quantised pose changed."""
     global EASE_T
@@ -679,12 +678,10 @@ def mood_tick(tm):
     q = lambda x, s: round(x / s) * s
     pose = (round(q(eyes, .04), 3), round(q(M['lh'], .1), 2), round(q(M['lv'], .1), 2), round(q(min(1.0, cur[1] + TOUCH_STARTLE * tg['k'] + ROLL_STARTLE * ROLL['fall']), .1), 2), round(q(cur[2], .1), 2), round(q(cur[3] * (1 - pk['flat']), .1), 2), round(q(cur[4] * (1 - pk['flat']), .08), 2), round(q(pk['cross'], .1), 2))
     hq = head_tick(tm); sw = swing_tick(tm); rq = ROLL['hq']
-    bat_tick(tm); bl = BAT.look(tm); bk = (BAT.key(tm), FLIP.key(), muffle.key(tm) if MIC['muted'] else None)
+    mdt = min(0.25, tm - MUTE_T[0]) if MUTE_T[0] else PERIOD; MUTE_T[0] = tm; MUTE_TURN[0] = rear.mute_turn(MUTE_TURN[0], MIC['muted'], mdt)
+    bat_tick(tm); bl = BAT.look(tm); bk = (BAT.key(tm), FLIP.key(), round(MUTE_TURN[0] * 20))
     if bl:                                                         # complaining: the eye squints, the mouth opens, the head shakes
         pose = (round(pose[0] * bl['eyes'], 3),) + pose[1:6] + (max(pose[6], bl['mopen']),) + pose[7:]; st = headrender.ANGLE_STEP; hq = (round((HEAD['yaw'] + bl['shake']) / st) * st, hq[1])
-    mk = muffle.key(tm) if MIC['muted'] else None
-    if mk:                                                         # muffled (the mic is muted): the head tries to speak and giggles through the gag (muffle.look)
-        ml = muffle.look(tm); st = headrender.ANGLE_STEP; hq = (round((hq[0] + ml['yaw']) / st) * st, round((hq[1] + ml['pitch']) / st) * st)
     cl = CUES.look(tm); CUE_SQ[0] = cl.get('squash', 1.0) if cl else 1.0; ck = None
     if cl:                                                         # a cue's animation: offsets of the eyes, the look, the mouth, the head's turn and the squash (cue.anim_at)
         clamp = lambda x: max(-1.0, min(1.0, x)); st = headrender.ANGLE_STEP

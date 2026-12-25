@@ -11,6 +11,7 @@ GLOW = (0.0, 0.80, 0.26, 0.15)       # proposal: the glow round it (the accent c
 SPARKS = 7                           # proposal: sparks per side at the bottom of a chomp
 SPARK_REACH = (0.06, 0.20)           # proposal: how far (v) a spark flies up from the socket at the top of the bob and at the bottom
 FIT = 1.10                           # proposal: the figure is shrunk by this much, so its farthest point is inside the circle
+MUTE_TURN_S = 0.8                    # proposal: s, the turn to the back when the microphone is muted (and back when it listens)
 BODY, SHADE, WHITE, EAR_IN = 0.30, 0.20, 0.95, 0.52   # proposal: the fur's base brightness, its shading, the white, the inner ear
 def _blob(u, v, cu, cv, rx, ry): return ((u - cu) / rx) ** 2 + ((v - cv) / ry) ** 2
 def field(u, v, i, j, bob, tm, prm):
@@ -80,3 +81,21 @@ def squash(rs, w):
             sx = int(round((x - c) / w + c)); row.append(r[sx] if 0 <= sx < W else ' ')
         out.append(''.join(row))
     return out
+def mute_turn(p, muted, dt):
+    """the turn 0 (facing us) .. 1 (the back) one step on: toward the back while the microphone is muted, toward us when it listens, MUTE_TURN_S for the whole way"""
+    return min(1.0, p + dt / MUTE_TURN_S) if muted else max(0.0, p - dt / MUTE_TURN_S)
+def turn_rows(p, front, back):
+    """the picture at turn p: the front squashing to a line (p to 0.5), then the back widening from it"""
+    if p <= 0.0: return front
+    if p >= 1.0: return back
+    return squash(front if p < 0.5 else back, abs(math.cos(math.pi * p)))
+def head_back(f):
+    """the head of the FaceR `f` seen from behind: its silhouette, ears, shading and hair parts, with the face (eyes, brows, mouth, beak, cheeks) taken off: every cell the pose paints, and the beak, is the plain head"""
+    H, W = f.H, f.W; rows = [r[:] for r in f.base]
+    for j, i, u, v in f.up + f.lo: rows[j][i] = f._ch(j, v, f.pre[j][i])
+    for j in range(H):
+        for i in range(W):
+            if f.beak[j][i]: rows[j][i] = f._ch(j, (j + 0.5 - H / 2) / (H / 2), f.under[j][i])
+            elif f.acc[j][i]: rows[j][i] = f._ch(j, (j + 0.5 - H / 2) / (H / 2), f.pre[j][i])
+    P.soften(rows, f.rings, 0, 0); f.hair(rows, 0.0, 0.0, 0.0, None, 0.0)
+    return [''.join(r) for r in rows]
