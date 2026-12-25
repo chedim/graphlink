@@ -14,6 +14,7 @@ fn now() -> f64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs
 
 pub fn run(cfg: &Serve) -> Result<(), String> {
     let parent = if cfg.die_with_parent { std::env::var("GRAPHLINK_PARENT").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or_else(std::os::unix::process::parent_id) } else { 0 };
+    crate::cli::check_models(&cfg.vad_model, &cfg.stt_model, cfg.spk_model.as_deref())?;
     let mut vad = Vad::load(&cfg.vad_model)?;
     let worker = stt::spawn(&cfg.stt_model, cfg.stt_threads, cfg.spk_model.clone().map(|m| (m, cfg.spk_min_ms)))?;
     let mut peer = Peer::attach_with(&cfg.peer, &cfg.ns, &cfg.numbers, cfg.v2).map_err(|e| format!("cannot attach the seat's regions: {e}"))?;

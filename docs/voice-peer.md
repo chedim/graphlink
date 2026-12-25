@@ -44,12 +44,31 @@ With `--spk-model` (an ONNX file: for the Legion the WeSpeaker ResNet34 `voxcele
 ## The command line
 
 ```
-graphlink-voice serve --peer voice --ns voice --slots 8192 --key-cap 128 --val-cap 65536 --epoch 1 --spins 1000000 --depth 32 --token-file voice.token \
-  [--queue-bytes 1048576 --window 64 --stall-s 600 --reassembly-bytes 1099511627776] \
-  --device plughw:1,0 --vad-model silero_vad.onnx --stt-model ggml-base-q5_1.bin \
-  --vad-threshold 0.5 --pre-roll-ms 300 --hangover-ms 600 --min-speech-ms 250 --max-utterance-ms 20000 --stt-threads 2 --nap-ms 20
-  [--spk-model voxceleb_resnet34_LM.onnx --spk-min-ms 500] [--feed speech.wav] [--keep 20]
+graphlink-voice serve --peer voice          # the one flag with no default; everything below is optional
 ```
+
+Every other flag has a default, so a first run needs only the peer's name and the model files in the default folder. A flag given beats its default.
+
+| flag | default | why |
+|---|---|---|
+| `--ns` | `voice` | the namespace of the peer's entities |
+| `--slots` `--key-cap` `--val-cap` | 512, 128, 65536 | the regions (they must equal the seat's `peers` fact); utterances are few, a value is a text of up to 64 KiB |
+| `--epoch` `--spins` `--depth` | 1, 1000000, 32 | the numbers the seat's wizard declares |
+| `--queue-bytes --window --stall-s --reassembly-bytes` | none (all four or none) | without them the link is version 1; the limits of protocol v2 are the owner's (docs/events-v2.md) |
+| `--token-file` | none | no token, no grants |
+| `--device` | `default` | the ALSA device `arecord` reads; a machine's own card (`plughw:1,0`) is the launcher's flag |
+| `--vad-model` | `$HOME/.local/share/graphlink/models/silero_vad.onnx` | the voice activity model |
+| `--stt-model` | `$HOME/.local/share/graphlink/models/ggml-base-q5_1.bin` | the speech to text model (a ggml file) |
+| `--spk-model` / `--spk-min-ms` | none (no fingerprint) / 500 | the speaker model is optional; the shortest speech that gets a vector |
+| `--vad-threshold` | 0.5 | the probability from which a window is speech |
+| `--pre-roll-ms` `--hangover-ms` `--min-speech-ms` `--max-utterance-ms` | 300, 600, 250, 20000 | the cut of an utterance (measured on the Legion; proposals, not approved) |
+| `--stt-threads` | 2 | the CPU threads of the transcription |
+| `--nap-ms` | 20 | the loop's nap |
+| `--keep` | 20 | the utterances kept |
+| `--feed <wav>` | none | a file read instead of the microphone (tests) |
+
+**The models** are looked for in `$HOME/.local/share/graphlink/models`. The peer downloads nothing: when a file is missing it stops and says which file, what it is for and where it belongs. Silero VAD is `silero_vad.onnx`, whisper.cpp's ggml files are on its Hugging Face page (`ggml-base-q5_1.bin`), the speaker model is the WeSpeaker `voxceleb_resnet34_LM.onnx`.
+
 
 `--peer`, the region numbers, `--token-file`, the four v2 numbers (all or none) and `--die-with-parent` are the options of every shared-memory peer (`docs/osgraph.md`). `--spk-model` and `--spk-min-ms` go together: the model gives the fingerprint, and the minimum is the speech length (milliseconds) below which `vec` is empty (no default, the owner's number); without `--spk-model` every `vec` is empty. The first line on the standard output is `listening <addr>`.
 
