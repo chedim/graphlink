@@ -48,7 +48,7 @@ class Mute(unittest.TestCase):
 
     def test_a_finger_can_land_on_it_at_the_real_cell_size(self):
         x0, y0, w, h = mute.box(COLS, ROWS)
-        self.assertGreaterEqual(w * CW, 64); self.assertGreaterEqual(h * CH, 96)   # proposal: about a fingertip at the Legion Go's density; the number is a reading, not a rule
+        self.assertGreaterEqual(w * CW, 120); self.assertGreaterEqual(h * CH, 144)   # proposal: bigger than a fingertip at the Legion Go's density (the operator: 'still too small'); the number is a reading, not a rule
 
     def test_the_state_is_muted_unless_a_fresh_file_says_it_listens(self):
         d = tempfile.mkdtemp(); p = os.path.join(d, 'mic.json'); now = 1000.0
@@ -58,5 +58,23 @@ class Mute(unittest.TestCase):
         open(p, 'w').write(json.dumps({'muted': False, 'at': now - 600})); self.assertTrue(mute.read_muted(p, now), 'an old file: muted')
         open(p, 'w').write(json.dumps({'muted': True, 'at': now - 1})); self.assertTrue(mute.read_muted(p, now))
         open(p, 'w').write(json.dumps({'muted': 'no', 'at': now - 1})); self.assertTrue(mute.read_muted(p, now), 'only a real false is listening')
+
+class Feedback(unittest.TestCase):
+    def test_a_finger_down_in_the_box_draws_the_pressed_border_at_once(self):
+        a, b = canvas(' '), canvas(' ')
+        mute.draw(*a, COLS, ROWS, True); mute.draw(*b, COLS, ROWS, True, pressed=True)
+        self.assertNotEqual(box_rows(a[0]), box_rows(b[0]))
+        self.assertEqual(box_rows(b[0])[0][0], mute.BORDER_PRESSED[0]); self.assertEqual(box_rows(b[0])[0][1], mute.BORDER_PRESSED[1])
+        self.assertEqual(len(box_rows(a[0])), len(box_rows(b[0])), 'the same size: nothing moves under the finger')
+
+    def test_after_a_tap_the_new_state_shows_until_the_file_says_it_or_the_time_is_up(self):
+        t0 = 100.0; pend = mute.tap_pending(True, t0)          # muted, tapped: it asks to listen
+        self.assertEqual(pend, {'want': False, 'at': t0})
+        self.assertFalse(mute.shown(True, pend, t0 + 0.1), 'the new state at once')
+        self.assertTrue(mute.shown(True, pend, t0 + mute.PENDING_S + 0.1), 'the file is believed again after PENDING_S')
+        self.assertIsNone(mute.settle(pend, False, t0 + 0.5), 'the file says it: the pending state is over')
+        self.assertEqual(mute.settle(pend, True, t0 + 0.5), pend, 'the file still says the old state: still pending')
+        self.assertIsNone(mute.settle(pend, True, t0 + mute.PENDING_S + 0.1), 'out of time')
+        self.assertTrue(mute.shown(True, None, t0), 'no pending: the file')
 
 if __name__ == '__main__': unittest.main()

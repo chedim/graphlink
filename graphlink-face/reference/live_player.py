@@ -191,7 +191,7 @@ FACES = json.load(open(D + '/faces2.json'))
 import faceparam
 import headrender
 import gag
-import battery, rear, voice, cue, flip, mute, plug, bored
+import battery, rear, voice, cue, flip, mute, plug, bored, volume
 # ---- THE HEAD TURN: after a long time without a touch, the whole head (a 3D ellipsoid carrying the same face: headrender.py) turns toward the graph's strongest recent activity ----
 IDLE_TURN_S = 5.0        # OPERATOR'S CHOICE (2026-12-24): 5 s for now, for testing; they chose 60 s earlier: put it back to 60 when they say
 HEAD_MAX_YAW = 35.0      # proposal: degrees, the head's largest turn to the side
@@ -330,11 +330,11 @@ def nose_hit(u, v):
     r = nose_rect()
     return bool(r) and r[0] <= u <= r[2] and r[1] <= v <= r[3]
 MUTE_TURN = [0.0]; MUTE_T = [None]       # how far the head has turned its back for a muted microphone: 0 facing us .. 1 the back (rear.mute_turn)
-MIC_FILE = os.environ.get('FACE_MIC_FILE', IN + '/mic.json'); MIC = {'muted': True}   # the mic button (docs/console-face.md 5f): what the seat says (face/mic.json), muted unless it is fresh and says otherwise
+MIC_FILE = os.environ.get('FACE_MIC_FILE', IN + '/mic.json'); MIC = {'muted': True, 'pend': None}   # the mic button (docs/console-face.md 5f): what the seat says (face/mic.json), muted unless it is fresh and says otherwise
 def touch_tap(u, v):
     TOUCH['tap_t'] = time.monotonic(); TOUCH['tap_id'] += 1
     if TOUCH['pt'] is None or not TOUCH['down']: TOUCH['pt'] = (u, v)
-    if mute.hit(u, v, S['cols'], S['rows'], CELL_W, CELL_H): TOUCH['mute_up'] = True; return   # the mic button: the lift reports it (touch_report), nothing else happens here (the seat flips the microphone)
+    if mute.hit(u, v, S['cols'], S['rows'], CELL_W, CELL_H): TOUCH['mute_up'] = True; MIC['pend'] = mute.tap_pending(MIC['muted'], time.monotonic()); S['dirty'] = True; return   # the mic button: the lift reports it (touch_report), nothing else happens here (the seat flips the microphone)
     if nose_hit(u, v): kind = 'boop'; boop_fire(time.monotonic())            # a boop has its own streak and lines
     elif face_hit(u, v): kind = 'poke'; poke_fire(time.monotonic())
     else: kind = 'tap'
@@ -472,7 +472,24 @@ def toast_tick(tm):
     return False
 def mute_overlay(g):
     """the mic button floats over everything else (docs/console-face.md 5f); drawn last"""
-    mute.draw(g[0], g[1], S['cols'], S['rows'], MIC['muted']); return g
+    tm = time.monotonic(); MIC['pend'] = mute.settle(MIC['pend'], MIC['muted'], tm)
+    pt = TOUCH['pt']; pressed = bool(TOUCH['down'] and pt and mute.hit(pt[0], pt[1], S['cols'], S['rows'], CELL_W, CELL_H))
+    mute.draw(g[0], g[1], S['cols'], S['rows'], mute.shown(MIC['muted'], MIC['pend'], tm), pressed)
+    volume.draw(g[0], g[1], S['cols'], S['rows'], VOL, tm); return g
+VOL = volume.Volume(volume.amixer(os.environ.get('FACE_MIXER_CARD', volume.CARD))); PRIV = volume.Privacy()   # the volume keys (docs/console-face.md 5w): the system volume, and volume 0 as the privacy screen
+def key_thread(path):
+    fd = os.open(path, os.O_RDONLY); log('keys', path)
+    while True:
+        for code in volume.keys(os.read(fd, 24 * 64)):
+            tm = time.monotonic(); VOL.key(code, tm); S['dirty'] = True
+            if PRIV.ask(VOL.level(), MIC['muted']):                 # volume 0: the mic is asked to mute through the button's own channel (touch.json kind mute); a raise asks nothing
+                MIC['pend'] = mute.tap_pending(MIC['muted'], tm); touch_out('mute', 0, 0)
+def key_devs():
+    for b in open('/proc/bus/input/devices').read().split('\n\n'):
+        if any('Name="%s"' % n in b for n in volume.KEYBOARDS):
+            for t in b.split():
+                if t.startswith('event'): yield '/dev/input/' + t
+for _p in key_devs(): threading.Thread(target=key_thread, args=(_p,), daemon=True).start()
 def toast_overlay(g):
     ch, st = g; T = TOAST
     if T['text'] is None or T['step'] not in (1, 2): return g
@@ -1205,6 +1222,7 @@ while True:
         if lx is not None:
             nd = True if lx < DARK_BELOW else (False if lx > LIGHT_ABOVE else dark)
             if nd != dark: log('dark' if nd else 'light', lx); dark = nd; PREV[0] = None; S['dirty'] = True
+    if (VOL.shown_at is not None and 0 <= tm - VOL.shown_at <= volume.BAR_S + 0.3) or MIC['pend'] is not None or TOUCH['down']: S['dirty'] = True      # the bar and the button's feedback come and go on their own times
     if tm - lastbar >= BAR_POLL:
         lastbar = tm; b = bar_read()
         if b != S['bar']: S['bar'] = b; S['dirty'] = True
