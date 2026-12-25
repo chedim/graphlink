@@ -191,7 +191,7 @@ FACES = json.load(open(D + '/faces2.json'))
 import faceparam
 import headrender
 import gag
-import battery, rear, voice, cue, flip, mute
+import battery, rear, voice, cue, flip, mute, plug
 # ---- THE HEAD TURN: after a long time without a touch, the whole head (a 3D ellipsoid carrying the same face: headrender.py) turns toward the graph's strongest recent activity ----
 IDLE_TURN_S = 5.0        # OPERATOR'S CHOICE (2026-12-24): 5 s for now, for testing; they chose 60 s earlier: put it back to 60 when they say
 HEAD_MAX_YAW = 35.0      # proposal: degrees, the head's largest turn to the side
@@ -615,6 +615,15 @@ def cue_tick(tm):
         CS['cur'] = CUES.cur
         if CUES.cur: log('cue', CUES.cur['name'])
     for e in CUES.pop_events(): SPK.play_recipe(e)
+PLUG = plug.Plug(); HELD = plug.Held(); PLUGS = {'chk': -9.0}; PLUG_POLL = 1.0     # the power cues (docs/console-face.md 5j): the charger and the charge read this often (s)
+def plug_tick(tm):
+    """the cues of a change of the charger or the charge (plugged, unplugged, low_battery) played on the head shown, for every character; Butters' own battery reactions are left to him, a head turned away holds the cue"""
+    names = []
+    if tm - PLUGS['chk'] >= PLUG_POLL:
+        PLUGS['chk'] = tm; skip = plug.skip_for_battery(BAT.state) if BAT.on else ()
+        names = [n for n in PLUG.poll() if n not in skip]
+    n = HELD.take(names, MUTE_TURN[0] <= 0.0)
+    if n: CUES.play(n, tm)                                      # (cue_tick logs a cue that starts)
 def bat_tick(tm):
     """the character's battery data (only `battery: "butters"` reacts), the battery read once a second (never when the character does not react), and the state machine"""
     B = BATS
@@ -650,7 +659,7 @@ def bat_rows(pose, hq, sw, rq, tm):
 def mood_tick(tm):
     """True when the mood face is on. Eases the pose, the look, the blink, the colour; re-renders the face only when its quantised pose changed."""
     global EASE_T
-    M = MOOD; char_tick(tm); GAG.tick(tm); cue_tick(tm); flip_tick(tm)
+    M = MOOD; char_tick(tm); GAG.tick(tm); cue_tick(tm); plug_tick(tm); flip_tick(tm)
     if tm - M['read'] >= MOOD_POLL: M['read'] = tm; mood_read(tm)
     t = M['tgt']
     tg = touch_gaze(tm); pk = poke_look(tm); ag = act_gaze(tm, tg, pk)

@@ -119,7 +119,10 @@ class Cues:
         if self.seen is None: self.seen = at; return
         if at == self.seen: return
         self.seen = at
-        if name and name in self.data: self.start(name, tm)
+        if name: self.play(name, tm)
+    def play(self, name, tm):
+        """play the cue `name` now if the head has it (and the gap since the last allows): True when it started"""
+        return name in self.data and self.start(name, tm)
     def start(self, name, tm):
         if tm - self.last < CUE_GAP_S: return False
         c = self.data[name]; self.last = tm; a = c.get("anim") or {}
