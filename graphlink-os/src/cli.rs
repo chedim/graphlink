@@ -93,11 +93,9 @@ mod tests {
 
     #[test]
     fn the_region_numbers_have_defaults_and_a_number_given_is_checked() {
-        let mut a = base(); a.retain(|x| x != "--nap-ms" && x != "1000");
-        assert_eq!(parse(&a).unwrap().nap_ms, 500);
-        let mut b = base();
-        b.retain(|x| x != "--slots" && x != "4096");
-        assert_eq!(parse(&b).unwrap().numbers.slots, 8192);
+        let without = |o: &str| { let mut a = base(); let i = a.iter().position(|x| x == o).unwrap(); a.drain(i..i + 2); a };
+        assert_eq!(parse(&without("--nap-ms")).unwrap().nap_ms, 500);
+        assert_eq!(parse(&without("--slots")).unwrap().numbers.slots, 8192);
         assert!(parse(&with(&["--slots", "many"])).is_err());
     }
 }
