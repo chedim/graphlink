@@ -4535,9 +4535,35 @@
   "cues": {
    "startup": {
     "sound": {
-     "kind": "builtin",
-     "name": "meow",
-     "level": 0.2
+     "kind": "seq",
+     "gap_ms": 0,
+     "parts": [
+      {
+       "kind": "noise",
+       "band": "band",
+       "ms": 150,
+       "env": "swell",
+       "gain": 0.35
+      },
+      {
+       "kind": "formant",
+       "vowels": [
+        "m",
+        "a",
+        "o"
+       ],
+       "hz": [
+        250,
+        380,
+        430,
+        320
+       ],
+       "ms": 900,
+       "breath": 0.15,
+       "sigh": true,
+       "gain": 0.8
+      }
+     ]
     },
     "anim": {
      "name": "tilt"
@@ -4546,9 +4572,38 @@
    },
    "notify": {
     "sound": {
-     "kind": "builtin",
-     "name": "meow",
-     "level": 0.1
+     "kind": "seq",
+     "gap_ms": 40,
+     "parts": [
+      {
+       "kind": "formant",
+       "vowels": [
+        "m",
+        "e"
+       ],
+       "hz": [
+        420,
+        700
+       ],
+       "ms": 120,
+       "breath": 0.05,
+       "gain": 0.8
+      },
+      {
+       "kind": "formant",
+       "vowels": [
+        "e",
+        "a"
+       ],
+       "hz": [
+        560,
+        900
+       ],
+       "ms": 150,
+       "breath": 0.05,
+       "gain": 1.0
+      }
+     ]
     },
     "anim": {
      "name": "tilt"
@@ -4557,8 +4612,25 @@
    },
    "done": {
     "sound": {
-     "kind": "builtin",
-     "name": "done"
+     "kind": "formant",
+     "vowels": [
+      "m",
+      "a",
+      "a",
+      "o",
+      "w"
+     ],
+     "hz": [
+      480,
+      450,
+      400,
+      330,
+      260
+     ],
+     "ms": 1300,
+     "breath": 0.12,
+     "sigh": true,
+     "gain": 0.85
     },
     "anim": {
      "name": "nod"
@@ -4567,9 +4639,37 @@
    },
    "error": {
     "sound": {
-     "kind": "builtin",
-     "name": "meow",
-     "level": 0.9
+     "kind": "seq",
+     "gap_ms": 0,
+     "parts": [
+      {
+       "kind": "noise",
+       "band": "high",
+       "ms": 110,
+       "env": "decay",
+       "gain": 0.7
+      },
+      {
+       "kind": "formant",
+       "vowels": [
+        "e",
+        "a",
+        "i",
+        "a"
+       ],
+       "hz": [
+        600,
+        980,
+        1250,
+        1100,
+        1180,
+        760
+       ],
+       "ms": 750,
+       "breath": 0.2,
+       "gain": 1.0
+      }
+     ]
     },
     "anim": {
      "name": "shake"
@@ -4578,9 +4678,22 @@
    },
    "question": {
     "sound": {
-     "kind": "builtin",
-     "name": "meow",
-     "level": 0.4
+     "kind": "formant",
+     "vowels": [
+      "m",
+      "o",
+      "u",
+      "e"
+     ],
+     "hz": [
+      300,
+      340,
+      480,
+      760
+     ],
+     "ms": 620,
+     "breath": 0.08,
+     "gain": 0.9
     },
     "anim": {
      "name": "tilt"
@@ -4591,12 +4704,88 @@
     "anim": {
      "name": "blink"
     },
-    "line": "...hmm."
+    "line": "...hmm.",
+    "sound": {
+     "kind": "beep",
+     "notes": [
+      110,
+      110,
+      110,
+      110,
+      110,
+      110,
+      110,
+      110,
+      110,
+      110,
+      110,
+      110,
+      110,
+      110,
+      110,
+      110,
+      110,
+      110,
+      110,
+      110,
+      110,
+      110,
+      110,
+      110
+     ],
+     "ms": 24,
+     "gap_ms": 16,
+     "wave": "square",
+     "gain": 0.35
+    }
    },
    "plugged": {
     "sound": {
-     "kind": "builtin",
-     "name": "zap"
+     "kind": "seq",
+     "gap_ms": 0,
+     "parts": [
+      {
+       "kind": "noise",
+       "band": "high",
+       "ms": 80,
+       "env": "decay",
+       "gain": 0.6
+      },
+      {
+       "kind": "noise",
+       "band": "band",
+       "ms": 60,
+       "env": "decay",
+       "gain": 0.5
+      },
+      {
+       "kind": "beep",
+       "notes": [
+        150,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150
+       ],
+       "ms": 26,
+       "gap_ms": 14,
+       "wave": "square",
+       "gain": 0.8
+      }
+     ]
     },
     "anim": {
      "name": "squash"
@@ -4605,9 +4794,25 @@
    },
    "unplugged": {
     "sound": {
-     "kind": "builtin",
-     "name": "meow",
-     "level": 0.6
+     "kind": "formant",
+     "vowels": [
+      "m",
+      "o",
+      "o",
+      "e",
+      "a"
+     ],
+     "hz": [
+      480,
+      380,
+      320,
+      300,
+      480,
+      640
+     ],
+     "ms": 800,
+     "breath": 0.1,
+     "gain": 0.9
     },
     "anim": {
      "name": "pop"
@@ -4616,9 +4821,61 @@
    },
    "low_battery": {
     "sound": {
-     "kind": "builtin",
-     "name": "meow",
-     "level": 0.7
+     "kind": "seq",
+     "gap_ms": 110,
+     "parts": [
+      {
+       "kind": "formant",
+       "vowels": [
+        "m",
+        "a",
+        "o"
+       ],
+       "hz": [
+        450,
+        520,
+        430
+       ],
+       "ms": 380,
+       "breath": 0.1,
+       "gain": 0.5
+      },
+      {
+       "kind": "formant",
+       "vowels": [
+        "e",
+        "a",
+        "o"
+       ],
+       "hz": [
+        520,
+        760,
+        620
+       ],
+       "ms": 540,
+       "breath": 0.1,
+       "gain": 0.75
+      },
+      {
+       "kind": "formant",
+       "vowels": [
+        "e",
+        "a",
+        "i",
+        "a"
+       ],
+       "hz": [
+        600,
+        980,
+        1100,
+        900,
+        700
+       ],
+       "ms": 800,
+       "breath": 0.2,
+       "gain": 1.0
+      }
+     ]
     },
     "anim": {
      "name": "shake"
