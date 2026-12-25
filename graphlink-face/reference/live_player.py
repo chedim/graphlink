@@ -70,12 +70,7 @@ def accel_xy():
         except Exception: return None, None
     return rd(acc + '/in_accel_x_raw'), rd(acc + '/in_accel_y_raw')
 def orient(cur):
-    x, y = accel_xy(); x = x or 0; y = y or 0
-    kind = None
-    if abs(x) > abs(y) * RATIO: kind = 'landscape'
-    elif abs(y) > abs(x) * RATIO: kind = 'portrait'
-    if kind is None: return cur
-    return (kind, (3 if x > 0 else 1) if kind == 'landscape' else (2 if y > 0 else 0))
+    x, y = accel_xy(); return tilt.decide(x, y, cur, RATIO)
 def settty(s):
     with open(TTY, 'a') as t: t.write(s)                      # ('a': on a console no different, and a test that points FACE_TTY at a file gets an ordered log, not a truncated one)
 
@@ -191,7 +186,7 @@ FACES = json.load(open(D + '/faces2.json'))
 import faceparam
 import headrender
 import gag
-import battery, rear, voice, cue, flip, mute, plug, bored, volume
+import battery, rear, voice, cue, flip, mute, plug, bored, volume, tilt
 # ---- THE HEAD TURN: after a long time without a touch, the whole head (a 3D ellipsoid carrying the same face: headrender.py) turns toward the graph's strongest recent activity ----
 IDLE_TURN_S = 5.0        # OPERATOR'S CHOICE (2026-12-24): 5 s for now, for testing; they chose 60 s earlier: put it back to 60 when they say
 HEAD_MAX_YAW = 35.0      # proposal: degrees, the head's largest turn to the side
@@ -485,7 +480,9 @@ def key_thread(path):
             if PRIV.ask(VOL.level(), MIC['muted']) is not None:                 # volume 0 mutes the mic, a raise from 0 unmutes what the screen muted: both through the button's own channel (touch.json kind mute); the seat flips it
                 MIC['pend'] = mute.tap_pending(MIC['muted'], tm); touch_out('mute', 0, 0)
 def key_devs():
-    for b in open('/proc/bus/input/devices').read().split('\n\n'):
+    try: blocks = open('/proc/bus/input/devices').read().split('\n\n')
+    except OSError: return                                    # no input devices to read (a test machine)
+    for b in blocks:
         if any('Name="%s"' % n in b for n in volume.KEYBOARDS):
             for t in b.split():
                 if t.startswith('event'): yield '/dev/input/' + t
@@ -1218,7 +1215,7 @@ while True:
                 settty('\033[0m\033[2J\033[?25l\033[?7l'); open(ROT, 'w').write(str(new[1])); settty('\033[0m\033[2J\033[?25l\033[?7l'); palette_set(); DISP.clear()
                 fit_scale(); lens_set(); par_reset(); MOOD['pose'] = None; MOOD['sent'] = None; PREV[0] = None; fstart = tm; lastf = -1; S['dirty'] = True
             cur = new
-        lx = rd(als + '/in_illuminance_raw')
+        lx = rd(als + '/in_illuminance_raw') if als else None       # (no light sensor: the face is drawn all the same)
         if lx is not None:
             nd = True if lx < DARK_BELOW else (False if lx > LIGHT_ABOVE else dark)
             if nd != dark: log('dark' if nd else 'light', lx); dark = nd; PREV[0] = None; S['dirty'] = True
