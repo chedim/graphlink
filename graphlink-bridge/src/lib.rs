@@ -149,6 +149,15 @@ impl Published {
         self.last.insert(key, (rev, value, state));
     }
 
+    /// The remote that made these cells is gone: every cell it made becomes `Gone` (a seat that died did not retire its nodes), so the slots come back once the peer has acknowledged. What never got a slot is dropped.
+    fn retire_all(&mut self) {
+        self.pending = BTreeMap::new();
+        self.told = BTreeSet::new();
+        let live: Vec<String> = self.last.iter().filter(|(_, (_, _, st))| *st == CellState::Live).map(|(k, _)| k.clone()).collect();
+        for k in live { self.put(k, 0.0, CellState::Gone, J::Null); }
+        self.pending = BTreeMap::new();
+    }
+
     /// Try again the cells that did not fit.
     fn retry(&mut self) {
         for (key, (rev, value, state)) in std::mem::take(&mut self.pending) { self.put(key, rev, state, value); }
@@ -494,6 +503,7 @@ pub fn run() {
     // either end went: tell the other and end. With `own` the peer is not told when the REMOTE went: its link stays open for the next remote
     if let Ok(f) = remote.send(vec![Op::Bye { why: "the seat went".into() }]) { let _ = tcp.send(&f); }
     if own && !ctl.is_closed() && seat.is_open() {
+        table.retire_all();   // what that remote made goes with it
         kept = Some((seat, table, reader, remote_ns, peer_subs));
         continue;
     }

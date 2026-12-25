@@ -401,3 +401,26 @@ fn a_client_that_resets_before_it_is_accepted_does_not_end_the_bridge() {
     let _remote = dial(&peer.addr);
     assert!(peer.until(10000, opened), "the next remote was not served:\n{}", peer.stderr());
 }
+
+#[test]
+fn a_remote_that_goes_gives_back_every_cell_it_made_so_the_next_remote_finds_room() {
+    // 12 slots; three requests of three props take all twelve; the remote goes WITHOUT retiring them (a seat that died); the next remote's request must fit once the peer has read the table
+    let mut peer = Peer::start_with(&["--slots", "12"]);
+    let (mut tcp, mut link) = dial(&peer.addr);
+    assert!(peer.until(10000, opened));
+    let sc = loop_attach(&format!("/gl-{}-sc", peer.name));
+    let state = |id: &str, prop: &str| sc.get(&format!("{id}\u{1}{prop}"), SPINS, DEPTH).ok().flatten().map(|c| c.state);
+    for i in 0..3 {
+        let id = format!("membrane::Req:{i}");
+        remote_says(&mut tcp, &mut link, &id, 1.0, ValBody::Props(json!({"a": "x", "b": "y", "c": "z"})));
+        assert!(peer.until(5000, |_| state(&id, "c") == Some(CellState::Live)), "request {i} never became cells\n{}", peer.stderr());
+    }
+    drop(tcp);   // the remote goes, its nodes are not retired
+    let mut rec = Reclaim::new();
+    assert!(peer.until(5000, |_| (0..3).all(|i| ["", "a", "b", "c"].iter().all(|p| state(&format!("membrane::Req:{i}"), p) == Some(CellState::Gone)))), "the cells of the remote that went are still not Gone");
+    let seen = Reclaim::before(&sc);
+    rec.after(seen, &sc, &mut peer.pc, SPINS, DEPTH).unwrap();
+    let (mut tcp2, mut link2) = dial(&peer.addr);
+    remote_says(&mut tcp2, &mut link2, "membrane::Req:9", 1.0, ValBody::Props(json!({"a": "x", "b": "y", "c": "z"})));
+    assert!(peer.until(5000, |_| state("membrane::Req:9", "c") == Some(CellState::Live)), "the next remote's request never became cells: the table is full of the one that went\n{}", peer.stderr());
+}
