@@ -19,8 +19,9 @@ Everything is `<ns>::<Class>:<key>`, one entity per observed thing, one cell per
 | `Memory` | `main` | `total_bytes`, `free_bytes`, `used_bytes`, `swap_total_bytes`, `swap_free_bytes` |
 | `Mount` | the mount point, made id-safe (`/Volumes/Data` → `_Volumes_Data`) | `mount_point`, `device`, `fs_type`, `read_only`, `total_bytes`, `free_bytes` |
 | `Net` | the interface name | `name`, `up`, `loopback`, `addr` (a list) |
-| `Process` | `pid@start` (the start time in seconds) | `pid`, `ppid`, `uid`, `name`, `comm`, `start_time` |
+| `Process` | `pid@start` (the start time in seconds since the epoch) | `pid`, `ppid`, `uid`, `name`, `comm`, `start_time` (macOS: libproc; Linux: `/proc/<pid>/stat` and `status`, the same props) |
 | `Processes` | `all` | `count`, `capped`, `max` |
+| `Processes` | `running` | `members`: the keys of the programs this peer started plus the observed `pid@start` keys (writable: `graphlink-os/README.md`) |
 | `Source` | one per source (`host`, `cpu`, `memory`, `mounts`, `net`, `processes`) | `ok`, and `error` when it failed |
 
 **Stable identities.** A thing's key is chosen so the seat can tell "the same thing" from "a new one": a mount by its mount point, an interface by its name, a
@@ -74,7 +75,7 @@ mapped with sane values, at least the root filesystem and one interface are mapp
 - **Native events.** The sources poll on the tick; the `Source` trait is the seam for kqueue/`SystemConfiguration` (the "prefer events" half of the contract).
 - **Actuation.** Read-only by design in this slice. A typed request (a `Request:<id>` entity, a result/receipt, separately granted capabilities) is the
   follow-up; dangerous backends stay disabled.
-- **A Windows backend** (as for the shared-memory regions elsewhere in the workspace), and a fuller Linux backend; only macOS is the built platform, with a
-  host-name-only fallback elsewhere.
+- **A Windows backend** (as for the shared-memory regions elsewhere in the workspace), and a fuller Linux backend: Linux maps the host name and the processes
+  (`Process:<pid>@<start>`, `Processes:all`, read from `/proc`); the rest of the classes are macOS only.
 - **Correlation** of an entity back to the process/mount that produced it beyond the id, and a `freshness`/staleness rule beyond `observed_at`. The operators are
   named in `docs/frames.md`'s spirit and are the operator's to decide.

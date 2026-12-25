@@ -82,7 +82,20 @@ impl Bridge {
     fn sync(&mut self, now: f64) {
         let mut nodes: Vec<Node> = Vec::new();
         for s in self.sources.iter_mut() { s.observe(&self.ns, now, &mut nodes); }
+        // the host's processes are members of the running list beside the managed ones (a managed program once, by its own key)
+        let prefix = format!("{}::Process:", self.ns);
+        let managed = self.jobs.managed_pids();
+        let observed: Vec<(String, i64)> = nodes.iter().filter_map(|n| {
+            let key = n.eid.strip_prefix(&prefix)?;
+            let pid = n.props.iter().find(|(k, _)| k == "pid")?.1.as_i64()?;
+            key.contains('@').then(|| (key.to_string(), pid))
+        }).collect();
+        self.jobs.set_observed(observed.iter().map(|(k, _)| k.clone()));
         nodes.extend(self.jobs.nodes(&self.ns, now));
+        let running = format!("{}::Processes:running", self.ns);
+        if let Some(list) = nodes.iter_mut().find(|n| n.eid == running).and_then(|n| n.props.iter_mut().find(|(k, _)| k == "members")).and_then(|(_, v)| v.as_array_mut()) {
+            list.extend(observed.into_iter().filter(|(_, pid)| !managed.contains(&(*pid as i32))).map(|(k, _)| J::String(k)));
+        }
         nodes.push(Node::new(format!("{}::About:main", self.ns)).set("doc", ABOUT_DOC).set("text", about_text(&self.ns)));
         let mut live: HashSet<String> = HashSet::new();
         let mut seen: HashMap<String, Vec<(String, J)>> = HashMap::new();

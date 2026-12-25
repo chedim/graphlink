@@ -2,8 +2,12 @@
 //! member of `os::Processes:running`, stops it by removing it, and the peer publishes its status/output; a write to anything else is refused.
 mod common;
 use common::*;
+use graphlink_core::frame::Op;
+use graphlink_core::link::Event;
 use graphlink_os::bridge::Bridge;
+use graphlink_os::observe::{Node, Source};
 use graphlink_os::proc::Jobs;
+use std::sync::{Arc, Mutex};
 use serde_json::{json, Value as J};
 use std::time::{Duration, Instant};
 
@@ -129,4 +133,56 @@ fn a_channel_through_the_link_is_input_reads_and_a_close_each_saying_what_the_pr
     seat.write("w6", "os::Process:sh:close:1", "", json!({"props": json!({})}));
     wait(&mut seat, &mut b, "os::Process:sh:close:1", "killed", json!(false));
     wait(&mut seat, &mut b, "os::Process:sh", "status", json!("exited"));
+}
+
+/// An observer whose processes the test sets: `pid@start` keys, as the host backends publish them.
+struct Fake(Arc<Mutex<Vec<String>>>);
+impl Source for Fake {
+    fn observe(&mut self, ns: &str, now: f64, out: &mut Vec<Node>) {
+        for k in self.0.lock().unwrap().iter() { out.push(Node::new(format!("{ns}::Process:{k}")).set("pid", k.split('@').next().unwrap().parse::<u32>().unwrap()).meta("os:fake", now)); }
+    }
+}
+fn rig_observed(tag: &str, keys: &[&str]) -> (FakeSeat, Bridge, Arc<Mutex<Vec<String>>>) {
+    let host = Arc::new(Mutex::new(keys.iter().map(|k| k.to_string()).collect::<Vec<_>>()));
+    let mut seat = FakeSeat::start(tag);
+    let peer = seat.peer();
+    let mut b = Bridge::new(peer, NS, vec![Box::new(Fake(host.clone()))], Jobs::new().max_jobs(8).out_cap(1500).run_timeout_s(30.0));
+    for _ in 0..30 { b.tick(1_000.0).unwrap(); seat.pump(); }
+    (seat, b, host)
+}
+fn refusal(seat: &FakeSeat, wid: &str) -> Option<Option<String>> { seat.events.iter().find_map(|e| if let Event::Op(Op::Res { wid: w, refused }) = e { (w == wid).then(|| refused.clone()) } else { None }) }
+
+/// The list is the map of the machine (#1143): the processes the host runs are in `Processes:running.members`, a managed one once (not again as its observed self), and one that ends leaves.
+#[test]
+fn the_running_list_is_what_the_machine_runs_managed_and_observed() {
+    let (mut seat, mut b, host) = rig_observed("pr_map", &["100@5", "200@6"]);
+    wait(&mut seat, &mut b, "os::Processes:running", "members", json!(["100@5", "200@6"]));
+    seat.write("w1", "os::Process:m", "", json!({"props": json!({"argv":["/bin/sleep","30"]})}));
+    seat.write("w2", "os::Processes:running", "members", json!(["m", "100@5", "200@6"]));
+    wait(&mut seat, &mut b, "os::Process:m", "status", json!("running"));
+    let pid = cell(&seat.reader(), "os::Process:m", "pid").and_then(|p| p.as_u64()).unwrap();
+    host.lock().unwrap().push(format!("{pid}@7"));   // the host sees the managed program too
+    host.lock().unwrap().retain(|k| k != "200@6");   // and 200 ended
+    wait(&mut seat, &mut b, "os::Processes:running", "members", json!(["m", "100@5"]));
+    seat.write("w3", "os::Processes:running", "members", json!(["100@5"]));   // leaving: the managed one is stopped
+    wait(&mut seat, &mut b, "os::Process:m", "status", json!("stopped"));
+}
+
+/// A write of the whole list made from an old snapshot (#1143): what appeared meanwhile is not stopped (an observed process leaves the list only by ending), and an observed key that ended since is no refusal.
+#[test]
+fn a_stale_list_does_not_touch_what_the_host_runs_and_is_not_refused_for_what_ended() {
+    let (mut seat, mut b, _host) = rig_observed("pr_stale", &["100@5", "300@9"]);
+    wait(&mut seat, &mut b, "os::Processes:running", "members", json!(["100@5", "300@9"]));
+    seat.write("w1", "os::Process:n", "", json!({"props": json!({"argv":["/bin/sleep","30"]})}));
+    // the snapshot has 100@5 (still there), 200@6 (ended since) and misses 300@9 (appeared since)
+    seat.write("w2", "os::Processes:running", "members", json!(["n", "100@5", "200@6"]));
+    wait(&mut seat, &mut b, "os::Process:n", "status", json!("running"));
+    assert_eq!(refusal(&seat, "w2"), Some(None), "the whole write is accepted");
+    wait(&mut seat, &mut b, "os::Processes:running", "members", json!(["n", "100@5", "300@9"]));
+    // a key that was never a process is still refused
+    seat.write("w3", "os::Processes:running", "members", json!(["n", "nope"]));
+    for _ in 0..10 { b.tick(1_000.0).unwrap(); seat.pump(); }
+    assert!(matches!(refusal(&seat, "w3"), Some(Some(why)) if why.contains("no Process nope")));
+    seat.write("w4", "os::Processes:running", "members", json!([]));
+    for _ in 0..5 { b.tick(1_000.0).unwrap(); seat.pump(); }
 }

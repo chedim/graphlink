@@ -88,6 +88,8 @@ pub struct Jobs {
     run_timeout_s: Option<f64>,
     /// How long a finished job (and its Process entity) is kept for reading; None (or 0) keeps it for ever.
     keep_finished_s: Option<f64>,
+    /// The `pid@start` keys the host's observer sees now (set by the bridge each turn): members of `Processes:running` that this peer did not start.
+    observed: std::collections::HashSet<String>,
 }
 
 fn drain(mut src: impl std::io::Read + Send + 'static, sink: Arc<Mutex<Vec<u8>>>, last: Arc<Mutex<Instant>>) {
@@ -98,6 +100,9 @@ fn drain(mut src: impl std::io::Read + Send + 'static, sink: Arc<Mutex<Vec<u8>>>
 }
 
 /// `~/` and `~` in an argv word or a path: the user's home (argv is still literal: no globs, variables or pipes).
+/// A key as the observer makes them: `<pid>@<start>`.
+fn is_observed_key(k: &str) -> bool { k.split_once('@').map_or(false, |(a, b)| !a.is_empty() && !b.is_empty() && a.bytes().all(|c| c.is_ascii_digit()) && b.bytes().all(|c| c.is_ascii_digit())) }
+
 fn expand_home(s: &str) -> String {
     if let Ok(home) = std::env::var("HOME") {
         if let Some(rest) = s.strip_prefix("~/") { return format!("{home}/{rest}"); }
@@ -119,7 +124,7 @@ fn cut_middle(s: &str, cap: Option<usize>) -> String {
 }
 
 impl Jobs {
-    pub fn new() -> Jobs { Jobs { map: BTreeMap::new(), cap: None, out_cap: None, run_timeout_s: None, keep_finished_s: None } }
+    pub fn new() -> Jobs { Jobs { map: BTreeMap::new(), cap: None, out_cap: None, run_timeout_s: None, keep_finished_s: None, observed: Default::default() } }
 
     /// The most running processes (an attach over it is refused).
     pub fn max_jobs(mut self, n: usize) -> Jobs { self.cap = Some(n); self }
@@ -180,7 +185,7 @@ impl Jobs {
         }
     }
 
-    /// The members of `Processes:running` are written: what enters runs, what leaves is killed. All or nothing: a refusal changes nothing.
+    /// The members of `Processes:running` are written: a created Process that enters runs, a managed one that leaves is killed; the host's own processes (`pid@start`) are protected: never stopped here (leaving them out of a list is accepted: a proposal, graphlink-os/README.md). All or nothing: a refusal changes nothing.
     pub fn set_members(&mut self, value: &J, now: f64) -> Option<String> {
         self.reap(now);
         let Some(list) = value.as_array() else { return Some("refused: Processes:running.members is a list of Process keys".into()) };
@@ -188,6 +193,8 @@ impl Jobs {
         let mut start = vec![];
         for k in &want {
             match self.map.get(k) {
+                // a process of the host: it is in the list already (nothing to start), or it has ended since the writer read the list (it is out of the list as written)
+                None if self.observed.contains(k) || is_observed_key(k) => {}
                 None => return Some(format!("refused: no Process {k}: create it before attaching it to Processes:running")),
                 Some(j) if j.running() => {}
                 Some(j) if j.status != "created" => return Some(format!("refused: Process {k} has finished (status {}); a Process is one-shot: create a new one", j.status)),
@@ -202,6 +209,10 @@ impl Jobs {
         for k in start { if let Err(why) = self.start(&k, now) { return Some(why); } }
         None
     }
+
+    /// The observer's keys of this turn, and the pids of the programs this peer runs (they are listed by their own key, not twice).
+    pub fn set_observed(&mut self, keys: impl Iterator<Item = String>) { self.observed = keys.collect(); }
+    pub fn managed_pids(&self) -> Vec<i32> { self.map.values().filter(|j| j.running()).filter_map(|j| j.pid).collect() }
 
     /// The keys that run now: the members of `Processes:running`.
     pub fn members(&self) -> Vec<String> { self.map.iter().filter(|(_, j)| j.running()).map(|(k, _)| k.clone()).collect() }
