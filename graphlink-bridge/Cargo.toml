@@ -23,3 +23,6 @@ graphlink-auth = { workspace = true }
 graphlink-shm = { workspace = true }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 
+
+[dev-dependencies]
+libc = "0.2"

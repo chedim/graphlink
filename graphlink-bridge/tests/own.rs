@@ -10,7 +10,7 @@ use graphlink_core::frame::{Op, Target, ValBody, VERSION};
 use graphlink_core::link::{Event, Link, Me};
 use graphlink_core::transport::Transport;
 use graphlink_net::Tcp;
-use graphlink_shm::cells::{Cells, CellState, CellsReader};
+use graphlink_shm::cells::{Cells, CellState, CellsReader, Reclaim};
 use graphlink_shm::Shm;
 use serde_json::{json, Value as J};
 
@@ -48,15 +48,16 @@ fn token_file(secret: &std::path::Path, ns: &str) -> std::path::PathBuf {
 }
 
 /// the peer's end, as a program started with `serve --peer <name> ...` plays it: attach the rings the bridge made, make its own cell table, answer the seat's hello, show nodes as cells
-struct Peer { _names: Names, name: String, ctl: Shm, pc: Cells, link: Link, events: Vec<Event>, _bridge: Kill, addr: String }
+struct Peer { _names: Names, name: String, ctl: Shm, pc: Cells, link: Link, events: Vec<Event>, _bridge: Kill, addr: String, log: std::path::PathBuf }
 impl Peer {
     fn start() -> Peer { Peer::start_with(&[]) }
     fn start_with(extra: &[&str]) -> Peer {
         let name = peer_name();
         let names = Names(name.clone());
+        let log = std::env::temp_dir().join(format!("graphlink-own-log-{}-{}", std::process::id(), unique()));
         let mut bridge = Command::new(BRIDGE)
             .args(["own", "127.0.0.1:0", "--peer", &name, "--ns", "mac", "--ring", "4096", "--slots", "64", "--key-cap", "128", "--val-cap", "1024", "--epoch", "1", "--spins", &SPINS.to_string(), "--depth", &DEPTH.to_string()])
-            .args(extra).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().unwrap();
+            .args(extra).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(std::fs::File::create(&log).unwrap()).spawn().unwrap();
         let mut line = String::new();
         BufReader::new(bridge.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
         let addr = line.trim().strip_prefix("listening ").unwrap_or_else(|| panic!("the first line was {line:?}")).to_string();
@@ -66,7 +67,7 @@ impl Peer {
         let mut ctl = ctl;
         let mut link = Link::new(Me { ns: "mac".into(), build: "t".into(), epoch: 1.0, support: vec![VERSION], initiator: false });
         ctl.send(&link.open()).unwrap();   // a peer says its hello on attaching, as the bridge does toward a seat
-        Peer { _names: names, name, ctl, pc, link, events: vec![], _bridge: Kill(bridge), addr }
+        Peer { _names: names, name, ctl, pc, link, events: vec![], _bridge: Kill(bridge), addr, log }
     }
     fn send(&mut self, ops: Vec<Op>) { let f = self.link.send(ops).expect("link open"); self.ctl.send(&f).unwrap(); }
     fn until(&mut self, ms: u64, done: impl Fn(&mut Peer) -> bool) -> bool {
@@ -82,6 +83,8 @@ impl Peer {
         }
         false
     }
+    /// what the bridge wrote on its standard error so far
+    fn stderr(&self) -> String { std::fs::read_to_string(&self.log).unwrap_or_default() }
     fn ops(&self) -> Vec<Op> { self.events.iter().filter_map(|e| if let Event::Op(o) = e { Some(o.clone()) } else { None }).collect() }
     fn show(&mut self, id: &str, prop: &str, rev: f64, value: J) {
         self.pc.put(&format!("{id}\u{1}"), rev, &json!(true)).unwrap();
@@ -332,4 +335,69 @@ fn what_the_peer_subscribed_to_is_asked_again_of_the_next_remote_and_its_values_
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(seen, Some(json!("m")), "the next remote's value never became a cell");
+}
+
+
+// ---- the table must tidy itself: a retired node gives back every cell, a cell that does not fit is told once, a failed accept ends nothing (docs/shared-memory.md 4b, docs/bridge-own.md)
+
+/// the remote says one node (`Val`), as the seat's bridge does for each node the seat has
+fn remote_says(tcp: &mut Tcp, link: &mut Link, id: &str, r: f64, body: ValBody) {
+    let f = link.send(vec![Op::Val { id: id.into(), r, t: None, rid: None, body }]).unwrap();
+    tcp.send(&f).unwrap();
+}
+
+#[test]
+fn a_node_that_goes_gives_back_every_one_of_its_cells_so_retired_requests_never_fill_the_table() {
+    // 12 slots; a request of three props takes four cells: without the cells of the props coming back the fourth request does not fit
+    let mut peer = Peer::start_with(&["--slots", "12"]);
+    let (mut tcp, mut link) = dial(&peer.addr);
+    assert!(peer.until(10000, opened));
+    let sc = loop_attach(&format!("/gl-{}-sc", peer.name));
+    let state = |id: &str, prop: &str| sc.get(&format!("{id}\u{1}{prop}"), SPINS, DEPTH).ok().flatten().map(|c| c.state);
+    let mut rec = Reclaim::new();
+    for i in 0..12 {
+        let id = format!("membrane::Req:{i}");
+        remote_says(&mut tcp, &mut link, &id, (2 * i + 1) as f64, ValBody::Props(json!({"a": "x", "b": "y", "c": "z"})));
+        assert!(peer.until(5000, |_| state(&id, "c") == Some(CellState::Live)), "request {i} never became cells: the table is full\n{}", peer.stderr());
+        remote_says(&mut tcp, &mut link, &id, (2 * i + 2) as f64, ValBody::Gone);
+        assert!(peer.until(5000, |_| ["", "a", "b", "c"].iter().all(|p| state(&id, p) == Some(CellState::Gone))), "request {i} went but not every one of its cells is Gone: {:?}", ["", "a", "b", "c"].map(|p| state(&id, p)));
+        // the peer has read the table, as membrama does each turn, and says so: the bridge may take the slots back
+        let seen = Reclaim::before(&sc);
+        rec.after(seen, &sc, &mut peer.pc, SPINS, DEPTH).unwrap();
+    }
+    assert!(!peer.stderr().contains("table is full"), "{}", peer.stderr());
+}
+
+#[test]
+fn a_cell_that_does_not_fit_is_told_once_not_at_every_retry() {
+    let mut peer = Peer::start_with(&["--slots", "4"]);
+    let (mut tcp, mut link) = dial(&peer.addr);
+    assert!(peer.until(10000, opened));
+    remote_says(&mut tcp, &mut link, "membrane::Req:1", 1.0, ValBody::Props(json!({"a": 1, "b": 2, "c": 3, "d": 4, "e": 5, "f": 6})));
+    // the table takes four of the seven cells; the others wait for slots that are never freed here, and the bridge retries them every few milliseconds
+    peer.until(1500, |_| false);
+    let log = peer.stderr();
+    let lines: Vec<&str> = log.lines().filter(|l| l.contains("cannot publish")).collect();
+    assert!(!lines.is_empty(), "the table should have been full:\n{log}");
+    let mut seen = std::collections::BTreeSet::new();
+    for l in &lines { assert!(seen.insert(*l), "the same cell was told more than once ({} lines): {l}", lines.len()); }
+}
+
+/// a client that connects and resets at once: on macOS the bridge's `accept` fails (the options of the new socket are refused: `Invalid argument`)
+fn connect_and_reset(addr: &str) {
+    use std::os::fd::AsRawFd;
+    let Ok(s) = std::net::TcpStream::connect(addr) else { return };   // a bridge that ended refuses: the assertion below says so
+    let l = libc::linger { l_onoff: 1, l_linger: 0 };
+    unsafe { libc::setsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_LINGER, &l as *const _ as *const libc::c_void, std::mem::size_of::<libc::linger>() as libc::socklen_t); }
+    drop(s);
+}
+
+#[test]
+fn a_client_that_resets_before_it_is_accepted_does_not_end_the_bridge() {
+    let mut peer = Peer::start();
+    for _ in 0..60 { connect_and_reset(&peer.addr); }
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(peer._bridge.0.try_wait().unwrap().is_none(), "the bridge ended on a client that reset:\n{}", peer.stderr());
+    let _remote = dial(&peer.addr);
+    assert!(peer.until(10000, opened), "the next remote was not served:\n{}", peer.stderr());
 }

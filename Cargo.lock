@@ -814,6 +814,7 @@ dependencies = [
  "graphlink-core",
  "graphlink-net",
  "graphlink-shm",
+ "libc",
  "serde_json",
 ]
 

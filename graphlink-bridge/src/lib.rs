@@ -123,7 +123,7 @@ fn nap() {
 }
 
 /// the remote's cell table as the seat reads it: one cell per prop and one for the node (`<id>` U+0001 `<prop>`, the node's own with an empty prop)
-struct Published { cells: Cells, last: BTreeMap<String, (f64, J, CellState)>, pending: BTreeMap<String, (f64, J, CellState)> }
+struct Published { cells: Cells, last: BTreeMap<String, (f64, J, CellState)>, pending: BTreeMap<String, (f64, J, CellState)>, told: BTreeSet<String> }
 
 impl Published {
     fn put(&mut self, key: String, rev: f64, state: CellState, value: J) {
@@ -139,12 +139,13 @@ impl Published {
             // a value that does not fit its slot becomes a cell that says so, never an old value left in place
             if self.cells.mark(&key, rev, CellState::Refused, &why).is_err() {
                 // not even that fits (the table is full): keep the cell to try again once the seat has acknowledged removals and slots are freed
-                if !self.pending.contains_key(&key) { eprintln!("graphlink-bridge: cannot publish {key:?} yet: {why}"); }
+                if self.told.insert(key.clone()) { eprintln!("graphlink-bridge: cannot publish {key:?} yet: {why}"); }   // once for the key, not at each retry
                 self.pending.insert(key, (rev, value, state));
                 return;
             }
         }
         self.pending.remove(&key);
+        self.told.remove(&key);
         self.last.insert(key, (rev, value, state));
     }
 
@@ -161,7 +162,14 @@ impl Published {
                 for (k, v) in props { self.put(format!("{id}\u{1}{k}"), r, CellState::Live, v); }
             }
             ValBody::Props(_) => {}
-            ValBody::Gone => self.put(ekey, r, CellState::Gone, J::Null),
+            ValBody::Gone => {
+                // the node's cells all go: a prop cell left `Live` keeps its slot for the life of the table (docs/shared-memory.md 4b); what never got a slot is simply dropped
+                self.pending.retain(|k, _| !k.starts_with(&ekey));
+                self.told.retain(|k| !k.starts_with(&ekey));
+                let props: Vec<String> = self.last.iter().filter(|(k, (_, _, st))| k.starts_with(&ekey) && **k != ekey && *st == CellState::Live).map(|(k, _)| k.clone()).collect();
+                for k in props { self.put(k, r, CellState::Gone, J::Null); }
+                self.put(ekey, r, CellState::Gone, J::Null);
+            }
             ValBody::Refused(why) => self.put(ekey, r, CellState::Refused, json!(why)),
         }
     }
@@ -343,11 +351,14 @@ pub fn run() {
     let mut kept: Option<(Link, Published, Option<CellsReader>, String, Vec<Op>)> = None;
     let mut seat_hello = seat_hello;
     let mut seat_table = seat_table;
+    let mut accept_err = String::new();   // the last failed accept that was written
     loop {
     let (mut tcp, mut remote, remote_ns, early) = loop {
         let mut tcp = match &listener {
             Some(l) => loop {
-                match l.accept() { Ok(Some(t)) => break t, Ok(None) => { if ctl.is_closed() { exit(0); } nap(); } Err(e) => fail(&format!("accept: {e}")) }
+                match l.accept() { Ok(Some(t)) => break t, Ok(None) => { if ctl.is_closed() { exit(0); } nap(); }
+                    // a client that reset before it was accepted fails here on macOS (`Invalid argument`): that client is lost, the bridge is not
+                    Err(e) => { if e.to_string() != accept_err { accept_err = e.to_string(); eprintln!("graphlink-bridge: accept: {e}"); } if ctl.is_closed() { exit(0); } nap(); } }
             },
             None => match &cfg.tls_cert {
                 None => Tcp::connect(cfg.addr.as_str()),
@@ -411,9 +422,9 @@ pub fn run() {
     let (mut seat, mut table, mut reader, events, peer_subs) = match again {
         // the next remote of an `own` bridge: the peer's link is open, the table and the reader are as they were; the remote asks for what it wants again
         // and what the peer subscribed to (once, to a seat that is now a new connection) is asked of this remote again
-        Some((seat, mut table, reader, _, peer_subs)) => { table.last = BTreeMap::new(); table.pending = BTreeMap::new(); (seat, table, reader, vec![], peer_subs) }
+        Some((seat, mut table, reader, _, peer_subs)) => { table.last = BTreeMap::new(); table.pending = BTreeMap::new(); table.told = BTreeSet::new(); (seat, table, reader, vec![], peer_subs) }
         None => {
-            let table = Published { cells: cells.unwrap(), last: BTreeMap::new(), pending: BTreeMap::new() };
+            let table = Published { cells: cells.unwrap(), last: BTreeMap::new(), pending: BTreeMap::new(), told: BTreeSet::new() };
             let reader: Option<CellsReader> = if own { None } else { Some(CellsReader::attach(format!("/gl-{}-{read}", cfg.peer)).unwrap_or_else(|e| fail(&format!("cannot attach the seat's cell table: {e}")))) };
             let mut seat = Link::new(me(&remote_ns, own));
             if let Some(t) = &seat_token { seat = seat.with_token(t.clone()); }
