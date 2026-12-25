@@ -14,6 +14,7 @@
 //!   graphlink-bridge own     <addr> --peer <name> --ns <ns> --ring <bytes> ... the same numbers ... [--allow-remote]   the other way round: no seat. The bridge makes the rings and the seat's cell table
 //!   (`/gl-<name>-ctl`, `/gl-<name>-sc`) as a seat would, so an unmodified shared-memory peer attaches and makes `/gl-<name>-pc`; it listens as `listen` does and to the remote it is the peer's namespace `--ns`.
 //!   The remote's `sub`, `read`, `query` and `wr` of the peer's nodes are answered from the peer's cells and the rings; the peer's reads of the seat's nodes go to the remote and its values become cells in `-sc`.
+//!   `own` serves one remote after another: a remote that goes does not end the bridge or the peer's link (`listen` and `connect` end with their remote).
 //!
 //! The seat makes `/gl-<name>-ctl` (control rings) and `/gl-<name>-sc` (its own cell table) first; the bridge attaches the rings, connects to `<addr>`, learns the remote's namespace from its
 //! `hello`, makes `/gl-<name>-pc` (the bridge's cell table: the remote's values, as the seat reads them) and answers the seat's `hello` with that namespace. Toward the remote the bridge says the
@@ -338,6 +339,11 @@ pub fn run() {
         std::io::stdout().flush().ok();
         Some(l)
     } else { None };
+    // `own` serves one remote after another: what belongs to the peer's side (its link, the cell table, the reader) is kept when a remote goes and used by the next one
+    let mut kept: Option<(Link, Published, Option<CellsReader>, String)> = None;
+    let mut seat_hello = seat_hello;
+    let mut seat_table = seat_table;
+    loop {
     let (mut tcp, mut remote, remote_ns, early) = loop {
         let mut tcp = match &listener {
             Some(l) => loop {
@@ -381,6 +387,7 @@ pub fn run() {
             }
         };
         match verdict {
+            Ok(ns) if kept.as_ref().map_or(false, |k| k.3 != ns) => { eprintln!("graphlink-bridge: a remote of {ns:?} is dropped: this peer serves {:?}", kept.as_ref().unwrap().3); }
             Ok(ns) => break (tcp, link, ns, early),
             Err(why) if cfg.listen => { eprintln!("graphlink-bridge: {why}"); }
             Err(why) => fail(&why),
@@ -391,23 +398,32 @@ pub fn run() {
     // the table and the reader are the two cell tables of the peer's rings: a bridge toward a seat makes `-pc` (the remote's values) and reads `-sc` (the seat's); with `own` it is the other way round
     // (`-sc` made above, and `-pc` is the peer's: it is attached once the peer has made it)
     let (made, read) = if own { ("sc", "pc") } else { ("pc", "sc") };
-    let cells = match seat_table {
-        Some(sc) => sc,
-        None => {
+    let again = kept.take();
+    let cells = match (seat_table.take(), &again) {
+        (_, Some(_)) => None,
+        (Some(sc), None) => Some(sc),
+        (None, None) => {
             // this name is the bridge's own: what a bridge that was killed left under it is removed first
             graphlink_shm::remove_region(&format!("/gl-{}-{made}", cfg.peer)).unwrap_or_else(|e| fail(&format!("cannot clear the old cell table: {e}")));
-            Cells::create(format!("/gl-{}-{made}", cfg.peer), cfg.slots, cfg.key_cap, cfg.val_cap, cfg.epoch).unwrap_or_else(|e| fail(&format!("cannot make the cell table: {e}")))
+            Some(Cells::create(format!("/gl-{}-{made}", cfg.peer), cfg.slots, cfg.key_cap, cfg.val_cap, cfg.epoch).unwrap_or_else(|e| fail(&format!("cannot make the cell table: {e}"))))
         }
     };
-    let mut table = Published { cells, last: BTreeMap::new(), pending: BTreeMap::new() };
+    let (mut seat, mut table, mut reader, mut events) = match again {
+        // the next remote of an `own` bridge: the peer's link is open, the table and the reader are as they were; the remote asks for what it wants again
+        Some((seat, mut table, reader, _)) => { table.last = BTreeMap::new(); table.pending = BTreeMap::new(); (seat, table, reader, vec![]) }
+        None => {
+            let table = Published { cells: cells.unwrap(), last: BTreeMap::new(), pending: BTreeMap::new() };
+            let reader: Option<CellsReader> = if own { None } else { Some(CellsReader::attach(format!("/gl-{}-{read}", cfg.peer)).unwrap_or_else(|e| fail(&format!("cannot attach the seat's cell table: {e}")))) };
+            let mut seat = Link::new(me(&remote_ns, own));
+            if let Some(t) = &seat_token { seat = seat.with_token(t.clone()); }
+            let _ = ctl.send(&seat.open());
+            let (events, reply) = match seat_hello.take() { Some(h) => seat.receive(h), None => (vec![], None) };
+            if let Some(r) = reply { let _ = ctl.send(&r); }
+            (seat, table, reader, events)
+        }
+    };
     let (mut reclaim, mut ack_failed) = (Reclaim::new(), false);
-    let mut reader: Option<CellsReader> = if own { None } else { Some(CellsReader::attach(format!("/gl-{}-{read}", cfg.peer)).unwrap_or_else(|e| fail(&format!("cannot attach the seat's cell table: {e}")))) };
     let mut subs = Subs::default();
-    let mut seat = Link::new(me(&remote_ns, own));
-    if let Some(t) = &seat_token { seat = seat.with_token(t.clone()); }
-    let _ = ctl.send(&seat.open());
-    let (events, reply) = match seat_hello { Some(h) => seat.receive(h), None => (vec![], None) };
-    if let Some(r) = reply { let _ = ctl.send(&r); }
     let mut to_remote: Vec<Op> = vec![];
     let mut to_seat: Vec<Op> = vec![];
     let mut done = events.iter().any(|e| matches!(e, Event::Failed { .. } | Event::Closed { .. }));
@@ -454,10 +470,16 @@ pub fn run() {
         if !done { nap(); }
     }
 
-    // either end went: tell the other and end
+    // either end went: tell the other and end. With `own` the peer is not told when the REMOTE went: its link stays open for the next remote
     if let Ok(f) = remote.send(vec![Op::Bye { why: "the seat went".into() }]) { let _ = tcp.send(&f); }
+    if own && !ctl.is_closed() && seat.is_open() {
+        kept = Some((seat, table, reader, remote_ns));
+        continue;
+    }
     if let Ok(f) = seat.send(vec![Op::Bye { why: "the remote went".into() }]) { let _ = ctl.send(&f); }
     ctl.flush();
+    break;
+    }
 }
 
 #[cfg(test)]

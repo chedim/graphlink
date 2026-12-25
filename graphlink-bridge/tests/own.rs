@@ -282,3 +282,19 @@ fn a_seats_connect_bridge_reaches_a_peer_through_the_own_bridge() {
     }
     assert_eq!(seen, Some(json!("through two bridges")), "the seat never read the peer's cell through the two bridges");
 }
+
+/// the Legion's seat restarts (a deploy) and its bridge dials again: the Mac's peer (`membrama`, 19 GB to load) must still be there
+#[test]
+fn a_second_remote_is_served_after_the_first_went_and_the_peer_is_never_told_the_remote_went() {
+    let mut peer = Peer::start();
+    peer.show("mac::Reply:1", "text", 1.0, json!("hello"));
+    let (first, lines) = watch(&peer.addr, "mac::Reply:1");
+    assert!(line_with(&lines, 10000, |j| j["props"]["text"] == json!("hello")).is_some(), "the first remote was not served");
+    assert!(peer.until(10000, opened), "the peer never got the seat's hello");
+    drop(first);   // the first remote goes
+    assert!(!peer.until(1500, |p| p.events.iter().any(|e| matches!(e, Event::Closed { .. } | Event::Failed { .. }))), "the peer was told the remote went");
+    assert!(peer._bridge.0.try_wait().unwrap().is_none(), "the bridge ended with its first remote");
+    let (_w, lines) = watch(&peer.addr, "mac::Reply:1");
+    assert!(line_with(&lines, 10000, |j| j["props"]["text"] == json!("hello")).is_some(), "the second remote was not served the peer's cells");
+    assert!(peer._bridge.0.try_wait().unwrap().is_none(), "the bridge ended");
+}
