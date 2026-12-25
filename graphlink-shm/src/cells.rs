@@ -176,6 +176,10 @@ impl View {
 
     fn gone_seq(&self) -> u64 { self.u64_at(H_GONE).load(Ordering::Acquire) }
 
+    /// a number that changes whenever any cell is written: the sum of the slots' sequence numbers (every write raises its slot's number, the seqlock), read without copying a cell;
+    /// a reader that finds it the same as the last time knows nothing was written since
+    fn stamp_sum(&self) -> u64 { (0..self.slots).fold(0u64, |a, i| a.wrapping_add(self.u64_at(self.slot(i) + S_SEQ).load(Ordering::Acquire))) }
+
     fn scan(&self, prefix: &str, spins: u64, depth: usize) -> Result<Vec<(String, Cell)>, String> {
         let mut out = vec![];
         for i in 0..self.slots {
@@ -360,6 +364,8 @@ impl Cells {
 
     pub fn get(&self, key: &str, spins: u64, depth: usize) -> Result<Option<Cell>, String> { self.v.get(key, spins, depth) }
     pub fn scan(&self, prefix: &str, spins: u64, depth: usize) -> Result<Vec<(String, Cell)>, String> { self.v.scan(prefix, spins, depth) }
+    /// a number that changes whenever any cell of the table is written (see `CellsReader::generation`)
+    pub fn generation(&self) -> u64 { self.v.stamp_sum() }
 
     /// How many removals (a cell becoming `Gone`) this table has had.
     pub fn gone_seq(&self) -> u64 { self.v.gone_seq() }
@@ -436,6 +442,9 @@ impl CellsReader {
     pub fn get(&self, key: &str, spins: u64, depth: usize) -> Result<Option<Cell>, String> { self.v.get(key, spins, depth) }
     /// Every cell whose key starts with `prefix`.
     pub fn scan(&self, prefix: &str, spins: u64, depth: usize) -> Result<Vec<(String, Cell)>, String> { self.v.scan(prefix, spins, depth) }
+    /// a number that changes whenever any cell of the table is written: the sum of the slots' sequence numbers (every write raises its slot's number: the seqlock), read
+    /// without copying a cell, so a reader that polls can skip the table when it finds the number as it was; costs one read per slot
+    pub fn generation(&self) -> u64 { self.v.stamp_sum() }
 }
 
 impl Drop for CellsReader {

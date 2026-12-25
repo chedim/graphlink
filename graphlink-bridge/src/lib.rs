@@ -218,29 +218,40 @@ fn from_remote(events: Vec<Event>, remote_ns: &str, wire: &Wire, table: &mut Pub
 
 /// what the remote subscribed to, and which cell revisions of the seat's table it has been sent
 #[derive(Default)]
-struct Subs { list: Vec<(Target, Option<Vec<String>>)>, sent: BTreeMap<String, f64>, down: BTreeSet<String> }
+struct Subs { list: Vec<(Target, Option<Vec<String>>)>, sent: BTreeMap<String, f64>, down: BTreeSet<String>, stamp: Option<u64> }
 
 fn covers(t: &Target, id: &str) -> bool { match t { Target::Id(i) => i == id, Target::Prefix(p) => id.starts_with(p.as_str()) } }
 
 impl Subs {
     fn add(&mut self, target: Target, props: Option<Vec<String>>) {
+        self.stamp = None;      // a new subscription reads the table whatever its stamp says
         self.forget(&target);   // a subscription again sends the values again
         self.list.retain(|(t, _)| *t != target);
         self.list.push((target, props));
     }
-    fn remove(&mut self, target: &Target) { self.list.retain(|(t, _)| t != target); self.forget(target); }
+    fn remove(&mut self, target: &Target) { self.stamp = None; self.list.retain(|(t, _)| t != target); self.forget(target); }
     fn forget(&mut self, target: &Target) {
         self.sent.retain(|k, _| !covers(target, k.split('\u{1}').next().unwrap_or("")));
         self.down.retain(|id| !covers(target, id));
     }
 
-    /// the seat's cells for what the remote subscribed to: a `val` for each node with a cell newer than the last one sent, `gone` (or `refused`) once for a node that is not live
+    /// the seat's cells for what the remote subscribed to: a `val` for each node with a cell newer than the last one sent, `gone` (or `refused`) once for a node that is not live.
+    /// The table is read only when something was written since the last pass (its stamp changed: reading the stamp copies no cell), and then ONCE, the cells grouped by node: the
+    /// bridge polls every few milliseconds, and a pass over the whole table for every node of every poll kept a bridge at two thirds of a core with nothing happening
     fn relay(&mut self, reader: &CellsReader, spins: u64, depth: usize, wire: &Wire, out: &mut Vec<Op>) {
+        if self.list.is_empty() { return; }
+        let stamp = reader.generation();
+        if self.stamp == Some(stamp) { return; }
+        let mut by_id: BTreeMap<String, Vec<(String, graphlink_shm::cells::Cell)>> = BTreeMap::new();
+        match reader.scan("", spins, depth) {
+            Ok(rows) => for (k, c) in rows { if let Some((id, _)) = k.split_once('\u{1}') { by_id.entry(id.to_string()).or_default().push((k, c)); } },
+            Err(e) => { eprintln!("graphlink-bridge: the seat's cells: {e}"); return }   // not stamped: the next poll reads again
+        }
         let mut ids: BTreeSet<String> = BTreeSet::new();
         for (t, _) in &self.list {
             match t {
                 Target::Id(i) => { ids.insert(i.clone()); }
-                Target::Prefix(p) => { if let Ok(rows) = reader.scan(p, spins, depth) { ids.extend(rows.into_iter().filter_map(|(k, _)| k.split_once('\u{1}').map(|(id, _)| id.to_string()))); } }
+                Target::Prefix(p) => { ids.extend(by_id.iter().filter(|(_, rows)| rows.iter().any(|(k, _)| k.starts_with(p.as_str()))).map(|(id, _)| id.clone())); }
             }
         }
         for id in ids {
@@ -259,7 +270,7 @@ impl Subs {
             let named: Vec<&Option<Vec<String>>> = self.list.iter().filter(|(t, _)| covers(t, &id)).map(|(_, p)| p).collect();
             let all = named.iter().any(|p| p.is_none());
             let wanted: Vec<&String> = named.iter().filter_map(|p| p.as_ref()).flatten().collect();
-            let rows = match reader.scan(&format!("{id}\u{1}"), spins, depth) { Ok(r) => r, Err(e) => { eprintln!("graphlink-bridge: cells of {id}: {e}"); continue } };
+            let rows = by_id.remove(&id).unwrap_or_default();
             let (mut props, mut rev) = (serde_json::Map::new(), 0f64);
             for (key, c) in rows {
                 let Some((_, prop)) = key.split_once('\u{1}').map(|(i, p)| (i.to_string(), p.to_string())) else { continue };
@@ -268,6 +279,7 @@ impl Subs {
             }
             if !props.is_empty() { out.push(Op::Val { id: wire.outward(&id), r: rev, t: None, rid: None, body: ValBody::Props(J::Object(props)) }); }
         }
+        self.stamp = Some(stamp);   // the stamp read BEFORE the pass: a write during it changes the stamp and is read by the next poll
     }
 }
 
@@ -410,4 +422,64 @@ pub fn run() {
     if let Ok(f) = remote.send(vec![Op::Bye { why: "the seat went".into() }]) { let _ = tcp.send(&f); }
     if let Ok(f) = seat.send(vec![Op::Bye { why: "the remote went".into() }]) { let _ = ctl.send(&f); }
     ctl.flush();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    /// the seat of Memo's size: 8192 cells, a few hundred live under a hundred nodes of a namespace the remote subscribed to by prefix
+    fn full_table(name: &str) -> (Cells, CellsReader) {
+        let mut sc = Cells::create(name, 8192, 128, 4096, 1).unwrap();
+        for n in 0..100 {
+            for p in 0..6 { sc.put(&format!("peer::Msg:{n}\u{1}prop{p}"), 1.0, &json!("x".repeat(600))).unwrap(); }
+            sc.put(&format!("peer::Msg:{n}\u{1}"), 1.0, &json!(null)).unwrap();
+        }
+        let rd = CellsReader::attach(name).unwrap();
+        (sc, rd)
+    }
+
+    /// a bridge connected to an idle peer must cost next to nothing: the relay of a table where nothing changed since it was last sent may not read the whole table for every node, every 5 ms
+    /// (found on the seat of Memo: two bridges at 64% of a core each, 26 minutes, nothing happening). The budget is a proposal, not approved: one relay of an unchanged table under 3 ms
+    #[test]
+    fn a_relay_of_a_table_that_did_not_change_is_cheap() {
+        let name = format!("/gl-t{}x{}", std::process::id() % 100000, 1);
+        let (_sc, rd) = full_table(&name);
+        let wire = Wire { name: "peer".into(), named: false };
+        let mut subs = Subs::default();
+        subs.add(Target::Prefix("peer::".into()), None);
+        let mut out = vec![];
+        subs.relay(&rd, 1000, 8, &wire, &mut out);   // the first relay sends everything
+        assert!(!out.is_empty(), "the first relay sends the cells");
+        let t = Instant::now();
+        let rounds = 20;
+        for _ in 0..rounds { out.clear(); subs.relay(&rd, 1000, 8, &wire, &mut out); assert!(out.is_empty(), "nothing changed, nothing is sent"); }
+        let each = t.elapsed() / rounds;
+        let _ = graphlink_shm::remove_region(&name);
+        assert!(each < Duration::from_millis(3), "one relay of an unchanged table took {each:?}: the bridge would spin at 5 ms a round");
+    }
+
+    /// the skip must never hide a change: a cell written after a pass that found nothing new is sent by the next relay, and a new subscription reads the table again
+    #[test]
+    fn a_write_after_an_idle_pass_is_still_relayed() {
+        let name = format!("/gl-t{}x{}", std::process::id() % 100000, 2);
+        let (mut sc, rd) = full_table(&name);
+        let wire = Wire { name: "peer".into(), named: false };
+        let mut subs = Subs::default();
+        subs.add(Target::Prefix("peer::".into()), None);
+        let mut out = vec![];
+        subs.relay(&rd, 1000, 8, &wire, &mut out);
+        out.clear();
+        subs.relay(&rd, 1000, 8, &wire, &mut out);
+        assert!(out.is_empty(), "an idle pass sends nothing");
+        sc.put("peer::Msg:7\u{1}prop3", 2.0, &json!("changed")).unwrap();
+        subs.relay(&rd, 1000, 8, &wire, &mut out);
+        assert!(out.iter().any(|o| matches!(o, Op::Val { id, .. } if id == "peer::Msg:7")), "the changed cell goes out: {out:?}");
+        out.clear();
+        subs.add(Target::Id("peer::Msg:9".into()), None);
+        subs.relay(&rd, 1000, 8, &wire, &mut out);
+        assert!(out.iter().any(|o| matches!(o, Op::Val { id, .. } if id == "peer::Msg:9")), "a new subscription sends the node's values again: {out:?}");
+        let _ = graphlink_shm::remove_region(&name);
+    }
 }
