@@ -192,7 +192,7 @@ FACES = json.load(open(D + '/faces2.json'))
 import faceparam
 import headrender
 import gag
-import battery, rear, voice, cue, flip
+import battery, rear, voice, cue, flip, mute
 # ---- THE HEAD TURN: after a long time without a touch, the whole head (a 3D ellipsoid carrying the same face: headrender.py) turns toward the graph's strongest recent activity ----
 IDLE_TURN_S = 5.0        # OPERATOR'S CHOICE (2026-12-24): 5 s for now, for testing; they chose 60 s earlier: put it back to 60 when they say
 HEAD_MAX_YAW = 35.0      # proposal: degrees, the head's largest turn to the side
@@ -315,7 +315,7 @@ def touch_report(pts):
     if state != T['wstate'] and ((was and not T['down']) or tm - T['wt'] >= TOUCH_FILE_EVERY):
         T['wstate'] = state; T['wt'] = tm
         atomic_json(TOUCH_FILE, {'down': state[0], 'x': state[1], 'y': state[2], 'fingers': state[3], 'at': round(time.time(), 3)})
-        touch_out(('move' if was else 'down') if T['down'] else 'up', state[1], state[2])
+        touch_out(('move' if was else 'down') if T['down'] else ('mute' if T.pop('mute_up', False) else 'up'), state[1], state[2])   # a tap on the mic button is written ONCE, as the lift's kind (a separate write would be overwritten by the lift at once)
 def face_hit(u, v):
     L = S.get('lens')
     return bool(L) and ((u - L[0]) / L[2]) ** 2 + ((v - L[1]) / L[3]) ** 2 <= 1.0
@@ -330,9 +330,11 @@ def nose_rect():
 def nose_hit(u, v):
     r = nose_rect()
     return bool(r) and r[0] <= u <= r[2] and r[1] <= v <= r[3]
+MIC_FILE = os.environ.get('FACE_MIC_FILE', IN + '/mic.json'); MIC = {'muted': True}   # the mic button (docs/console-face.md 5f): what the seat says (face/mic.json), muted unless it is fresh and says otherwise
 def touch_tap(u, v):
     TOUCH['tap_t'] = time.monotonic(); TOUCH['tap_id'] += 1
     if TOUCH['pt'] is None or not TOUCH['down']: TOUCH['pt'] = (u, v)
+    if mute.hit(u, v, S['cols'], S['rows'], CELL_W, CELL_H): TOUCH['mute_up'] = True; return   # the mic button: the lift reports it (touch_report), nothing else happens here (the seat flips the microphone)
     if nose_hit(u, v): kind = 'boop'; boop_fire(time.monotonic())            # a boop has its own streak and lines
     elif face_hit(u, v): kind = 'poke'; poke_fire(time.monotonic())
     else: kind = 'tap'
@@ -797,6 +799,7 @@ def build_bg(sub):
         a = t*w; txt = (' ' + name + ' ').center(w)
         for k, c in enumerate(txt): ch[rows-1][a+k] = c; st[rows-1][a+k] = 6 if t == 0 else 1
         S['tabs'].append((a, a+w, name))
+    mute.draw(ch, st, cols, rows, MIC['muted'])
     S['bg'] = (ch, st); S['pr'] = pr; S['ec'] = ec
 def face_ops(f):
     """A face frame as slice writes, built once per frame: (y, x, chars, style) rows, opaque between the first and last mark of a row."""
@@ -1186,6 +1189,8 @@ while True:
         if b != S['bar']: S['bar'] = b; S['dirty'] = True
     if tm - lastsub >= SUB_POLL:
         lastsub = tm
+        mm = mute.read_muted(MIC_FILE, time.time())
+        if mm != MIC['muted']: MIC['muted'] = mm; S['dirty'] = True
         try: ns = open(SUB).read().strip().split('\n')[0]
         except Exception: ns = ''
         if ns != sub: sub = ns; S['dirty'] = True
