@@ -1,0 +1,16 @@
+[package]
+name = "graphlink-face"
+version.workspace = true
+edition.workspace = true
+description = "graphlink-face: the face kernel; a character's head drawn as a grid of cells, the same on the console and in the page"
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+serde_json = { version = "1", features = ["float_roundtrip"] }
