@@ -191,7 +191,7 @@ FACES = json.load(open(D + '/faces2.json'))
 import faceparam
 import headrender
 import gag
-import battery, rear, voice, cue, flip, mute
+import battery, rear, voice, cue, flip, mute, muffle
 # ---- THE HEAD TURN: after a long time without a touch, the whole head (a 3D ellipsoid carrying the same face: headrender.py) turns toward the graph's strongest recent activity ----
 IDLE_TURN_S = 5.0        # OPERATOR'S CHOICE (2026-12-24): 5 s for now, for testing; they chose 60 s earlier: put it back to 60 when they say
 HEAD_MAX_YAW = 35.0      # proposal: degrees, the head's largest turn to the side
@@ -430,10 +430,13 @@ def poke_tick(tm):
     if bl != P.get('bl'): P['bl'] = bl; ch = True
     cl = CUES.line(tm)                                                 # a cue's line (5j), while the cue lasts
     if cl != P.get('cl'): P['cl'] = cl; ch = True
+    mu = muffle.look(tm)['line'] if MIC['muted'] else None             # the muffled line (docs/console-face.md 5f), while the mic is muted
+    if mu != P.get('mu'): P['mu'] = mu; ch = True
     return ch
 def poke_sub(tm, sub):
     if tm < POKE['until']: S['subst'] = 1; return POKE['line']
     if POKE.get('cl'): S['subst'] = 1; return POKE['cl']                          # a cue's line
+    if POKE.get('mu'): S['subst'] = 1; return POKE['mu']                         # the muffled head's mmph
     if POKE.get('bl'): S['subst'] = 1; return POKE['bl']                         # the poke line is dim, the real subtitle stays in its file
     if ROLL['line'] is not None: S['subst'] = 1; return ROLL['line']                    # after a flip the character says what it felt
     S['subst'] = 3; return sub
@@ -584,6 +587,7 @@ def mood_face_rows(pose, hq=(0.0, 0.0), sw=(0.0, 0.0), rq=0):
         if time.monotonic() - HEAD['log'] >= 2.0 and HEAD['ms']:
             HEAD['log'] = time.monotonic(); m = HEAD['ms']; HEAD['ms'] = []
             log('head yaw %.1f pitch %.1f | face render ms mean %.2f max %.2f (n %d)' % (HEAD['yaw'], HEAD['pitch'], sum(m) / len(m), max(m), len(m)))
+    if MIC['muted']: ml = muffle.look(time.monotonic()); rows = muffle.apply(rows, sk[0], sk[1], faceparam, ml['bulge'], hq[0], hq[1])      # the muffled head (docs/console-face.md 5f): headphones and a gag while the microphone is muted
     if sk != key:
         ox, oy = (key[0] - sk[0]) // 2, (key[1] - sk[1]) // 2; out = [' ' * key[0] for _ in range(key[1])]
         for j, r in enumerate(rows): out[j + oy] = ' ' * ox + r + ' ' * (key[0] - ox - sk[0])
@@ -675,9 +679,12 @@ def mood_tick(tm):
     q = lambda x, s: round(x / s) * s
     pose = (round(q(eyes, .04), 3), round(q(M['lh'], .1), 2), round(q(M['lv'], .1), 2), round(q(min(1.0, cur[1] + TOUCH_STARTLE * tg['k'] + ROLL_STARTLE * ROLL['fall']), .1), 2), round(q(cur[2], .1), 2), round(q(cur[3] * (1 - pk['flat']), .1), 2), round(q(cur[4] * (1 - pk['flat']), .08), 2), round(q(pk['cross'], .1), 2))
     hq = head_tick(tm); sw = swing_tick(tm); rq = ROLL['hq']
-    bat_tick(tm); bl = BAT.look(tm); bk = (BAT.key(tm), FLIP.key())
+    bat_tick(tm); bl = BAT.look(tm); bk = (BAT.key(tm), FLIP.key(), muffle.key(tm) if MIC['muted'] else None)
     if bl:                                                         # complaining: the eye squints, the mouth opens, the head shakes
         pose = (round(pose[0] * bl['eyes'], 3),) + pose[1:6] + (max(pose[6], bl['mopen']),) + pose[7:]; st = headrender.ANGLE_STEP; hq = (round((HEAD['yaw'] + bl['shake']) / st) * st, hq[1])
+    mk = muffle.key(tm) if MIC['muted'] else None
+    if mk:                                                         # muffled (the mic is muted): the head tries to speak and giggles through the gag (muffle.look)
+        ml = muffle.look(tm); st = headrender.ANGLE_STEP; hq = (round((hq[0] + ml['yaw']) / st) * st, round((hq[1] + ml['pitch']) / st) * st)
     cl = CUES.look(tm); CUE_SQ[0] = cl.get('squash', 1.0) if cl else 1.0; ck = None
     if cl:                                                         # a cue's animation: offsets of the eyes, the look, the mouth, the head's turn and the squash (cue.anim_at)
         clamp = lambda x: max(-1.0, min(1.0, x)); st = headrender.ANGLE_STEP
