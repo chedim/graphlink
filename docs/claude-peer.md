@@ -50,6 +50,10 @@ A child that exits non-zero, or ends without a result line, is an `error` reply 
 
 `ANTHROPIC_API_KEY` comes from this process's environment and reaches the child through its environment only. `serve` refuses to start without it. In key mode `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK`/`VERTEX`/`FOUNDRY` and `CLAUDE_CODE_OAUTH_TOKEN` are removed from the child's environment (the list `packs/chat_turn.c1f` uses). `--auth login` is the CLI's own login: the key and the credentials that outrank the login are removed, `CLAUDE_CODE_OAUTH_TOKEN` stays. It is opt-in and never chosen silently.
 
+## One instance per model
+
+A run is one `--model <alias>`, so a seat that wants two models runs two instances with their own `--peer` and `--ns` (for example `--model haiku --ns claude-haiku` beside `--model sonnet --ns claude`). The context the seat's size check uses is declared on the seat's side (`Peer:<ns>.context`, set by the seat's launcher fact), never announced by this peer. A limit of the account, being offline or a failed login comes back as an `error` reply carrying the end of the CLI's stderr (see Ending).
+
 ## Numbers
 
 All required on the command line, no default: `--slots`, `--key-cap`, `--val-cap`, `--epoch`, `--spins`, `--depth` (the regions and their reading, equal to the seat's `peers` fact), `--nap-ms` (the loop's nap), `--term-wait-ms` (how long to wait for a child after SIGTERM), and `--model` (the alias). There is no `--max-turns`. Constants in the code, not options: four chunks (what the seat reads) and 2000 bytes of stderr in an error.
