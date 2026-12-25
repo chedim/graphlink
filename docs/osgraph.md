@@ -57,8 +57,20 @@ graphlink-os serve --peer <name> [--ns <namespace>] \
   --nap-ms <n> [--max-procs <n>] [--token-file <path>] [--die-with-parent]
 ```
 
-The region numbers are the owner's and have no default (they must equal what the seat declared in its `peers` fact); the same is true of `graphlink-claude` and the
-other peers. `--max-procs` (default 512) bounds the process collection: a host with more is capped, and the cap is reported on `Processes:all`.
+Only `--peer` is required. The region numbers default to the seat wizard's (they must equal what the seat declared in its `peers` fact):
+
+Every flag but `--peer` has a default; a flag given beats it. The defaults are the seat wizard's, so a seat that declares the peer with its defaults needs no number here.
+
+| flag | default | why |
+|---|---|---|
+| `--ns` | the peer's own name | the namespace |
+| `--slots` `--key-cap` `--val-cap` | 8192, 128, 4096 | the regions (they must equal the seat's `peers` fact) |
+| `--epoch` `--spins` `--depth` | 1, 1000000, 32 | as for the other peers |
+| `--nap-ms` | 500 | the loop's nap |
+| `--queue-bytes --window --stall-s --reassembly-bytes` | none (all four or none) | without them the link is version 1; the v2 limits are the owner's |
+| `--token-file` | none | no token, no grants |
+
+The limits (`--max-procs`, `--max-jobs`, `--out-cap`, `--run-timeout-s`, `--keep-finished-s`) stay opt-in: unset means no limit. `--max-procs` (default 512) bounds the process collection: a host with more is capped, and the cap is reported on `Processes:all`.
 
 ## Tests
 

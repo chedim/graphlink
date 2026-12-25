@@ -1,4 +1,4 @@
-//! The command line of graphlink-os. The region numbers are the owner's (they must equal what the seat declared in its `peers` fact). The namespace defaults to a
+//! The command line of graphlink-os. The region numbers default to the seat wizard's (and must equal what the seat declared in its `peers` fact). The namespace defaults to a
 //! PER-HOST one (`os.<host>`): ownership is by namespace prefix, so several instances — on several machines, or several on one seat — must own different namespaces,
 //! else they would all claim `os::Host:main` (docs/osgraph.md, "Several machines").
 use crate::os;
@@ -49,9 +49,8 @@ pub fn parse(args: &[String]) -> Result<Serve, String> {
         i += 2;
     }
     let text = |o: &str| got.get(o).filter(|v| !v.is_empty()).map(|v| v.to_string()).ok_or_else(|| format!("missing {o} (no default: it is the owner's choice)"));
-    fn num<T: std::str::FromStr>(got: &HashMap<&str, &str>, o: &str) -> Result<T, String> {
-        let v = got.get(o).ok_or_else(|| format!("missing {o} (no default: it is the owner's number)"))?;
-        v.parse::<T>().map_err(|_| format!("{o}: {v:?} is not a number"))
+    fn num<T: std::str::FromStr>(got: &HashMap<&str, &str>, o: &str, d: T) -> Result<T, String> {
+        match got.get(o) { None => Ok(d), Some(v) => v.parse::<T>().map_err(|_| format!("{o}: {v:?} is not a number")) }
     }
     let ns = got.get("--ns").filter(|v| !v.is_empty()).map(|v| v.to_string()).unwrap_or_else(default_ns);
     let opt_n = |o: &str| -> Result<Option<usize>, String> { got.get(o).filter(|v| !v.is_empty()).map(|v| v.parse::<usize>().map_err(|_| format!("{o}: {v:?} is not a number"))).transpose() };
@@ -62,8 +61,8 @@ pub fn parse(args: &[String]) -> Result<Serve, String> {
     Ok(Serve {
         v2, run_timeout_s, keep_finished_s,
         peer: text("--peer")?, ns, out_cap, max_jobs,
-        numbers: Numbers { slots: num(&got, "--slots")?, key_cap: num(&got, "--key-cap")?, val_cap: num(&got, "--val-cap")?, epoch: num(&got, "--epoch")?, spins: num(&got, "--spins")?, depth: num(&got, "--depth")? },
-        nap_ms: num(&got, "--nap-ms")?, max_procs, die_with_parent, token_file: got.get("--token-file").map(|v| v.to_string()),
+        numbers: Numbers { slots: num(&got, "--slots", 8192)?, key_cap: num(&got, "--key-cap", 128)?, val_cap: num(&got, "--val-cap", 4096)?, epoch: num(&got, "--epoch", 1)?, spins: num(&got, "--spins", 1_000_000)?, depth: num(&got, "--depth", 32)? },
+        nap_ms: num(&got, "--nap-ms", 500)?, max_procs, die_with_parent, token_file: got.get("--token-file").map(|v| v.to_string()),
     })
 }
 
@@ -93,11 +92,12 @@ mod tests {
     }
 
     #[test]
-    fn the_region_numbers_have_no_default() {
+    fn the_region_numbers_have_defaults_and_a_number_given_is_checked() {
         let mut a = base(); a.retain(|x| x != "--nap-ms" && x != "1000");
-        assert!(parse(&a).is_err());
+        assert_eq!(parse(&a).unwrap().nap_ms, 500);
         let mut b = base();
         b.retain(|x| x != "--slots" && x != "4096");
-        assert!(parse(&b).is_err(), "the region numbers are the owner's");
+        assert_eq!(parse(&b).unwrap().numbers.slots, 8192);
+        assert!(parse(&with(&["--slots", "many"])).is_err());
     }
 }
