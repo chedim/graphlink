@@ -9,7 +9,7 @@ Status: first slice, built locally (not pushed, not released). `graphlink-lsp` i
   - `path`, `server` (the server's name), `version` (the number of the text the server was last given: 1 when first opened, +1 per change),
   - `diagnostics`: a list of `{line, col, end_line, end_col, severity, message, code, source}`; `line` and `col` count from 1; `severity` is `error`, `warning`, `info` or `hint`;
   - `symbols`: the outline, flattened, in file order: `{name, kind, line, col, end_line, end_col, parent}`; `kind` is the LSP symbol kind as a word (`function`, `class`, `method`, `variable`, ...), `parent` the name of the enclosing symbol or empty;
-  - `ready` (true once the server has answered for this version: diagnostics and symbols are then what it knows, not what it has not yet said), `truncated` (true when a list was cut at its end to fit the value size of the regions, `--val-cap`), `error`, `observed_at`.
+  - `ready` (true once the server has answered for this version: diagnostics and symbols are then what it knows, not what it has not yet said), `error`, `observed_at`.
   A file no connection serves is `ready: true` with `error: "no language server for .<ext>"`: the answer is "none", never silence.
 - **`lsp::About:main`**: what the peer is (`doc`, one line) and how to use it (`text`: create a Server, create a Doc, the props of a Doc, `ready`), in words a mind reads.
 
