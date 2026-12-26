@@ -4,7 +4,6 @@
 use crate::http::{Ev, Run, STATUS_MARK};
 use crate::peer::{Peer, Seen};
 use crate::wire::{build_body, Msg, Stream};
-use graphlink_core::frame::Target;
 use graphlink_core::link::Event;
 use serde_json::{json, Value as J};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -13,8 +12,8 @@ use std::time::{Duration, Instant};
 const REQUEST: &str = "membrane::LlmRequest:";
 const MSG: &str = "membrane::LlmMsg:";
 const TOOL: &str = "membrane::LlmTool:";
-/// The header of a CBOR text string of 256 to 65535 bytes: a cell's value cap holds the whole item, so a chunk is `val_cap` minus this.
-const CBOR_TEXT_HEADER: usize = 3;
+/// The most bytes of text in one chunk of a reply: the value cap the cell table had by default (65536) less the header of a CBOR text string (3). The seat reads at most `MAX_CHUNKS`.
+pub const CHUNK_BYTES: usize = 65536 - 3;
 /// The seat reads a reply of up to four chunks (packs/chat_membrama.c1f, `chunks_in`).
 pub const MAX_CHUNKS: usize = 4;
 /// How much of curl's stderr, or of a server's error body, an error reply carries.
@@ -32,6 +31,8 @@ pub struct Config {
     pub key_env: Option<String>,
     /// How long to wait for a curl to be gone after a SIGTERM.
     pub term_wait: Duration,
+    /// The most bytes of text in one chunk of a reply (the binary says `CHUNK_BYTES`; a test says less).
+    pub chunk_bytes: usize,
 }
 
 /// The text cut into pieces of at most `cap` bytes, on character boundaries.
@@ -65,13 +66,11 @@ struct Dying { run: Run, deadline: Instant }
 
 pub struct Handler {
     cfg: Config,
-    subscribed: bool,
     started: HashSet<String>,
     /// request node -> its id, for the requests that were answered: when the seat retires the request, the reply and its chunks are retired
     finished: HashMap<String, String>,
     active: HashMap<String, Active>,
     dying: Vec<Dying>,
-    reclaim_warned: bool,
 }
 
 struct Req { rid: String, msgs: Vec<Msg>, specs: Vec<J>, max_new: Option<u64>, model: Option<String>, schema: Option<J>, effort: Option<String> }
@@ -116,7 +115,7 @@ fn read_request(peer: &Peer, eid: &str, rid: &str) -> Result<Read, String> {
 
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
-        Handler { cfg, subscribed: false, started: HashSet::new(), finished: HashMap::new(), active: HashMap::new(), dying: Vec::new(), reclaim_warned: false }
+        Handler { cfg, started: HashSet::new(), finished: HashMap::new(), active: HashMap::new(), dying: Vec::new() }
     }
 
     fn reply(&self, rid: &str) -> String { format!("{}::Reply:{rid}", self.cfg.ns) }
@@ -135,11 +134,6 @@ impl Handler {
     /// Takes what the seat wrote, starts the calls whose requests are complete, moves what the servers said into replies; returns the peer's events.
     pub fn tick(&mut self, peer: &mut Peer) -> Result<Vec<Event>, String> {
         let events = peer.poll()?;
-        let seen_removals = peer.before();
-        if !self.subscribed && peer.is_open() {
-            for p in [REQUEST, MSG, TOOL] { peer.subscribe(Target::Prefix(p.into()), None)?; }
-            self.subscribed = true;
-        }
         let ids: BTreeMap<String, String> = peer.scan(REQUEST)?.into_iter().map(|(eid, _, _)| { let id = eid[REQUEST.len()..].to_string(); (eid, id) }).collect();
         // a request the seat retired: its reply and chunks are retired, and a call still going for it is ended
         let retired: Vec<String> = self.finished.keys().filter(|e| !ids.contains_key(*e)).cloned().collect();
@@ -163,7 +157,7 @@ impl Handler {
         let rids: Vec<String> = self.active.keys().cloned().collect();
         for r in rids { self.drain(peer, &r)?; }
         self.reap();
-        if let Err(e) = peer.after(seen_removals) { if !self.reclaim_warned { self.reclaim_warned = true; eprintln!("graphlink-openai: reclaiming slots: {e}"); } }
+        peer.drive()?;
         Ok(events)
     }
 
@@ -242,7 +236,7 @@ impl Handler {
     }
 
     fn event(&mut self, peer: &mut Peer, rid: &str, ev: Ev) -> Result<Next, String> {
-        let cap = (peer.val_cap() as usize).saturating_sub(CBOR_TEXT_HEADER);
+        let cap = self.cfg.chunk_bytes;
         let a = self.active.get_mut(rid).expect("active");
         match ev {
             Ev::Err(line) => { a.tail.push_str(&line); a.tail.push('\n'); a.tail = tail_of(&a.tail, TAIL); Ok(Next::Go) }
