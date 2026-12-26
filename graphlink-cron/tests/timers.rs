@@ -17,80 +17,74 @@ fn turns(seat: &mut FakeSeat, b: &mut Bridge, now: f64) { for _ in 0..30 { b.tic
 #[test]
 fn creating_a_cron_arms_it_and_it_fires_once_at_its_time() {
     let (mut seat, mut b) = rig("cron-fire");
-    let r = seat.reader();
     seat.write("w1", "cron::Cron:t", "", json!({"cls": "Cron", "props": {"at": 150.0}}));
     turns(&mut seat, &mut b, 120.0);
-    assert_eq!(cell(&r, "cron::Cron:t", "armed"), Some(json!(true)));
-    assert_eq!(cell(&r, "cron::Cron:t", "at"), Some(json!(150.0)));
-    assert_eq!(cell(&r, "cron::Cron:t", "fired"), Some(J::Null), "not yet");
+    assert_eq!(seat.cell("cron::Cron:t", "armed"), Some(json!(true)));
+    assert_eq!(seat.cell("cron::Cron:t", "at"), Some(json!(150.0)));
+    assert_eq!(seat.cell("cron::Cron:t", "fired"), Some(J::Null), "not yet");
     turns(&mut seat, &mut b, 151.5);
-    assert_eq!(cell(&r, "cron::Cron:t", "armed"), Some(json!(false)));
-    assert_eq!(cell(&r, "cron::Cron:t", "fired"), Some(json!(151.5)), "the turn that fired it");
-    assert_eq!(cell(&r, "cron::Cron:t", "status"), Some(json!("ok")));
-    assert_eq!(cell(&r, "cron::Cron:t", "rc"), Some(json!(0)));
+    assert_eq!(seat.cell("cron::Cron:t", "armed"), Some(json!(false)));
+    assert_eq!(seat.cell("cron::Cron:t", "fired"), Some(json!(151.5)), "the turn that fired it");
+    assert_eq!(seat.cell("cron::Cron:t", "status"), Some(json!("ok")));
+    assert_eq!(seat.cell("cron::Cron:t", "rc"), Some(json!(0)));
     turns(&mut seat, &mut b, 400.0);
-    assert_eq!(cell(&r, "cron::Cron:t", "fired"), Some(json!(151.5)), "once: a later turn does not fire it again");
+    assert_eq!(seat.cell("cron::Cron:t", "fired"), Some(json!(151.5)), "once: a later turn does not fire it again");
 }
 
 #[test]
 fn writing_at_re_arms_and_clears_the_last_firing() {
     let (mut seat, mut b) = rig("cron-rearm");
-    let r = seat.reader();
     seat.write("w1", "cron::Cron:t", "", json!({"cls": "Cron", "props": {"at": 110.0}}));
     turns(&mut seat, &mut b, 111.0);
-    assert_eq!(cell(&r, "cron::Cron:t", "fired"), Some(json!(111.0)));
+    assert_eq!(seat.cell("cron::Cron:t", "fired"), Some(json!(111.0)));
     seat.write("w2", "cron::Cron:t", "at", json!(200.0));
     turns(&mut seat, &mut b, 150.0);
-    assert_eq!(cell(&r, "cron::Cron:t", "armed"), Some(json!(true)));
-    assert_eq!(cell(&r, "cron::Cron:t", "fired"), Some(J::Null), "a new schedule clears the last receipt");
+    assert_eq!(seat.cell("cron::Cron:t", "armed"), Some(json!(true)));
+    assert_eq!(seat.cell("cron::Cron:t", "fired"), Some(J::Null), "a new schedule clears the last receipt");
     turns(&mut seat, &mut b, 200.0);
-    assert_eq!(cell(&r, "cron::Cron:t", "fired"), Some(json!(200.0)));
+    assert_eq!(seat.cell("cron::Cron:t", "fired"), Some(json!(200.0)));
 }
 
 #[test]
 fn a_null_at_disarms_and_the_time_passes_without_a_firing() {
     let (mut seat, mut b) = rig("cron-null");
-    let r = seat.reader();
     seat.write("w1", "cron::Cron:t", "", json!({"cls": "Cron", "props": {"at": 150.0}}));
     turns(&mut seat, &mut b, 120.0);
     seat.write("w2", "cron::Cron:t", "at", J::Null);
     turns(&mut seat, &mut b, 500.0);
-    assert_eq!(cell(&r, "cron::Cron:t", "armed"), Some(json!(false)));
-    assert_eq!(cell(&r, "cron::Cron:t", "fired"), Some(J::Null));
+    assert_eq!(seat.cell("cron::Cron:t", "armed"), Some(json!(false)));
+    assert_eq!(seat.cell("cron::Cron:t", "fired"), Some(J::Null));
 }
 
 #[test]
 fn deleting_the_entity_disarms_it_and_it_leaves_the_graph() {
     let (mut seat, mut b) = rig("cron-delete");
-    let r = seat.reader();
     seat.write("w1", "cron::Cron:t", "", json!({"cls": "Cron", "props": {"at": 150.0}}));
     turns(&mut seat, &mut b, 120.0);
     seat.write("w2", "cron::Cron:t", "", J::Null);
     turns(&mut seat, &mut b, 500.0);
-    assert_eq!(cell(&r, "cron::Cron:t", "fired"), None, "a removed timer never fires");
-    assert_eq!(cell(&r, "cron::Cron:t", "armed"), None, "and is out of the graph");
+    assert_eq!(seat.cell("cron::Cron:t", "fired"), None, "a removed timer never fires");
+    assert_eq!(seat.cell("cron::Cron:t", "armed"), None, "and is out of the graph");
 }
 
 #[test]
 fn an_entity_without_at_is_only_a_description_and_other_props_are_refused() {
     let (mut seat, mut b) = rig("cron-bare");
-    let r = seat.reader();
     seat.write("w1", "cron::Cron:t", "", json!({"cls": "Cron", "props": {}}));
     turns(&mut seat, &mut b, 500.0);
-    assert_eq!(cell(&r, "cron::Cron:t", "armed"), Some(json!(false)), "creating an entity creates an entity");
-    assert_eq!(cell(&r, "cron::Cron:t", "fired"), Some(J::Null));
+    assert_eq!(seat.cell("cron::Cron:t", "armed"), Some(json!(false)), "creating an entity creates an entity");
+    assert_eq!(seat.cell("cron::Cron:t", "fired"), Some(J::Null));
     seat.write("w2", "cron::Cron:t", "at", json!("soon"));
     seat.write("w3", "cron::Cron:t", "fired", json!(1.0));
     turns(&mut seat, &mut b, 600.0);
-    assert_eq!(cell(&r, "cron::Cron:t", "armed"), Some(json!(false)), "a text is no epoch second; the receipt is not writable");
-    assert_eq!(cell(&r, "cron::Cron:t", "fired"), Some(J::Null));
+    assert_eq!(seat.cell("cron::Cron:t", "armed"), Some(json!(false)), "a text is no epoch second; the receipt is not writable");
+    assert_eq!(seat.cell("cron::Cron:t", "fired"), Some(J::Null));
 }
 
 #[test]
 fn an_at_in_the_past_fires_at_the_next_turn() {
     let (mut seat, mut b) = rig("cron-past");
-    let r = seat.reader();
     seat.write("w1", "cron::Cron:t", "", json!({"cls": "Cron", "props": {"at": 50.0}}));
     turns(&mut seat, &mut b, 300.0);
-    assert_eq!(cell(&r, "cron::Cron:t", "fired"), Some(json!(300.0)));
+    assert_eq!(seat.cell("cron::Cron:t", "fired"), Some(json!(300.0)));
 }

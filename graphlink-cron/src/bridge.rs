@@ -22,7 +22,6 @@ impl Bridge {
 
     /// One turn at the clock `now` (epoch seconds): the writes the seat forwarded, then the timers that are due, then the publication.
     pub fn tick(&mut self, now: f64) -> Result<(), String> {
-        let seen = self.peer.before();
         let events = self.peer.poll()?;
         for e in &events {
             if let Event::Op(Op::Wr { wid, id, prop, value }) = e {
@@ -34,7 +33,7 @@ impl Bridge {
             if let (true, Some(at)) = (t.armed, t.at) { if at <= now { t.armed = false; t.fired = Some(now); } }   // once: the timer is spent
         }
         if self.peer.is_open() { self.sync(); }
-        if let Err(e) = self.peer.after(seen) { eprintln!("graphlink-cron: reclaiming slots: {e}"); }
+        if let Err(e) = self.peer.drive() { eprintln!("graphlink-cron: {e}"); }
         Ok(())
     }
 
