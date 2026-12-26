@@ -1,5 +1,7 @@
-//! The turn of the bridge: the store's rows into the peer's cells. A poll of the store on the peer's own tick (no events come from the library, which has none): each row is an entity `<ns>::<Model>:<id>`, each field a cell
+//! The turn of the bridge: the store's rows into the peer's props. A poll of the store on the peer's own tick (no events come from the library, which has none): each row is an entity `<ns>::<Model>:<id>`, each field a cell
 //! (a relation the id of the related entity), only what changed is written, a row that is not there any more is retired. Nothing is read from the seat and nothing is written by it.
+use graphlink_core::frame::Op;
+use graphlink_core::link::Event;
 use crate::mirror::{entity_id, Field, Mirror};
 use crate::peer::Peer;
 use serde_json::{json, Value as J};
@@ -26,10 +28,13 @@ impl<M: Mirror> Bridge<M> {
 
     /// One turn: take what the seat sent (a write is refused), and once the link is open make the cells say what the store says.
     pub fn tick(&mut self) -> Result<(), String> {
-        let seen = self.peer.before();
-        self.peer.poll()?;
+        for e in self.peer.poll()? {
+            if let Event::Op(Op::Wr { wid, id, .. }) = e {
+                self.peer.reply(&wid, Some(format!("{id} is read-only: it is a window of a store that the seat cannot write to")))?;
+            }
+        }
         if self.peer.is_open() { self.sync(); }
-        if let Err(e) = self.peer.after(seen) { self.warn("reclaim", &format!("reclaiming slots: {e}")); }
+        if let Err(e) = self.peer.drive() { eprintln!("graphlink-store-bridge: {e}"); }
         Ok(())
     }
 
