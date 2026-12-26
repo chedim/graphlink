@@ -51,7 +51,6 @@ impl Speech {
 
     /// One turn at the clock `now` (epoch seconds): the writes the seat forwarded, then what is speaking is looked at and the next one starts.
     pub fn tick(&mut self, now: f64) -> Result<(), String> {
-        let seen = self.owner.before();
         for e in self.owner.poll()? {
             if let Event::Op(Op::Wr { wid, id, prop, value }) = e {
                 let refused = self.apply(&id, &prop, &value);
@@ -59,7 +58,7 @@ impl Speech {
             }
         }
         self.advance(now);
-        if let Err(e) = self.owner.after(seen) { eprintln!("graphlink-speech: reclaiming slots: {e}"); }
+        if let Err(e) = self.owner.drive() { eprintln!("graphlink-speech: {e}"); }
         Ok(())
     }
 

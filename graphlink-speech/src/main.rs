@@ -20,6 +20,6 @@ fn main() {
             parts.push(Box::new(Robot::new(&cfg.espeak)));
             if let Err(e) = serve::run(&cfg, Box::new(Router { parts })) { fail(&e); }
         }
-        _ => fail("usage: graphlink-speech serve --peer <name> --slots <n> --key-cap <n> --val-cap <n> --epoch <n> --spins <n> --depth <n> [--token-file <file>] [--queue-bytes <n> --window <n> --stall-s <n> --reassembly-bytes <n>] --device <alsa> --aplay <path> --espeak <path> --nap-ms <n> [--ns <ns>] [--keep <n>] [--max-chars <n>] [--piper <name>=<model.onnx>]... [--kokoro-model <file> --kokoro-tokens <file> --kokoro-voice <name>=<file>]... [--die-with-parent]"),
+        _ => fail("usage: graphlink-speech serve --peer <name> --queue-bytes <n> --window <n> --stall-s <n> --reassembly-bytes <n> [--token-file <file>] [--queue-bytes <n> --window <n> --stall-s <n> --reassembly-bytes <n>] --device <alsa> --aplay <path> --espeak <path> --nap-ms <n> [--ns <ns>] [--keep <n>] [--max-chars <n>] [--piper <name>=<model.onnx>]... [--kokoro-model <file> --kokoro-tokens <file> --kokoro-voice <name>=<file>]... [--die-with-parent]"),
     }
 }

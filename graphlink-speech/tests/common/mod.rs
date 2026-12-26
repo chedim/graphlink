@@ -12,7 +12,6 @@ pub struct Link { pub incoming: Vec<Event>, pub replies: Vec<(String, Option<Str
 #[derive(Clone, Default)]
 pub struct FakeOwner(pub Arc<Mutex<Link>>);
 impl Owner for FakeOwner {
-    fn before(&self) -> u64 { 0 }
     fn poll(&mut self) -> Result<Vec<Event>, String> { Ok(std::mem::take(&mut self.0.lock().unwrap().incoming)) }
     fn reply(&mut self, wid: &str, refused: Option<String>) -> Result<(), String> { self.0.lock().unwrap().replies.push((wid.to_string(), refused)); Ok(()) }
     fn is_open(&self) -> bool { true }
@@ -20,7 +19,7 @@ impl Owner for FakeOwner {
     fn publish(&mut self, eid: &str, prop: &str, value: &J) -> Result<(), String> { self.0.lock().unwrap().shown.entry(eid.to_string()).or_default().insert(prop.to_string(), value.clone()); Ok(()) }
     fn retire(&mut self, eid: &str) -> Result<(), String> { let mut l = self.0.lock().unwrap(); l.shown.remove(eid); l.retired.push(eid.to_string()); Ok(()) }
     fn nodes(&self) -> Vec<String> { self.0.lock().unwrap().shown.keys().cloned().collect() }
-    fn after(&mut self, _seen: u64) -> Result<(), String> { Ok(()) }
+    fn drive(&mut self) -> Result<(), String> { Ok(()) }
 }
 
 #[derive(Default)]

@@ -11,7 +11,7 @@ fn now() -> f64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs
 
 pub fn run(cfg: &Serve, synth: Box<dyn Synth + Send>) -> Result<(), String> {
     let parent = if cfg.die_with_parent { std::env::var("GRAPHLINK_PARENT").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or_else(std::os::unix::process::parent_id) } else { 0 };
-    let mut owner = Peer::attach_with(&cfg.peer, &cfg.ns, &cfg.numbers, cfg.v2).map_err(|e| format!("cannot attach the seat's regions: {e}"))?;
+    let mut owner = Peer::attach(&cfg.peer, &cfg.ns, concat!("graphlink-speech ", env!("CARGO_PKG_VERSION")), cfg.v2).map_err(|e| format!("cannot attach the seat's rings: {e}"))?;
     if let Some(path) = &cfg.token_file {
         let token = std::fs::read_to_string(path).map_err(|e| format!("cannot read the token file {path}: {e}"))?;
         owner = owner.with_token(token.trim().to_string());   // never printed

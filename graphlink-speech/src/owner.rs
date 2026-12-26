@@ -3,8 +3,6 @@ use graphlink_core::link::Event;
 use serde_json::Value as J;
 
 pub trait Owner {
-    /// Before the turn: the count of the seat's removals, to acknowledge after it.
-    fn before(&self) -> u64;
     /// Takes what arrived and returns the events (the writes among them: the program decides each and calls [`Owner::reply`]).
     fn poll(&mut self) -> Result<Vec<Event>, String>;
     /// The verdict of a write that `poll` returned.
@@ -19,12 +17,11 @@ pub trait Owner {
     fn retire(&mut self, eid: &str) -> Result<(), String>;
     /// The ids of the nodes shown now.
     fn nodes(&self) -> Vec<String>;
-    /// After the turn: acknowledge the seat's removals up to `seen`.
-    fn after(&mut self, seen: u64) -> Result<(), String>;
+    /// After the turn: send what the turn changed.
+    fn drive(&mut self) -> Result<(), String>;
 }
 
 impl Owner for crate::peer::Peer {
-    fn before(&self) -> u64 { crate::peer::Peer::before(self) }
     fn poll(&mut self) -> Result<Vec<Event>, String> { crate::peer::Peer::poll(self) }
     fn reply(&mut self, wid: &str, refused: Option<String>) -> Result<(), String> { crate::peer::Peer::reply(self, wid, refused) }
     fn is_open(&self) -> bool { crate::peer::Peer::is_open(self) }
@@ -32,5 +29,5 @@ impl Owner for crate::peer::Peer {
     fn publish(&mut self, eid: &str, prop: &str, value: &J) -> Result<(), String> { crate::peer::Peer::publish(self, eid, prop, value) }
     fn retire(&mut self, eid: &str) -> Result<(), String> { crate::peer::Peer::retire(self, eid) }
     fn nodes(&self) -> Vec<String> { crate::peer::Peer::nodes(self) }
-    fn after(&mut self, seen: u64) -> Result<(), String> { crate::peer::Peer::after(self, seen) }
+    fn drive(&mut self) -> Result<(), String> { crate::peer::Peer::drive(self) }
 }
