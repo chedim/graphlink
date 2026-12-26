@@ -57,6 +57,9 @@ impl Tcp {
     /// the peer closed its end, or a write failed
     pub fn is_closed(&self) -> bool { self.closed }
 
+    /// the bytes written to this connection and not yet taken by the socket: what a v2 owner's `queue_bytes` bounds
+    pub fn pending_bytes(&self) -> usize { self.wbuf.len() }
+
     fn flush(&mut self) {
         while !self.wbuf.is_empty() && !self.closed {
             match self.stream.write(&self.wbuf) {
