@@ -20,9 +20,8 @@ fn refusal(seat: &FakeSeat, wid: &str) -> Option<Option<String>> { seat.events.i
 #[test]
 fn the_mic_starts_muted_with_no_utterances_and_only_muted_can_be_written() {
     let (mut seat, mut b) = rig("mic", 3);
-    let r = seat.reader();
-    assert_eq!(cell(&r, "voice::Mic:main", "state"), Some(json!("muted")));
-    assert_eq!(cell(&r, "voice::Mic:main", "utterances"), Some(json!([])));
+    assert_eq!(seat.cell("voice::Mic:main", "state"), Some(json!("muted")));
+    assert_eq!(seat.cell("voice::Mic:main", "utterances"), Some(json!([])));
     seat.write("w1", "voice::Mic:main", "muted", json!(false));
     seat.write("w2", "voice::Mic:main", "state", json!("x"));
     seat.write("w3", "voice::Utterance:1", "text", json!("x"));
@@ -30,7 +29,7 @@ fn the_mic_starts_muted_with_no_utterances_and_only_muted_can_be_written() {
     assert!(!b.muted());
     assert_eq!(refusal(&seat, "w1"), Some(None));
     assert!(matches!(refusal(&seat, "w2"), Some(Some(_))) && matches!(refusal(&seat, "w3"), Some(Some(_))));
-    assert_eq!(cell(&seat.reader(), "voice::Mic:main", "state"), Some(json!("listening")));
+    assert_eq!(seat.cell("voice::Mic:main", "state"), Some(json!("listening")));
 }
 
 #[test]
@@ -40,16 +39,14 @@ fn the_utterances_list_names_the_kept_ids_and_follows_the_retiring_of_the_old_on
     for (i, text) in ["one", "two", "three"].iter().enumerate() {
         b.add_utterance(text, 100.0 + i as f64, 900, 0.9, 0.5, "en", &[0.5]);
         turn(&mut seat, &mut b);
-        let r = seat.reader();
-        let list = cell(&r, "voice::Mic:main", "utterances").expect("the list");
+        let list = seat.cell("voice::Mic:main", "utterances").expect("the list");
         let list: Vec<String> = list.as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
         assert!(list.len() <= 2, "at most --keep ids: {list:?}");
         let newest = list.last().unwrap().clone();
-        assert_eq!(cell(&r, &newest, "text"), Some(json!(text)), "the id on the list is a cell the seat can read");
+        assert_eq!(seat.cell(&newest, "text"), Some(json!(text)), "the id on the list is a cell the seat can read");
         ids.push(newest);
     }
-    let r = seat.reader();
-    assert_eq!(cell(&r, "voice::Mic:main", "utterances"), Some(json!([ids[1], ids[2]])));
-    assert_eq!(cell(&r, &ids[0], "text"), None, "the retired utterance is gone");
-    assert_eq!(cell(&r, &ids[2], "lang"), Some(json!("en")));
+    assert_eq!(seat.cell("voice::Mic:main", "utterances"), Some(json!([ids[1], ids[2]])));
+    assert_eq!(seat.cell(&ids[0], "text"), None, "the retired utterance is gone");
+    assert_eq!(seat.cell(&ids[2], "lang"), Some(json!("en")));
 }

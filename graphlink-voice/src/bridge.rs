@@ -56,14 +56,13 @@ impl Bridge {
 
     /// Takes what the seat wrote. The only write accepted is `muted`, a boolean; the verdict goes back to the writer.
     pub fn tick(&mut self) -> Result<(), String> {
-        let seen = self.owner.before();
         for e in self.owner.poll()? {
             if let Event::Op(Op::Wr { wid, id, prop, value }) = e {
                 let refused = self.apply(&id, &prop, &value);
                 self.owner.reply(&wid, refused)?;
             }
         }
-        if let Err(e) = self.owner.after(seen) { eprintln!("graphlink-voice: reclaiming slots: {e}"); }
+        if let Err(e) = self.owner.drive() { eprintln!("graphlink-voice: {e}"); }
         Ok(())
     }
 

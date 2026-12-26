@@ -1,17 +1,15 @@
 //! The command line of graphlink-voice. Every number is the owner's: none has a default (docs/voice-peer.md).
 use crate::segment::Params;
-use crate::peer::Numbers;
 use std::collections::HashMap;
 
 #[derive(Debug, PartialEq)]
 pub struct Serve {
     /// The peer's name in the seat's `peers` fact (the regions are `/gl-<name>-ctl`, `-sc`, `-pc`).
     pub peer: String,
-    pub numbers: Numbers,
     /// the file holding the token the seat made for this peer
     pub token_file: Option<String>,
-    /// the four numbers of protocol v2 (docs/events-v2.md), all or none
-    pub v2: Option<graphlink_shm::v2::V2Params>,
+    /// the four numbers of protocol v2 (docs/events-v2.md): the owner's, no defaults
+    pub v2: graphlink_shm::v2::V2Params,
     pub ns: String,
     pub device: String,
     pub feed: Option<String>,
@@ -48,8 +46,7 @@ pub fn parse(args: &[String]) -> Result<Serve, String> {
     }
     let spk_model = got.get("--spk-model").filter(|v| !v.is_empty()).map(|v| v.to_string());
     let spk_min_ms = if spk_model.is_some() { num_or(&got, "--spk-min-ms", 500)? } else { 0 };
-    let v2 = graphlink_shm::v2::V2Params::parse(&|o| got.get(o).map(|v| v.to_string()))?;
-    let numbers = Numbers { slots: num_or(&got, "--slots", 512)?, key_cap: num_or(&got, "--key-cap", 128)?, val_cap: num_or(&got, "--val-cap", 65536)?, epoch: num_or(&got, "--epoch", 1)?, spins: num_or(&got, "--spins", 1_000_000)?, depth: num_or(&got, "--depth", 32)? };
+    let v2 = graphlink_shm::v2::V2Params::parse(&|o| got.get(o).map(|v| v.to_string()))?.ok_or_else(|| format!("missing {} (the four options of v2 go together; no default, they are the owner's numbers)", graphlink_shm::v2::OPTIONS.join(", ")))?;
     let params = Params {
         threshold: num_or(&got, "--vad-threshold", 0.5)?, pre_roll_ms: num_or(&got, "--pre-roll-ms", 300)?, hangover_ms: num_or(&got, "--hangover-ms", 600)?,
         min_speech_ms: num_or(&got, "--min-speech-ms", 250)?, max_utterance_ms: num_or(&got, "--max-utterance-ms", 20000)?,
@@ -57,7 +54,7 @@ pub fn parse(args: &[String]) -> Result<Serve, String> {
     if !(0.0..=1.0).contains(&params.threshold) { return Err("--vad-threshold is a probability, 0 to 1".into()); }
     let peer = got.get("--peer").filter(|v| !v.is_empty()).map(|v| v.to_string()).ok_or("missing --peer (the peer's name: the one name that has no default)")?;
     Ok(Serve {
-        peer, numbers, token_file: got.get("--token-file").map(|v| v.to_string()), v2, ns: got.get("--ns").filter(|v| !v.is_empty()).map(|v| v.to_string()).unwrap_or_else(|| "voice".into()), device: text_or("--device", "default".into())?, feed: got.get("--feed").map(|v| v.to_string()),
+        peer, token_file: got.get("--token-file").map(|v| v.to_string()), v2, ns: got.get("--ns").filter(|v| !v.is_empty()).map(|v| v.to_string()).unwrap_or_else(|| "voice".into()), device: text_or("--device", "default".into())?, feed: got.get("--feed").map(|v| v.to_string()),
         vad_model: text_or("--vad-model", format!("{}/silero_vad.onnx", models_dir()))?, stt_model: text_or("--stt-model", format!("{}/ggml-base-q5_1.bin", models_dir()))?, stt_threads: num_or(&got, "--stt-threads", 2)?, spk_model, spk_min_ms, params,
         keep: num_or(&got, "--keep", 20)?, nap_ms: num_or(&got, "--nap-ms", 20)?, die_with_parent,
     })
@@ -81,12 +78,12 @@ pub fn check_models(vad: &str, stt: &str, spk: Option<&str>) -> Result<(), Strin
 mod tests {
     use super::*;
     fn args(a: &[&str]) -> Vec<String> { a.iter().map(|s| s.to_string()).collect() }
-    const ALL: &[&str] = &["--peer", "voice", "--slots", "512", "--key-cap", "128", "--val-cap", "65536", "--epoch", "1", "--spins", "1000000", "--depth", "32", "--device", "plughw:1,0", "--vad-model", "v.onnx", "--stt-model", "s.bin",
+    const ALL: &[&str] = &["--peer", "voice", "--queue-bytes", "1048576", "--window", "64", "--stall-s", "60", "--reassembly-bytes", "1048576", "--device", "plughw:1,0", "--vad-model", "v.onnx", "--stt-model", "s.bin",
         "--vad-threshold", "0.5", "--pre-roll-ms", "300", "--hangover-ms", "600", "--min-speech-ms", "250", "--max-utterance-ms", "20000", "--stt-threads", "2", "--nap-ms", "20", "--keep", "20", "--ns", "voice", "--token-file", "t"];
     #[test]
     fn the_peer_name_is_required_and_a_number_given_is_checked() {
         assert!(parse(&args(&ALL)).is_ok());
-        for o in ["--slots", "--vad-threshold", "--stt-threads", "--nap-ms", "--hangover-ms"] {
+        for o in ["--window", "--vad-threshold", "--stt-threads", "--nap-ms", "--hangover-ms"] {
             let at = ALL.iter().position(|a| *a == o).unwrap();
             let mut a: Vec<&str> = ALL.to_vec(); a[at + 1] = "soon";
             assert!(parse(&args(&a)).is_err(), "{o} is checked");
@@ -98,14 +95,12 @@ mod tests {
     fn at_of(o: &str) -> usize { ALL.iter().position(|a| *a == o).unwrap() }
 
     #[test]
-    fn only_the_peer_name_is_needed_every_other_flag_has_a_default() {
-        let d = parse(&args(&["--peer", "voice"])).unwrap();
-        assert_eq!((d.numbers.slots, d.numbers.key_cap, d.numbers.val_cap, d.numbers.epoch, d.numbers.spins, d.numbers.depth), (512, 128, 65536, 1, 1_000_000, 32));
+    fn only_the_peer_name_and_the_owners_numbers_are_needed_every_other_flag_has_a_default() {
+        let d = parse(&args(&["--peer", "voice", "--queue-bytes", "1048576", "--window", "64", "--stall-s", "60", "--reassembly-bytes", "1048576"])).unwrap();
         assert_eq!((d.device.as_str(), d.stt_threads, d.nap_ms, d.keep, d.ns.as_str()), ("default", 2, 20, 20, "voice"));
         assert_eq!((d.params.threshold, d.params.pre_roll_ms, d.params.hangover_ms, d.params.min_speech_ms, d.params.max_utterance_ms), (0.5, 300, 600, 250, 20000));
         assert!(d.vad_model.ends_with("/graphlink/models/silero_vad.onnx") && d.stt_model.ends_with("/graphlink/models/ggml-base-q5_1.bin"), "{} {}", d.vad_model, d.stt_model);
-        assert_eq!(d.v2, None, "the limits of the link stay the owner's: no default");
-        assert_eq!(parse(&args(&["--peer", "voice", "--device", "plughw:1,0"])).unwrap().device, "plughw:1,0", "a flag given beats the default");
+        assert_eq!(parse(&args(&["--peer", "voice", "--queue-bytes", "1048576", "--window", "64", "--stall-s", "60", "--reassembly-bytes", "1048576", "--device", "plughw:1,0"])).unwrap().device, "plughw:1,0", "a flag given beats the default");
         assert!(parse(&args(&[])).is_err(), "the peer name has no default");
     }
 
@@ -125,11 +120,12 @@ mod tests {
     }
 
     #[test]
-    fn the_four_numbers_of_version_2_come_all_or_none() {
-        assert_eq!(parse(&args(&ALL)).unwrap().v2, None);
-        let ok = parse(&args(&[&ALL[..], &["--queue-bytes", "1048576", "--window", "64", "--stall-s", "600", "--reassembly-bytes", "1099511627776"]].concat())).unwrap();
-        assert!(ok.v2.is_some());
-        assert!(parse(&args(&[&ALL[..], &["--window", "64"]].concat())).is_err(), "some of the four is refused");
+    fn the_four_numbers_of_version_2_are_required_and_come_all_together() {
+        let without: Vec<&str> = ALL.iter().copied().filter(|a| !["--queue-bytes", "1048576", "--window", "64", "--stall-s", "60", "--reassembly-bytes"].contains(a)).collect();
+        assert!(parse(&args(&without)).unwrap_err().contains("--queue-bytes"), "no default: they are the owner's numbers");
+        let mut some = without.clone(); some.extend(["--window", "64"]);
+        assert!(parse(&args(&some)).is_err(), "some of the four is refused");
+        assert!(parse(&args(&ALL)).is_ok());
     }
 
     #[test]

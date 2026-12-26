@@ -17,7 +17,7 @@ pub fn run(cfg: &Serve) -> Result<(), String> {
     crate::cli::check_models(&cfg.vad_model, &cfg.stt_model, cfg.spk_model.as_deref())?;
     let mut vad = Vad::load(&cfg.vad_model)?;
     let worker = stt::spawn(&cfg.stt_model, cfg.stt_threads, cfg.spk_model.clone().map(|m| (m, cfg.spk_min_ms)))?;
-    let mut peer = Peer::attach_with(&cfg.peer, &cfg.ns, &cfg.numbers, cfg.v2).map_err(|e| format!("cannot attach the seat's regions: {e}"))?;
+    let mut peer = Peer::attach(&cfg.peer, &cfg.ns, concat!("graphlink-voice ", env!("CARGO_PKG_VERSION")), cfg.v2).map_err(|e| format!("cannot attach the seat's rings: {e}"))?;
     if let Some(path) = &cfg.token_file {
         let token = std::fs::read_to_string(path).map_err(|e| format!("cannot read the token file {path}: {e}"))?;
         peer = peer.with_token(token.trim().to_string());   // never printed
