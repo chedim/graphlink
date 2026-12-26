@@ -1,4 +1,4 @@
-//! The CBOR subset that JSON can hold (docs/shared-memory.md, section 3): UTF-8 text, integers, floats, booleans, null, arrays and maps with text keys, all of definite
+//! The CBOR subset that JSON can hold : UTF-8 text, integers, floats, booleans, null, arrays and maps with text keys, all of definite
 //! length. `encode` writes the shortest form of an integer, a float always as 64-bit, and a map's keys in the order the map holds them. `decode` reads any float width, keeps
 //! the order the keys came in, and refuses everything else (tags, byte strings, simple values, indefinite lengths, NaN, infinities, duplicate keys), a nesting deeper than the
 //! limit it is given, and a length the remaining bytes cannot hold (before it allocates anything for it). Plain functions over bytes; no I/O.

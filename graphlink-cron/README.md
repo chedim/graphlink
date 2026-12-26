@@ -14,8 +14,7 @@ Every flag but `--peer` has a default; a flag given beats it. The defaults are t
 | flag | default | why |
 |---|---|---|
 | `--ns` | the peer's own name | the namespace |
-| `--slots` `--key-cap` `--val-cap` | 256, 128, 4096 | the regions (they must equal the seat's `peers` fact) |
-| `--epoch` `--spins` `--depth` | 1, 1000000, 32 | as for the other peers |
+| `--queue-bytes` `--window` `--stall-s` `--reassembly-bytes` | none | the four numbers of protocol v2 (docs/events-v2.md): the owner's, required, no default |
 | `--nap-ms` | 500 | the loop's nap |
 | `--queue-bytes --window --stall-s --reassembly-bytes` | none (all four or none) | without them the link is version 1; the v2 limits are the owner's |
 | `--token-file` | none | no token, no grants |

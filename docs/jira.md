@@ -35,7 +35,7 @@ A GraphLink peer that shows the issues of one Jira site as entities and takes ed
 
 ## Command line
 
-`graphlink-jira serve --peer <name> [--ns jira] --poll-ms <n> --timeout-ms <n> --max-watch <n> --max-results <n> --slots --key-cap --val-cap --epoch --spins --depth --nap-ms [--token-file] [--die-with-parent]` (and the v2 options, as `graphlink-os`). Every number is the owner's: there is no default. There is no option for a site or a key: they are entities.
+`graphlink-jira serve --peer <name> [--ns jira] --poll-ms <n> --timeout-ms <n> --max-watch <n> --max-results <n> --queue-bytes --window --stall-s --reassembly-bytes --nap-ms [--token-file] [--die-with-parent]` (and the v2 options, as `graphlink-os`). Every number is the owner's: there is no default. There is no option for a site or a key: they are entities.
 
 `--timeout-ms` bounds every request to Jira. A Jira that never answers gives `state: error` and does not stall the peer: writes and other entities keep being served.
 

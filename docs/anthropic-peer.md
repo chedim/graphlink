@@ -34,7 +34,7 @@ No new dependency: `curl -sS -N -K -`. The key and the headers (`x-api-key`, `an
 
 ## Authentication and numbers
 
-The key is the environment variable that `--key-env` NAMES, read from this process's environment; `serve` refuses to start when it is empty. All required, no default: `--peer`, `--ns`, `--curl-bin`, `--base-url`, `--model`, `--max-tokens` (at least 1), `--anthropic-version`, `--key-env`, `--slots`, `--key-cap`, `--val-cap`, `--epoch`, `--spins`, `--depth`, `--nap-ms`, `--term-wait-ms`. There is no timeout of the call: the seat ends a turn. Constants in the code, not options: four chunks (what the seat reads) and 2000 bytes of stderr or error body in an error.
+The key is the environment variable that `--key-env` NAMES, read from this process's environment; `serve` refuses to start when it is empty. All required, no default: `--peer`, `--ns`, `--curl-bin`, `--base-url`, `--model`, `--max-tokens` (at least 1), `--anthropic-version`, `--key-env`, `--queue-bytes`, `--window`, `--stall-s`, `--reassembly-bytes` (the four numbers of protocol v2), `--nap-ms`, `--term-wait-ms`. There is no timeout of the call: the seat ends a turn. Constants in the code, not options: four chunks (what the seat reads) and 2000 bytes of stderr or error body in an error.
 
 ## Not verified
 

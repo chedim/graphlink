@@ -25,7 +25,7 @@ pub struct Serve {
     pub die_with_parent: bool,
 }
 
-const VALUED: &[&str] = &["--peer", "--slots", "--key-cap", "--val-cap", "--epoch", "--spins", "--depth", "--queue-bytes", "--window", "--stall-s", "--reassembly-bytes", "--token-file", "--ns", "--device", "--feed", "--vad-model", "--stt-model", "--stt-threads", "--vad-threshold",
+const VALUED: &[&str] = &["--peer", "--queue-bytes", "--window", "--stall-s", "--reassembly-bytes", "--token-file", "--ns", "--device", "--feed", "--vad-model", "--stt-model", "--stt-threads", "--vad-threshold",
     "--pre-roll-ms", "--hangover-ms", "--min-speech-ms", "--max-utterance-ms", "--keep", "--nap-ms", "--spk-model", "--spk-min-ms"];
 
 pub fn parse(args: &[String]) -> Result<Serve, String> {

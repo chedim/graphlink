@@ -1,7 +1,7 @@
 //! graphlink: a debugging tool and a demo peer for graphlink-core.
 //!
-//!   graphlink serve <addr> --ns <namespace> --nodes <file.json> [--secret-file <file>]   own the nodes of the file ({id: {prop: value}}) and answer peers; with a secret a peer's hello must carry a token (below)
-//!   graphlink watch <addr> <id>  |  graphlink watch <addr> --prefix <prefix>   print each value of the nodes as one JSON line, the current one first
+//!   graphlink serve <addr> --ns <namespace> --nodes <file.json> --queue-bytes <n> --window <n> --stall-s <n> --reassembly-bytes <n> [--secret-file <file>]   (protocol v2: the four numbers are the owner's, no defaults) own the nodes of the file ({id: {prop: value}}) and answer peers; with a secret a peer's hello must carry a token (below)
+//!   graphlink watch <addr> <id> --reassembly-bytes <n>  |  graphlink watch <addr> --prefix <prefix> --reassembly-bytes <n>   print each value of the nodes as one JSON line, the current one first
 //!   graphlink write <addr> <id> <prop> <json>                      write a prop of a node (prints `ok` or `refused: why`; exit 1 when refused)
 //!   serve also takes `--tls-dir <dir>` (speak TLS: a self-signed certificate is made there at the first run) and `--tls-san <name>` (more names for it); watch and write take `--tls-cert <file>` (trust exactly that certificate) and `--tls-name <name>`
 //!   graphlink token mint --secret-file <file> --sub <sub> --ns <namespace> --ttl <seconds>   print a token that lets its holder own <namespace> (the life is required: no default)
@@ -12,8 +12,10 @@ use std::process::exit;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use graphlink_auth::{check_hello, mint_with};
-use graphlink_core::frame::{Op, QueryBy, Target, ValBody, VERSION};
+use graphlink_core::coalesce::{Owner, OwnerLimits, State};
+use graphlink_core::frame::{Op, QueryBy, ValBody, V2};
 use graphlink_core::link::{Event, Link, Me};
+use graphlink_core::replica::{Change, ReaderLimits, Replica};
 use graphlink_core::transport::Transport;
 use graphlink_net::{Listener, Tcp};
 use serde_json::{json, Map, Value as J};
@@ -25,7 +27,7 @@ fn usage(msg: &str) -> ! {
 
 fn me(ns: &str, initiator: bool) -> Me {
     let epoch = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
-    Me { ns: ns.into(), build: format!("graphlink-cli {}", env!("CARGO_PKG_VERSION")), epoch, support: vec![VERSION], initiator }
+    Me { ns: ns.into(), build: format!("graphlink-cli {}", env!("CARGO_PKG_VERSION")), epoch, support: vec![V2], initiator }
 }
 
 /// take `--name <value>` out of the arguments (anywhere), and give the value
@@ -72,36 +74,62 @@ fn main() {
     }
 }
 
+// ---- the four numbers of v2 (docs/events-v2.md): the owner's, no defaults ----------------------------------------------------------------------
+
+/// the largest frame this tool sends: the size of the rings a seat's peers declare (65536) less the 4-byte length (a proposal, not approved; the library has no default)
+const FRAME_LIMIT: usize = 65536 - 4;
+
+struct V2Numbers { queue_bytes: usize, window: u64, stall_s: f64, reassembly_bytes: usize }
+
+fn number<T: std::str::FromStr>(args: &[String], name: &str) -> (Vec<String>, T) {
+    let (rest, v) = take(args, name);
+    let v = v.unwrap_or_else(|| usage(&format!("{name} is required (a number of protocol v2; no default)")));
+    let n = v.parse().unwrap_or_else(|_| usage(&format!("{name}: not a number: {v}")));
+    (rest, n)
+}
+
+fn owner_numbers(args: &[String]) -> (Vec<String>, V2Numbers) {
+    let (args, queue_bytes) = number(args, "--queue-bytes");
+    let (args, window) = number(&args, "--window");
+    let (args, stall_s) = number(&args, "--stall-s");
+    let (args, reassembly_bytes) = number(&args, "--reassembly-bytes");
+    (args, V2Numbers { queue_bytes, window, stall_s, reassembly_bytes })
+}
+
 // ---- serve ------------------------------------------------------------------------------------------------------------------------------------
 
 struct Node { props: Map<String, J>, r: f64 }
 
-struct Conn { tcp: Tcp, link: Link, subs: Vec<Target>, dead: bool }
+/// what this peer owns
+struct World(BTreeMap<String, Node>);
+impl State for World {
+    fn entity(&self, eid: &str) -> Option<(f64, Map<String, J>)> { self.0.get(eid).map(|n| (n.r, n.props.clone())) }
+    fn is_exported(&self, eid: &str) -> bool { self.0.contains_key(eid) }
+    fn exported_ids(&self) -> Vec<String> { self.0.keys().cloned().collect() }
+}
 
-fn matches(t: &Target, id: &str) -> bool { match t { Target::Id(i) => i == id, Target::Prefix(p) => id.starts_with(p.as_str()) } }
+struct Conn { tcp: Tcp, link: Link, owner: Owner, round: u64, dead: bool }
 
-fn val(id: &str, node: &Node, props: Option<&Vec<String>>, rid: Option<String>) -> Op {
-    let body = match props {
-        None => J::Object(node.props.clone()),
-        Some(ps) => J::Object(node.props.iter().filter(|(k, _)| ps.contains(k)).map(|(k, v)| (k.clone(), v.clone())).collect()),
-    };
-    Op::Val { id: id.to_string(), r: node.r, t: None, rid, body: ValBody::Props(body) }
+fn val(id: &str, node: &Node, props: &[String], rid: String) -> Op {
+    let body: Map<String, J> = node.props.iter().filter(|(k, _)| props.contains(k)).map(|(k, v)| (k.clone(), v.clone())).collect();
+    Op::Val { id: id.to_string(), r: node.r, t: None, rid: Some(rid), body: ValBody::Props(J::Object(body)) }
 }
 
 fn serve(args: &[String]) {
     let addr = args.first().unwrap_or_else(|| usage("serve needs an address"));
+    let (rest, v2) = owner_numbers(&args[1..]);
     let (mut ns, mut file, mut secret_file, mut tls_dir) = (None, None, None, None);
     let mut sans: Vec<String> = vec![];
-    let mut i = 1;
-    while i < args.len() {
-        match args[i].as_str() { "--ns" => { ns = args.get(i + 1); i += 2; } "--nodes" => { file = args.get(i + 1); i += 2; } "--secret-file" => { secret_file = args.get(i + 1); i += 2; } "--tls-dir" => { tls_dir = args.get(i + 1); i += 2; } "--tls-san" => { sans.push(args.get(i + 1).unwrap_or_else(|| usage("--tls-san needs a value")).clone()); i += 2; } o => usage(&format!("unknown option {o}")) }
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i].as_str() { "--ns" => { ns = rest.get(i + 1); i += 2; } "--nodes" => { file = rest.get(i + 1); i += 2; } "--secret-file" => { secret_file = rest.get(i + 1); i += 2; } "--tls-dir" => { tls_dir = rest.get(i + 1); i += 2; } "--tls-san" => { if let Some(v) = rest.get(i + 1) { sans.push(v.clone()); } i += 2; } other => usage(&format!("unknown option {other}")) }
     }
     let ns = ns.unwrap_or_else(|| usage("serve needs --ns"));
     let file = file.unwrap_or_else(|| usage("serve needs --nodes"));
     let text = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("cannot read {file}: {e}"); exit(1) });
     let parsed: J = serde_json::from_str(&text).unwrap_or_else(|e| { eprintln!("{file} is not JSON: {e}"); exit(1) });
-    let mut nodes: BTreeMap<String, Node> = parsed.as_object().unwrap_or_else(|| { eprintln!("{file} must be an object of nodes"); exit(1) })
-        .iter().map(|(id, p)| (id.clone(), Node { props: p.as_object().cloned().unwrap_or_default(), r: 1.0 })).collect();
+    let mut world = World(parsed.as_object().unwrap_or_else(|| { eprintln!("{file} must be an object of nodes"); exit(1) })
+        .iter().map(|(id, p)| (id.clone(), Node { props: p.as_object().cloned().unwrap_or_default(), r: 1.0 })).collect());
 
     let secret: Option<Vec<u8>> = secret_file.map(|p| read_secret(p));
     let mut listener = Listener::bind(addr.as_str()).unwrap_or_else(|e| { eprintln!("cannot listen on {addr}: {e}"); exit(1) });
@@ -114,12 +142,14 @@ fn serve(args: &[String]) {
     println!("listening {}", listener.local_addr().unwrap());
     std::io::stdout().flush().ok();
 
+    let t0 = Instant::now();
+    let limits = OwnerLimits { queue_bytes: v2.queue_bytes, window: v2.window, stall_s: v2.stall_s, frame_limit: FRAME_LIMIT };
     let mut conns: Vec<Conn> = vec![];
     loop {
         while let Ok(Some(mut tcp)) = listener.accept() {
             let mut link = Link::new(me(ns, false));
             let _ = tcp.send(&link.open());
-            conns.push(Conn { tcp, link, subs: vec![], dead: false });
+            conns.push(Conn { tcp, link, owner: Owner::new(limits, V2, t0.elapsed().as_secs_f64()), round: 1, dead: false });
         }
         let mut changed: Vec<String> = vec![];
         for c in conns.iter_mut() {
@@ -135,26 +165,21 @@ fn serve(args: &[String]) {
                             c.dead = true;
                             break;
                         }
-                        continue;
                     }
+                    if let Event::Opened { .. } = &ev { c.owner.join(&world); continue; }
                     let Event::Op(op) = ev else { continue };
                     let mut out: Vec<Op> = vec![];
                     match op {
-                        Op::Sub { target, props, .. } => {
-                            for (id, n) in nodes.iter().filter(|(id, _)| matches(&target, id)) { out.push(val(id, n, props.as_ref(), None)); }
-                            c.subs.push(target);
-                        }
-                        Op::Unsub { target } => c.subs.retain(|t| *t != target),
-                        Op::Read { id, props, rid } => out.push(match nodes.get(&id) {
-                            Some(n) => val(&id, n, Some(&props), Some(rid)),
+                        Op::Read { id, props, rid } => out.push(match world.0.get(&id) {
+                            Some(n) => val(&id, n, &props, rid),
                             None => Op::Val { id, r: 0.0, t: None, rid: Some(rid), body: ValBody::Gone },
                         }),
-                        Op::Wr { wid, id, prop, value } => match nodes.get_mut(&id) {
+                        Op::Wr { wid, id, prop, value } => match world.0.get_mut(&id) {
                             Some(n) => { n.props.insert(prop, value); n.r += 1.0; changed.push(id); out.push(Op::Res { wid, refused: None }); }
                             None => out.push(Op::Res { wid, refused: Some(format!("no such node: {id}")) }),
                         },
                         Op::Query { qid, by, after, limit } => {
-                            let mut ids: Vec<&String> = nodes.keys().filter(|id| match &by { QueryBy::Prefix(p) => id.starts_with(p.as_str()), QueryBy::Class(c) => id.split("::").nth(1).and_then(|rest| rest.split(':').next()) == Some(c.as_str()) }).collect();
+                            let mut ids: Vec<&String> = world.0.keys().filter(|id| match &by { QueryBy::Prefix(p) => id.starts_with(p.as_str()), QueryBy::Class(c) => id.split("::").nth(1).and_then(|rest| rest.split(':').next()) == Some(c.as_str()) }).collect();
                             if let Some(a) = &after { ids.retain(|id| id.as_str() > a.as_str()); }
                             let total = ids.len() as u64;
                             let take = limit.unwrap_or(u64::MAX) as usize;
@@ -169,12 +194,13 @@ fn serve(args: &[String]) {
                 }
             }
         }
-        // a write pushes the new value to every connection subscribed to the node
-        for id in changed {
-            let Some(n) = nodes.get(&id) else { continue };
-            for c in conns.iter_mut().filter(|c| c.link.is_open() && c.subs.iter().any(|t| matches(t, &id))) {
-                if let Ok(f) = c.link.send(vec![val(&id, n, None, None)]) { let _ = c.tcp.send(&f); }
-            }
+        // every connection hears of what changed, once per turn, coalesced by its own owner
+        for c in conns.iter_mut().filter(|c| c.link.is_open() && !c.dead) {
+            for id in &changed { c.owner.changed(id); }
+            c.owner.commit(c.round); c.round += 1;
+            let pending = c.tcp.pending_bytes();
+            for f in c.owner.pump(&world, &mut c.link, pending, t0.elapsed().as_secs_f64()) { let _ = c.tcp.send(&f); }
+            if c.link.ack_due() { if let Ok(f) = c.link.ack_frame() { let _ = c.tcp.send(&f); } }
         }
         conns.retain(|c| !c.tcp.is_closed() && !c.dead);
         std::thread::sleep(Duration::from_millis(5));
@@ -215,15 +241,17 @@ fn watch(args: &[String]) {
     let (args, ns) = take(&args, "--ns");
     let (args, tls_cert) = take(&args, "--tls-cert");
     let (args, tls_name) = take(&args, "--tls-name");
+    let (args, reassembly_bytes) = number::<usize>(&args, "--reassembly-bytes");
     let args = &args[..];
     let addr = args.first().unwrap_or_else(|| usage("watch needs an address"));
-    let target = match (args.get(1).map(String::as_str), args.get(2)) {
-        (Some("--prefix"), Some(p)) => Target::Prefix(p.clone()),
-        (Some(id), None) if !id.starts_with("--") => Target::Id(id.to_string()),
+    let prefix: Option<String> = match (args.get(1).map(String::as_str), args.get(2)) {
+        (Some("--prefix"), Some(p)) => Some(p.clone()),
+        (Some(id), None) if !id.starts_with("--") => None,
         _ => usage("watch needs an id, or --prefix <prefix>"),
     };
+    let wanted = |id: &str| match &prefix { Some(p) => id.starts_with(p.as_str()), None => id == args[1] };
     let (mut tcp, mut link) = connect(addr, ns.as_deref().unwrap_or("graphlink-cli"), token_file.as_deref(), (tls_cert.clone(), tls_name.clone()));
-    tcp.send(&link.send(vec![Op::Sub { target, props: None, limit: None }]).unwrap()).ok();
+    let mut replica = Replica::new(ReaderLimits { reassembly_bytes });
     loop {
         match tcp.recv() {
             Ok(Some(f)) => {
@@ -231,16 +259,26 @@ fn watch(args: &[String]) {
                 if let Some(r) = reply { tcp.send(&r).ok(); }
                 for ev in events {
                     match ev {
-                        Event::Op(Op::Val { id, r, body, .. }) => {
-                            let mut o = json!({"id": id, "r": r});
-                            match body { ValBody::Props(p) => o["props"] = p, ValBody::Gone => o["gone"] = json!(true), ValBody::Refused(w) => o["refused"] = json!(w) }
-                            println!("{o}");
-                            std::io::stdout().flush().ok();
+                        Event::Op(op @ (Op::Val { .. } | Op::End { .. } | Op::Chunk { .. })) => {
+                            for ch in replica.apply(&op) {
+                                let o = match ch {
+                                    Change::Value { eid, .. } if wanted(&eid) => {
+                                        let Some(e) = replica.get(&eid) else { continue };
+                                        json!({"id": eid, "r": e.r, "props": json!(e.props)})
+                                    }
+                                    Change::Gone { eid } if wanted(&eid) => json!({"id": eid, "r": 0.0, "gone": true}),
+                                    Change::Refused { eid, why } if wanted(&eid) => json!({"id": eid, "r": 0.0, "refused": why}),
+                                    _ => continue,
+                                };
+                                println!("{o}");
+                                std::io::stdout().flush().ok();
+                            }
                         }
                         Event::Closed { .. } | Event::Failed { .. } => return,
                         _ => {}
                     }
                 }
+                if link.ack_due() { if let Ok(f) = link.ack_frame() { tcp.send(&f).ok(); } }
             }
             Ok(None) => { if tcp.is_closed() { return; } std::thread::sleep(Duration::from_millis(5)); }
             Err(e) => { eprintln!("{e}"); exit(1) }

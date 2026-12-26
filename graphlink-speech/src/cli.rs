@@ -26,7 +26,7 @@ pub struct Serve {
     pub die_with_parent: bool,
 }
 
-const VALUED: &[&str] = &["--peer", "--slots", "--key-cap", "--val-cap", "--epoch", "--spins", "--depth", "--queue-bytes", "--window", "--stall-s", "--reassembly-bytes", "--token-file", "--ns", "--device", "--aplay", "--espeak", "--piper", "--kokoro-model", "--kokoro-tokens", "--kokoro-voice",
+const VALUED: &[&str] = &["--peer", "--queue-bytes", "--window", "--stall-s", "--reassembly-bytes", "--token-file", "--ns", "--device", "--aplay", "--espeak", "--piper", "--kokoro-model", "--kokoro-tokens", "--kokoro-voice",
     "--keep", "--max-chars", "--nap-ms"];
 
 fn named(o: &str, v: &str) -> Result<Named, String> {

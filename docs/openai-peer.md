@@ -40,7 +40,7 @@ No HTTP library is built in (nothing new to compile or fetch), like graphlink-cl
 
 ## Numbers
 
-All required on the command line, no default: `--slots`, `--key-cap`, `--val-cap`, `--epoch`, `--spins`, `--depth` (the regions and their reading, equal to the seat's `peers` fact), `--nap-ms` (the loop's nap), `--term-wait-ms` (how long to wait for a curl after SIGTERM), and `--base-url`, `--model`, `--curl-bin`. Constants in the code, not options: four chunks (what the seat reads) and 2000 bytes of an error's text.
+All required on the command line, no default: `--queue-bytes`, `--window`, `--stall-s`, `--reassembly-bytes` (the four numbers of protocol v2, equal to the seat's `v2` entry), `--nap-ms` (the loop's nap), `--term-wait-ms` (how long to wait for a curl after SIGTERM), and `--base-url`, `--model`, `--curl-bin`. Constants in the code, not options: four chunks (what the seat reads) and 2000 bytes of an error's text.
 
 ## Not verified
 

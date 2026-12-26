@@ -1,8 +1,8 @@
 # graphlink-os: the host's OS as a read-only peer of a seat
 
 `graphlink-os serve` is a program the seat starts from its `peers` fact. It owns a namespace and joins the seat the same way `graphlink-claude`, `graphlink-openai`
-and `graphlink-store-bridge` do: the seat makes the control rings `/gl-<name>-ctl` and its cell table `/gl-<name>-sc`, the peer attaches both, makes its own table
-`/gl-<name>-pc` and answers the seat's hello. From there the seat sees one entity per observed thing, as replicas of nodes this peer owns.
+and `graphlink-store-bridge` do: the seat makes the control rings `/gl-<name>-ctl`, the peer attaches them and answers the seat's hello (protocol v2: events over the rings,
+no table). From there the seat sees one entity per observed thing, as replicas of nodes this peer owns.
 
 It is the "environment mapping" module: a seat keeps a persistent model of the machine it runs on instead of running one-shot commands for `ps`, `df`, `ifconfig`
 and the like, over and over. It is a long-lived peer, not a pack, not a shell, not a Command loop; it never reads the seat and it refuses the seat's writes
@@ -53,7 +53,7 @@ its own namespace.
 
 ```
 graphlink-os serve --peer <name> [--ns <namespace>] \
-  --slots <n> --key-cap <n> --val-cap <n> --epoch <n> --spins <n> --depth <n> \
+  --queue-bytes <n> --window <n> --stall-s <n> --reassembly-bytes <n> \
   --nap-ms <n> [--max-procs <n>] [--token-file <path>] [--die-with-parent]
 ```
 
@@ -64,8 +64,7 @@ Every flag but `--peer` has a default; a flag given beats it. The defaults are t
 | flag | default | why |
 |---|---|---|
 | `--ns` | the peer's own name | the namespace |
-| `--slots` `--key-cap` `--val-cap` | 8192, 128, 4096 | the regions (they must equal the seat's `peers` fact) |
-| `--epoch` `--spins` `--depth` | 1, 1000000, 32 | as for the other peers |
+| `--queue-bytes` `--window` `--stall-s` `--reassembly-bytes` | none | the four numbers of protocol v2 (docs/events-v2.md): the owner's, required, no default |
 | `--nap-ms` | 500 | the loop's nap |
 | `--queue-bytes --window --stall-s --reassembly-bytes` | none (all four or none) | without them the link is version 1; the v2 limits are the owner's |
 | `--token-file` | none | no token, no grants |

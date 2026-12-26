@@ -30,7 +30,7 @@ A connection lives as long as the peer does: after a restart of the peer the sea
 
 ## The command line
 
-`graphlink-lsp serve --peer <name> [--ns <namespace>] --slots <n> --key-cap <n> --val-cap <n> --epoch <n> --spins <n> --depth <n> --nap-ms <n> --max-docs <n> [--root <dir>] [--token-file <path>] [--die-with-parent]` (the region numbers and `--token-file` are those of `graphlink-os`). There is no option that names a language server: the seat connects them (above).
+`graphlink-lsp serve --peer <name> [--ns <namespace>] --queue-bytes <n> --window <n> --stall-s <n> --reassembly-bytes <n> --nap-ms <n> --max-docs <n> [--root <dir>] [--token-file <path>] [--die-with-parent]` (the region numbers and `--token-file` are those of `graphlink-os`). There is no option that names a language server: the seat connects them (above).
 
 - `--max-docs`: the most files watched at once (a bounded collection); a watch over it is refused in its receipt. No default: it is the owner's number.
 - `--root`: the folder the servers are told is the workspace root (`rootUri`); the directory of the file when not given.

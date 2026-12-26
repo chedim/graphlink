@@ -52,8 +52,7 @@ Every other flag has a default, so a first run needs only the peer's name and th
 | flag | default | why |
 |---|---|---|
 | `--ns` | `voice` | the namespace of the peer's entities |
-| `--slots` `--key-cap` `--val-cap` | 512, 128, 65536 | the regions (they must equal the seat's `peers` fact); utterances are few, a value is a text of up to 64 KiB |
-| `--epoch` `--spins` `--depth` | 1, 1000000, 32 | the numbers the seat's wizard declares |
+| `--queue-bytes` `--window` `--stall-s` `--reassembly-bytes` | none | the four numbers of protocol v2 (docs/events-v2.md): the owner's, required, no default |
 | `--queue-bytes --window --stall-s --reassembly-bytes` | none (all four or none) | without them the link is version 1; the limits of protocol v2 are the owner's (docs/events-v2.md) |
 | `--token-file` | none | no token, no grants |
 | `--device` | `default` | the ALSA device `arecord` reads; a machine's own card (`plughw:1,0`) is the launcher's flag |

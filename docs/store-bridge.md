@@ -36,7 +36,7 @@ pub enum Field { Value(serde_json::Value), Ref { model, id }, Refs { model, ids 
 
 The schema is the adapter's, not the bridge's: which models there are, which fields and how a field becomes a value is written once by whoever owns the schema, because the macro does not expose it at run time. `mirror::Registry` keeps the ids a store handed out (the library cannot list them) and the adapter asks the store for each: a row the store no longer has simply is not returned. `examples/library/store.rs` is the adapter for the README's Library, Patron and Checkout.
 
-`bridge::Bridge<M>` is the turn (sans-I/O, like the other peers); `serve::run` is the loop (attach the regions the seat made, take the token from `--token-file`, turn until the seat's end of the rings is gone or, with `--die-with-parent`, the process that started it is). Every number of the command line is the owner's and has no default: `--peer --ns --slots --key-cap --val-cap --epoch --spins --depth --nap-ms` (equal to what the seat declared in its `peers` fact).
+`bridge::Bridge<M>` is the turn (sans-I/O, like the other peers); `serve::run` is the loop (attach the regions the seat made, take the token from `--token-file`, turn until the seat's end of the rings is gone or, with `--die-with-parent`, the process that started it is). Every number of the command line is the owner's and has no default: `--peer --ns --queue-bytes --window --stall-s --reassembly-bytes --nap-ms` (equal to what the seat declared in its `peers` fact).
 
 `cargo run -p graphlink-store-bridge --example library -- serve --peer <name> ...` serves the README store; a command on its stdin changes it while it runs (`rename-library <name>`, `add-patron <email>`, `remove-checkout <n>`).
 

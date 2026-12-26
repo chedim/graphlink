@@ -42,7 +42,7 @@ Not built yet: CBOR encoding of whole frames (the value coder itself is built; t
 |---|---|
 | `graphlink-core` | the protocol: frames, the counters, the link state machine, the transport trait, the subscription table |
 | `graphlink-net` | a TCP transport: one JSON frame per line, non-blocking (`Tcp`, `Listener`); with the feature `tls` (rustls, rcgen): `Tcp::connect_tls`, `Listener::with_tls`, `tls::make_certs` |
-| `graphlink-shm` | shared memory (Unix), no dependency: `Shm` is a transport (two rings in a named region, one per direction); `cells::Cells` and `cells::CellsReader` are the cell table (one slot per `(eid, prop)` key, a seqlock per slot, CBOR values, the owner writes and a reader maps it read-only) |
+| `graphlink-shm` | shared memory (Unix), no dependency: `Shm` is a transport (two rings in a named region, one per direction); `v2::Side` and `peer::Peer` carry events over it (docs/events-v2.md) |
 | `graphlink-cli` | the `graphlink` tool: a demo peer and a debugging aid (`serve --secret-file` checks tokens, `watch` and `write` take `--token-file` and `--ns`, `token mint` makes a token for a namespace) |
 | `graphlink-auth` | HS256 tokens (JWT), std only: `mint`, `mint_with` (more claims, such as `ns`, the namespace the holder may own) and `verify` (HS256 only, `exp` and `sub` required, 30 s leeway, a secret of at least 32 bytes). The seat's door uses the same code |
 | `graphlink-bridge` | `graphlink-bridge connect <addr> --peer <name> ...`: TCP outward, shared memory inward. To a seat it is a local peer that says the remote's namespace; the remote's values become cells, writes, reads, queries and subscriptions go to the remote, and a node outside the remote's namespace is dropped both ways. `connect` dials a remote, `listen` waits for one (a loopback address unless `--allow-remote`). A remote's subscription to a node of the seat's namespace goes to the seat, which answers by writing its cell table; the bridge reads those cells and sends the remote a `val` for each new one (`gone` for a node that is gone); a remote's write goes to the seat and the seat's receipt back. Tokens: `--token-file` is the token the seat minted for the peer (put in the hello to the seat), `--remote-token-file` the one a remote asks for (put in the hello to the remote, naming the seat's namespace), `--secret-file` makes the bridge check every remote's hello (the token must verify and name the remote's namespace; a refused remote is told `refused: auth` and a listening bridge goes on listening); `--allow-remote` needs `--secret-file`. `--seat-name <name>` is what the seat is called across the link (two seats are both `membrane`, so each bridge says its own name): the name goes in the hello to the remote, before the seat's ids going out (`Lamp:desk` is `<name>::Lamp:desk` on the wire), and the ids coming in must be under it (the prefix is taken off; a bare or foreign id is not the seat's). `--die-with-parent` ends the bridge when the process that started it is gone (the one named by the environment variable `GRAPHLINK_PARENT`, else the starting one): a seat that supervises its bridge sets it to its own pid. A bridge started again removes the cell table (`/gl-<name>-pc`) a killed one left. TLS: `listen --tls-dir <dir>` speaks TLS with a self-signed certificate made in `<dir>` at the first run (names: the address, `localhost` for a loopback one, `--tls-san`), `connect --tls-cert <file>` trusts exactly that certificate and checks it covers the name dialled (`--tls-name` to override); the tool takes the same (`serve --tls-dir`, `watch`/`write --tls-cert`). Not built: the `upgrade` from TCP to shared memory |
@@ -59,13 +59,13 @@ Not built yet: CBOR encoding of whole frames (the value coder itself is built; t
 ## The `graphlink` tool
 
 ```
-graphlink serve 127.0.0.1:7070 --ns kitchen --nodes nodes.json    # own the nodes of the file: {"kitchen::Lamp:desk": {"power": "off"}}
-graphlink watch 127.0.0.1:7070 kitchen::Lamp:desk                 # print the node as one JSON line, now and at every change
-graphlink watch 127.0.0.1:7070 --prefix kitchen::                 # every node under a prefix
+graphlink serve 127.0.0.1:7070 --ns kitchen --nodes nodes.json --queue-bytes 1048576 --window 64 --stall-s 60 --reassembly-bytes 1048576   # own the nodes of the file: {"kitchen::Lamp:desk": {"power": "off"}}
+graphlink watch 127.0.0.1:7070 kitchen::Lamp:desk --reassembly-bytes 1048576                 # print the node as one JSON line, now and at every change
+graphlink watch 127.0.0.1:7070 --prefix kitchen:: --reassembly-bytes 1048576                 # every node under a prefix
 graphlink write 127.0.0.1:7070 kitchen::Lamp:desk power '"on"'    # prints ok, or "refused: why" and exits 1
 ```
 
-`serve` answers `sub`, `unsub`, `read`, `wr` and the paged `q`; a write bumps the node's revision and is pushed to every subscriber. Nodes live in memory and are not saved.
+`serve` owns its nodes over protocol v2 (`--queue-bytes --window --stall-s --reassembly-bytes`, required, no default) and answers `read`, `wr` and the paged `q`; a write bumps the node's revision and is pushed to every connection. Nodes live in memory and are not saved.
 
 ## Using it
 

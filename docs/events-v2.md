@@ -1,6 +1,6 @@
 # Protocol v2: events only
 
-Status: the core coalescer and replica and configured v2 peers are built in this tree; the seat and bridge migration remains incomplete. This page records the design as well as the implementation status below. v1 (the cell table of `docs/shared-memory.md`, sections 2 to 4c) continues to work.
+Status: built and the only protocol between a seat and a local peer, and through `graphlink-bridge` to a remote one: the core coalescer and replica (`graphlink-core`), the shared v2 side and peer (`graphlink-shm::v2`, `graphlink-shm::peer`), the bridge, the peers and the `graphlink` tool. There is no cell table.
 
 ## 1. Why
 
@@ -32,7 +32,7 @@ What moves from the seat's `peers.rs`: `publish()` (writes cells for every subsc
 - An entity may carry several classes (`parents`), and what a receiver does with it is its own: a peer that serves every entity carrying a class (the head peer and the class Reactor) reads the replica for `parents` and needs no subscription by class.
 - **Not decided (the operator's):** whether an entity that carries an exported class only in its `parents` (not as its own class) is exported, and whether a replica needs a cap while exports are unbounded (decision 8 held that subscriptions were the pin; with push all, the exported classes are).
 
-## 2c. A commit is one group (operator, 2026-12-18; built in graphlink-core 0.2.0: `Owner::commit`, `Op::End`, the replica's held groups; the seat's driver does not speak it yet)
+## 2c. A commit is one group (operator, 2026-12-18; built in graphlink-core 0.2.0: `Owner::commit`, `Op::End`, the replica's held groups)
 
 The engine (cliffvm) commits a setter run whole or not at all and a round is the commit of its cascade (`babyseat docs/waves.md` 5f and 6). The link carries that and reads no meaning:
 
@@ -90,22 +90,20 @@ A frame must fit the ring: `Shm::send` returns an error when `4 + body.len() > r
   3. The peers that publish cells today: `graphlink-os/src/peer.rs`, `graphlink-react/src/peer.rs`, `graphlink-claude/src/peer.rs`, `graphlink-openai/src/peer.rs`, `graphlink-anthropic/src/peer.rs`, `graphlink-store-bridge/src/peer.rs` (the last four are forks of one plumbing; the streamed answer, `Chunk` after `Chunk`, is naturally a run of `val`s).
   4. `graphlink-bridge/src/lib.rs`: it translates TCP frames to cells and back; with both sides events it forwards frames (renumbered) and drops the cell code.
   5. Out of this repository: membrama's peer (the first user of 4b), the packs' declarations of `slots`, `key_cap`, `val_cap` (unused by v2 links).
-  6. When every item above has released a v2 build and one release cycle has passed: remove v1, `cells.rs`, `Reclaim`, and sections 2 to 4c of `docs/shared-memory.md` (**decision 5**).
+  6. (done) v1 is removed: `cells.rs`, `Reclaim` and the cell sections of `docs/shared-memory.md` are gone.
 - **Tests the implementation must carry** (written first): a change of an exported entity reaches a linked peer that never subscribed; an entity that is not exported is never sent; a peer that joins late gets the current state of everything exported; a foreign read is `pending` before the first `val` and never subscribes; a replica converges to the owner's state after any order of changes, a kill -9 of either end, and a resync; 100,000 durable entities with a 3-prop subscription leave the replica's memory flat and an `unsub` frees it; a stalled reader never grows the owner past the bound; coalescing yields the same final state as sending every change; a v1-only peer on a v2 seat still works.
 
-## 7. What the benchmark did NOT measure
+## 7. Measurement
 
-From `docs/shm-bench.md`: only two processes on one Apple-silicon Mac, not idle (load average 5 to 13), one run for the codec and burst cases, two for latency and throughput, no confidence intervals. Not measured: a real peer workload (the reactor's windows), several subscribers or peers at once, the CPU a polling reader burns, the memory of a replica and the cost to apply events to it, Linux, other ring sizes, a reconnect and a resync (events need a replay of current values; not built), and CBOR frames on the ring (not built; `Shm` carries JSON text). What it did measure: at 16 B to 1 KB an event costs about 3 to 5 microseconds more than a cell read at the median (5 against 1, 9 against 3) with the worst case under 100 microseconds; at 64 KB it is about twice (189 against 95); throughput is 2 to 7 times lower than the owner's cell writes at small sizes (the two counts are not the same thing); a slow reader costs the owner nothing with cells and an unbounded queue with naive events.
-
-**Measurement to run on the first implementation** (on this machine, one at a time, and on Linux in CI): (1) the reactor against a seat, 1,000 and 10,000 messages and a churn of 30 clifflets: end-to-end time from a message to its reply, p50 and p99, v1 against v2; (2) three peers subscribed at once, change rate against CPU of the seat; (3) resync: a peer reconnecting to a seat with 10,000 entities subscribed, time to a settled replica; (4) the replica's resident memory per 1,000 entities and per 1,000 subscribed props; (5) a reader that stalls for 10 s under a steady change rate: peak `pending_bytes` with the bound and the coalescer on.
+The cell-table against events benchmark that decided this was removed with the table (it is in git and the tags). Not measured since: a real peer workload, several peers at once, memory under churn.
 
 ## 8. Decisions (taken by the operator; the numbers stay the owner's)
 
 1. **Queue bound.** Stop encoding from the dirty set at the bound; drop the link as `overloaded` when `ack` stalls. Tight in bytes. The size is declared per peer (`queue_bytes`), no default.
 2. **The limit of one value.** A sanity limit (the peer's declared `val_cap`), not the frame limit; larger values refused. Chunking carries anything under it.
 3. **Chunking: adopted, transparent** to the peers (section 4). `reassembly_bytes` is declared per peer, no default.
-4. **CBOR on the ring.** JSON text for the first v2; measure again in the implementation (item 4 of section 7 and `docs/shm-bench.md`).
-5. **When v1 is removed.** After every listed component has a v2 release plus one release cycle. The date, if the operator wants one, is theirs.
+4. **CBOR on the ring.** JSON text for the first v2; measure again in the implementation .
+5. **v1 is removed** (done: no cell table, no `--slots`/`--key-cap`/`--val-cap`/`--epoch`/`--spins`/`--depth`).
 6. **The window of unacknowledged frames.** It is the owner's signal for the bound; declared per peer (`window`), no default.
 7. **The stalled-reader time: 60 seconds** without the reader's `ack` advancing; a named parameter (`stall`), derived from `ack` (no new op).
 8. **A cap on a replica's memory per peer.** None first; measure before choosing. (With push all the pin is the owner's export set, section 2b.)

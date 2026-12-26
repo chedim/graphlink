@@ -4,13 +4,15 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use graphlink_core::frame::{Op, QueryBy, VERSION};
+use graphlink_core::frame::{Op, QueryBy, V2};
 use graphlink_core::link::{Event, Link, Me};
 use graphlink_core::transport::Transport;
 use graphlink_net::Tcp;
 use serde_json::{json, Value as J};
 
 const BIN: &str = env!("CARGO_BIN_EXE_graphlink");
+/// the four numbers of v2 the owner declares (the tool has no default for them)
+const V2ARGS: [&str; 8] = ["--queue-bytes", "1048576", "--window", "64", "--stall-s", "60", "--reassembly-bytes", "1048576"];
 
 struct Serve { child: Child, addr: String }
 impl Drop for Serve { fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); } }
@@ -23,7 +25,7 @@ fn nodes_file() -> std::path::PathBuf {
 }
 
 fn serve() -> Serve {
-    let mut child = Command::new(BIN).args(["serve", "127.0.0.1:0", "--ns", "kitchen", "--nodes"]).arg(nodes_file()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut child = Command::new(BIN).args(["serve", "127.0.0.1:0"]).args(V2ARGS).args(["--ns", "kitchen", "--nodes"]).arg(nodes_file()).stdout(Stdio::piped()).spawn().unwrap();
     let mut line = String::new();
     BufReader::new(child.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
     let addr = line.trim().strip_prefix("listening ").unwrap_or_else(|| panic!("the first line was {line:?}")).to_string();
@@ -34,7 +36,7 @@ struct Watch { child: Child, lines: BufReader<std::process::ChildStdout> }
 impl Drop for Watch { fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); } }
 impl Watch {
     fn start(addr: &str, args: &[&str]) -> Watch {
-        let mut child = Command::new(BIN).arg("watch").arg(addr).args(args).stdout(Stdio::piped()).spawn().unwrap();
+        let mut child = Command::new(BIN).arg("watch").arg(addr).args(args).args(["--reassembly-bytes", "1048576"]).stdout(Stdio::piped()).spawn().unwrap();
         let lines = BufReader::new(child.stdout.take().unwrap());
         Watch { child, lines }
     }
@@ -102,10 +104,10 @@ fn a_value_that_is_not_json_is_a_usage_error_before_any_connection() {
 }
 
 #[test]
-fn a_read_is_answered_by_a_val_carrying_its_rid_and_makes_no_subscription() {
+fn a_read_is_answered_by_a_val_carrying_its_rid() {
     let s = serve();
     let mut t = Tcp::connect(&s.addr).unwrap();
-    let mut link = Link::new(Me { ns: "probe".into(), build: "t".into(), epoch: 1.0, support: vec![VERSION], initiator: true });
+    let mut link = Link::new(Me { ns: "probe".into(), build: "t".into(), epoch: 1.0, support: vec![V2], initiator: true });
     t.send(&link.open()).unwrap();
     let end = Instant::now() + Duration::from_secs(5);
     let mut events = vec![];
@@ -116,10 +118,10 @@ fn a_read_is_answered_by_a_val_carrying_its_rid_and_makes_no_subscription() {
             t.send(&link.send(vec![Op::Read { id: "kitchen::Lamp:desk".into(), props: vec!["level".into()], rid: "r7".into() }]).unwrap()).unwrap();
             sent = true;
         }
-        if events.iter().any(|e| matches!(e, Event::Op(Op::Val { .. }))) { break; }
+        if events.iter().any(|e| matches!(e, Event::Op(Op::Val { rid: Some(_), .. }))) { break; }   // the owner's own exports come first, with no rid
         std::thread::sleep(Duration::from_millis(5));
     }
-    let val = events.iter().find_map(|e| if let Event::Op(Op::Val { id, rid, body, .. }) = e { Some((id.clone(), rid.clone(), body.clone())) } else { None }).expect("no val");
+    let val = events.iter().find_map(|e| if let Event::Op(Op::Val { id, rid: rid @ Some(_), body, .. }) = e { Some((id.clone(), rid.clone(), body.clone())) } else { None }).expect("no val");
     assert_eq!((val.0.as_str(), val.1.as_deref()), ("kitchen::Lamp:desk", Some("r7")));
     assert_eq!(val.2, graphlink_core::frame::ValBody::Props(json!({"level": 1})), "only the props asked for");
 }
@@ -127,7 +129,7 @@ fn a_read_is_answered_by_a_val_carrying_its_rid_and_makes_no_subscription() {
 /// connect a raw peer, open, send `ops` once open, and return the first op that satisfies `want`
 fn ask(addr: &str, ops: Vec<Op>, want: impl Fn(&Op) -> bool) -> Op {
     let mut t = Tcp::connect(addr).unwrap();
-    let mut link = Link::new(Me { ns: "probe".into(), build: "t".into(), epoch: 1.0, support: vec![VERSION], initiator: true });
+    let mut link = Link::new(Me { ns: "probe".into(), build: "t".into(), epoch: 1.0, support: vec![V2], initiator: true });
     t.send(&link.open()).unwrap();
     let (mut sent, end) = (false, Instant::now() + Duration::from_secs(5));
     while Instant::now() < end {
@@ -174,7 +176,7 @@ fn token_file(token: &str) -> std::path::PathBuf {
     p
 }
 fn serve_with_secret(secret: &std::path::Path) -> Serve {
-    let mut child = Command::new(BIN).args(["serve", "127.0.0.1:0", "--ns", "kitchen", "--nodes"]).arg(nodes_file()).arg("--secret-file").arg(secret).stdout(Stdio::piped()).spawn().unwrap();
+    let mut child = Command::new(BIN).args(["serve", "127.0.0.1:0"]).args(V2ARGS).args(["--ns", "kitchen", "--nodes"]).arg(nodes_file()).arg("--secret-file").arg(secret).stdout(Stdio::piped()).spawn().unwrap();
     let mut line = String::new();
     BufReader::new(child.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
     Serve { child, addr: line.trim().strip_prefix("listening ").unwrap().to_string() }
@@ -216,4 +218,11 @@ fn a_serving_peer_with_a_secret_takes_only_a_hello_whose_token_names_the_hellos_
 fn a_peer_with_no_secret_asks_for_no_token() {
     let s = serve();
     assert!(write_as(&s.addr, &[]).0);
+}
+
+#[test]
+fn a_server_without_the_four_numbers_does_not_start_and_says_which() {
+    let o = Command::new(BIN).args(["serve", "127.0.0.1:0", "--ns", "kitchen", "--nodes"]).arg(nodes_file()).args(["--window", "64"]).output().unwrap();
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("--queue-bytes is required"), "{}", String::from_utf8_lossy(&o.stderr));
 }

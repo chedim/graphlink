@@ -35,7 +35,7 @@ While the chat is quiet the mind writes the idle note to ONE entity, its own pee
 
 ## What is built here
 
-- the peer plumbing (attach, hello, sub/unsub, the cell table, reading the seat's cells);
+- the peer plumbing (attach, hello, the replica of what the seat exports);
 - the loop above, `serve` (the program the world starts from its `peers` fact) and the CLI;
 - tests: `tests/sh.rs` (the shell's state machine, sans-I/O), `tests/window.rs` (the window and the contract), `tests/name.rs` (the name in the prompt).
 
@@ -45,6 +45,6 @@ While the chat is quiet the mind writes the idle note to ONE entity, its own pee
 - retiring the clifflets of the model's own `<run>` blocks;
 - the embedding of a cliffhanger VM in the mind (the mind's state is in the node).
 
-## Protocol v2 (opt-in, `docs/events-v2.md`)
+## Protocol v2
 
-Give the peer the four numbers of the link and it lists version 2 in its hello: `--queue-bytes <n>` (the bytes the ring may hold unsent before it stops encoding changes; they stay coalesced), `--window <n>` (the most unacknowledged nonempty frames; ACK-only frames do not count), `--stall-s <seconds>` (a seat that acknowledges no additional nonempty frames for that long while any remain outstanding is dropped as `overloaded` and the peer ends, so the seat that supervises it starts it again), `--reassembly-bytes <n>` (the most bytes of the seat's chunked values not yet whole). **All four or none**: none given is version 1 only, exactly as before; some but not all is an error naming the first missing one; there is no default for any of them (they are the owner's numbers). On a link that agrees version 2 the peer publishes what it owns as coalesced `val` events, only for what the seat subscribed to, reads what the seat sends from a replica, and acknowledges the frames it takes even when it has nothing to say; it makes no cell for the seat, and the seat's cell table is not needed (the peer attaches it only if the seat made it). Against a seat that speaks only version 1 the same peer falls back to the cell table. The code is `graphlink-shm/src/v2.rs` (`Side`), shared by every peer. Tests: `tests/peer_v2.rs`.
+Give the peer the four numbers of protocol v2 (required, the owner's): `--queue-bytes <n>` (the bytes the ring may hold unsent before it stops encoding changes; they stay coalesced), `--window <n>` (the most unacknowledged nonempty frames; ACK-only frames do not count), `--stall-s <seconds>` (a seat that acknowledges no additional nonempty frames for that long while any remain outstanding is dropped as `overloaded` and the peer ends, so the seat that supervises it starts it again), `--reassembly-bytes <n>` (the most bytes of the seat's chunked values not yet whole). **All four are required**: one missing is an error naming the first; there is no default for any of them (they are the owner's numbers). On a link that agrees version 2 the peer publishes what it owns as coalesced `val` events, only for what the seat subscribed to, reads what the seat sends from a replica, and acknowledges the frames it takes even when it has nothing to say; it makes no cell for the seat, and the seat's cell table is not needed (the peer attaches it only if the seat made it). Against a seat that speaks only version 1 the same peer falls back to the cell table. The code is `graphlink-shm/src/v2.rs` (`Side`), shared by every peer. Tests: `tests/peer_v2.rs`.

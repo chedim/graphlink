@@ -62,8 +62,7 @@ The real `Player` (`aplay::Aplay`) writes a mono 16-bit wav to a file in the pee
 | flag | default | why |
 |---|---|---|
 | `--ns` | `speech` | the namespace of the entities |
-| `--slots` `--key-cap` `--val-cap` | 512, 128, 65536 | the regions (equal to the seat's `peers` fact) |
-| `--epoch` `--spins` `--depth` | 1, 1000000, 32 | as for the other peers |
+| `--queue-bytes` `--window` `--stall-s` `--reassembly-bytes` | none | the four numbers of protocol v2 (docs/events-v2.md): the owner's, required, no default |
 | `--queue-bytes --window --stall-s --reassembly-bytes` | none (all four or none) | without them the link is version 1; the v2 limits are the owner's |
 | `--token-file` | none | no token, no grants |
 | `--device` | `default` | the ALSA device `aplay` plays to; a machine's card (`plughw:1,0`) is the launcher's flag |
