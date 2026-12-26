@@ -12,6 +12,8 @@ pub fn run(cfg: &Serve) -> Result<(), String> {
         peer = peer.with_token(token.trim().to_string());   // never printed
     }
     let mut bridge = Bridge::new(peer, &cfg.ns);
+    #[cfg(feature = "window")]
+    { bridge = bridge.with_presenter(Box::new(crate::window::Native::default())); }
     eprintln!("graphlink-render: serving {} as {}", cfg.peer, cfg.ns);
     loop {
         bridge.tick()?;

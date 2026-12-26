@@ -3,6 +3,7 @@
 use crate::b64;
 use crate::draw::{self, Camera, Item, Kind, Scene};
 use crate::peer::Peer;
+use crate::window::{Pointer, Presenter};
 use graphlink_core::frame::Op;
 use graphlink_core::link::Event;
 use serde_json::{json, Value as J};
@@ -11,7 +12,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// the props the seat may write, by class (anything else is the peer's and read-only)
 fn writable(cls: &str) -> &'static [&'static str] {
     match cls {
-        "Surface" => &["width", "height", "background", "camera", "root", "output"],
+        "Surface" => &["width", "height", "background", "camera", "root", "output", "title"],
         "Camera" => &["mode", "near", "far", "yaw", "pitch", "dist", "fov", "tx", "ty", "tz", "zoom"],
         "Node" => &["parent", "kind", "pos", "size", "colour"],
         "Pick" => &["at"],
@@ -23,6 +24,8 @@ struct Ent { cls: String, props: BTreeMap<String, J> }
 
 /// the last drawing of a surface: its size, the nodes by index of the id buffer, the id buffer
 struct Drawing { w: usize, h: usize, ids: Vec<String>, idbuf: Option<Vec<u32>> }
+/// an open window: the size it was opened at, the last pointer reported, the count of changes
+struct Win { w: usize, h: usize, last: Option<Pointer>, seq: u64 }
 struct FrameOut { png: String, w: usize, h: usize, seq: u64 }
 
 pub struct Bridge {
@@ -35,6 +38,12 @@ pub struct Bridge {
     scene_dirty: bool,
     pick_dirty: bool,
     seen: HashMap<String, Vec<(String, J)>>,
+    presenter: Option<Box<dyn Presenter>>,
+    windows: BTreeMap<String, Win>,
+    /// the pixels of the last drawing of each surface that has a window output
+    pixels: BTreeMap<String, Vec<u8>>,
+    /// the surfaces whose window the person closed (or could not open): not opened again until `output` is written
+    closed: HashSet<String>,
 }
 
 fn colour(v: &J) -> Option<[u8; 3]> {
@@ -46,8 +55,11 @@ fn nums(v: &J, n: usize) -> Option<Vec<f64>> { let a = v.as_array().filter(|a| a
 
 impl Bridge {
     pub fn new(peer: Peer, ns: &str) -> Bridge {
-        Bridge { peer, ns: ns.to_string(), ents: BTreeMap::new(), status: BTreeMap::new(), drawings: BTreeMap::new(), frames: BTreeMap::new(), scene_dirty: false, pick_dirty: false, seen: HashMap::new() }
+        Bridge { peer, ns: ns.to_string(), ents: BTreeMap::new(), status: BTreeMap::new(), drawings: BTreeMap::new(), frames: BTreeMap::new(), scene_dirty: false, pick_dirty: false, seen: HashMap::new(), presenter: None, windows: BTreeMap::new(), pixels: BTreeMap::new(), closed: HashSet::new() }
     }
+
+    /// the window seam: without one `output: \"window\"` is a status
+    pub fn with_presenter(mut self, p: Box<dyn Presenter>) -> Bridge { self.presenter = Some(p); self }
 
     /// One turn: the writes the seat forwarded, then the drawing of what changed, then the publication.
     pub fn tick(&mut self) -> Result<(), String> {
@@ -58,7 +70,7 @@ impl Bridge {
                 self.peer.reply(wid, refused)?;
             }
         }
-        if self.peer.is_open() { self.render_all(); self.sync(); }
+        if self.peer.is_open() { self.render_all(); self.windows_turn(); self.sync(); }
         if let Err(e) = self.peer.drive() { eprintln!("graphlink-render: {e}"); }
         Ok(())
     }
@@ -67,7 +79,7 @@ impl Bridge {
     fn split<'a>(&self, id: &'a str) -> Result<(&'a str, &'a str), String> {
         let rest = id.strip_prefix(&format!("{}::", self.ns)).ok_or_else(|| format!("{id}: not in the namespace {}", self.ns))?;
         let (cls, name) = rest.split_once(':').filter(|(_, n)| !n.is_empty()).ok_or_else(|| format!("{id}: not <class>:<name>"))?;
-        if writable(cls).is_empty() { return Err(format!("{id}: only Surface, Camera, Node and Pick can be edited (the Frame is the peer's)")); }
+        if writable(cls).is_empty() { return Err(format!("{id}: only Surface, Camera, Node and Pick can be edited (the Frame, the Pointer and the status are the peer's)")); }
         Ok((cls, name))
     }
 
@@ -81,7 +93,8 @@ impl Bridge {
             ("Surface", "background") | ("Node", "colour") => if colour(v).is_some() { Ok(()) } else { bad("#rrggbb") },
             ("Surface", "camera") => if rel("Camera") { Ok(()) } else { bad(&format!("the id of a {}::Camera", self.ns)) },
             ("Surface", "root") | ("Node", "parent") => if rel("Node") { Ok(()) } else { bad(&format!("the id of a {}::Node", self.ns)) },
-            ("Surface", "output") => if v == "png" { Ok(()) } else { bad("\"png\" or null") },
+            ("Surface", "output") => if v == "png" || v == "window" { Ok(()) } else { bad("\"png\", \"window\" or null") },
+            ("Surface", "title") => if v.is_string() { Ok(()) } else { bad("text") },
             ("Camera", "mode") => if v == "persp" || v == "flat" { Ok(()) } else { bad("\"persp\" or \"flat\"") },
             ("Camera", _) => if v.as_f64().is_some() { Ok(()) } else { bad("a number") },
             ("Node", "kind") => if v == "box" || v == "quad" { Ok(()) } else { bad("\"box\" or \"quad\"") },
@@ -102,6 +115,7 @@ impl Bridge {
                 for (k, x) in &props { if let Err(why) = self.check(&cls, k, x) { return Some(format!("{id}: {why}")); } }
                 let e = self.ents.entry(id.to_string()).or_insert_with(|| Ent { cls: cls.clone(), props: BTreeMap::new() });
                 for (k, x) in props { if x.is_null() { e.props.remove(&k); } else { e.props.insert(k, x); } }
+                self.forget_closed(id, "");
                 self.touch(&cls);
                 None
             }
@@ -109,11 +123,13 @@ impl Bridge {
                 if let Err(why) = self.check(&cls, p, v) { return Some(format!("{id}: {why}")); }
                 let e = self.ents.entry(id.to_string()).or_insert_with(|| Ent { cls: cls.clone(), props: BTreeMap::new() });
                 if v.is_null() { e.props.remove(p); } else { e.props.insert(p.to_string(), v.clone()); }
+                self.forget_closed(id, p);
                 self.touch(&cls);
                 None
             }
         }
     }
+    fn forget_closed(&mut self, id: &str, prop: &str) { if prop == "output" || prop.is_empty() { if let Some(n) = id.rsplit(':').next() { self.closed.remove(n); } } }
     fn touch(&mut self, cls: &str) { if cls == "Pick" { self.pick_dirty = true } else { self.scene_dirty = true } }
 
     fn prop<'a>(&'a self, id: &str, p: &str) -> Option<&'a J> { self.ents.get(id).and_then(|e| e.props.get(p)) }
@@ -159,13 +175,15 @@ impl Bridge {
         for sid in surfaces {
             let name = sid.rsplit(':').next().unwrap_or("").to_string();
             let wants_ids = self.ents.contains_key(&format!("{}::Pick:{name}", self.ns));
-            let png = self.prop(&sid, "output").is_some();
+            let out = self.prop(&sid, "output").and_then(|o| o.as_str()).unwrap_or("").to_string();
+            let (png, window) = (out == "png", out == "window");
             let missing_ids = wants_ids && self.drawings.get(&name).is_none_or(|d| d.idbuf.is_none());
             if !self.scene_dirty && !missing_ids { continue; }
             let scene = match self.build(&sid) { Ok(s) => s, Err(why) => { self.status.insert(name.clone(), why); self.drawings.remove(&name); continue; } };
             self.status.insert(name.clone(), "ok".into());
-            if !(self.scene_dirty && png) && !wants_ids { self.drawings.remove(&name); continue; }
+            if !(self.scene_dirty && (png || window)) && !wants_ids { self.drawings.remove(&name); continue; }
             let out = draw::draw(&scene, wants_ids);
+            if window && self.scene_dirty { self.pixels.insert(name.clone(), out.rgba.clone()); }
             self.drawings.insert(name.clone(), Drawing { w: scene.w, h: scene.h, ids: scene.items.iter().map(|i| i.id.clone()).collect(), idbuf: out.ids });
             if self.scene_dirty && png {
                 match draw::png(scene.w, scene.h, &out.rgba) {
@@ -179,8 +197,43 @@ impl Bridge {
         self.status.retain(|n, _| live.contains(n));
         self.drawings.retain(|n, _| live.contains(n));
         self.frames.retain(|n, _| live.contains(n));
+        self.pixels.retain(|n, _| live.contains(n));
         self.scene_dirty = false;
         self.pick_dirty = false;
+    }
+
+    /// the windows: open what is asked, show, report the pointer, close what is gone; the toolkit is not called for a surface without a window output
+    fn windows_turn(&mut self) {
+        let wanted: Vec<String> = self.ents.iter().filter(|(_, e)| e.cls == "Surface" && e.props.get("output").is_some_and(|o| o == "window")).map(|(id, _)| id.rsplit(':').next().unwrap_or("").to_string()).collect();
+        let gone: Vec<String> = self.windows.keys().filter(|n| !wanted.contains(n)).cloned().collect();
+        for n in gone { self.windows.remove(&n); if let Some(p) = self.presenter.as_mut() { p.close(&n); } }
+        self.closed.retain(|n| wanted.contains(n));
+        for name in wanted {
+            let sid = format!("{}::Surface:{name}", self.ns);
+            if self.closed.contains(&name) { continue; }
+            let Some(p) = self.presenter.as_mut() else { self.status.insert(name.clone(), "no window is available in this build".into()); self.closed.insert(name); continue };
+            let Some(px) = self.pixels.get(&name) else { continue };   // not drawn yet (or the scene is incomplete: the status says)
+            let dims = self.drawings.get(&name).map(|d| (d.w, d.h));
+            let Some((w, h)) = dims else { continue };
+            if self.windows.get(&name).is_some_and(|win| (win.w, win.h) != (w, h)) { self.windows.remove(&name); p.close(&name); }
+            if !self.windows.contains_key(&name) {
+                let title = self.ents.get(&sid).and_then(|e| e.props.get("title")).and_then(|t| t.as_str()).unwrap_or(&name).to_string();
+                if let Err(why) = p.open(&name, &title, w, h) { self.status.insert(name.clone(), why); self.closed.insert(name); continue; }
+                self.windows.insert(name.clone(), Win { w, h, last: None, seq: 0 });
+            }
+            p.present(&name, w, h, px);
+            if !p.is_open(&name) { p.close(&name); self.windows.remove(&name); self.closed.insert(name); continue; }
+            let now = p.pointer(&name);
+            let win = self.windows.get_mut(&name).expect("opened above");
+            if win.last != Some(now) {
+                win.last = Some(now);
+                win.seq += 1;
+                if let (Some(x), Some(y)) = (now.x, now.y) {
+                    let pick = format!("{}::Pick:{name}", self.ns);
+                    if let Some(e) = self.ents.get_mut(&pick) { e.props.insert("at".into(), json!([x, y])); self.pick_dirty = true; }
+                }
+            }
+        }
     }
 
     fn hit(&self, name: &str) -> (J, J) {
@@ -204,6 +257,7 @@ impl Bridge {
             let mut props: Vec<(String, J)> = e.props.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
             match e.cls.as_str() {
                 "Surface" => {
+                    props.push(("closed".into(), json!(self.closed.contains(&name))));
                     props.push(("status".into(), json!(self.status.get(&name).cloned().unwrap_or_else(|| "needs width".into()))));
                     if self.frames.contains_key(&name) { props.push(("frame".into(), json!(format!("{}::Frame:{name}", self.ns)))); }
                 }
@@ -211,6 +265,11 @@ impl Bridge {
                 _ => {}
             }
             all.push((id.clone(), e.cls.clone(), props, writable(&e.cls).to_vec()));
+        }
+        for (name, win) in &self.windows {
+            let p = win.last.unwrap_or_default();
+            let props = vec![("x".to_string(), p.x.map_or(J::Null, |v| json!(v))), ("y".into(), p.y.map_or(J::Null, |v| json!(v))), ("down".into(), json!(p.down)), ("wheel".into(), json!(p.wheel)), ("seq".into(), json!(win.seq))];
+            all.push((format!("{}::Pointer:{name}", self.ns), "Pointer".into(), props, vec![]));
         }
         for (name, f) in &self.frames {
             let props = vec![("png".to_string(), json!(f.png)), ("width".into(), json!(f.w)), ("height".into(), json!(f.h)), ("seq".into(), json!(f.seq))];

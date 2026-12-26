@@ -7,3 +7,4 @@ pub mod cli;
 pub mod draw;
 pub mod peer;
 pub mod serve;
+pub mod window;

@@ -1,6 +1,6 @@
 # graphlink-render: scenes as a graph, drawn by an existing renderer library
 
-**Status.** In progress, on main of this repo. NOW (`graphlink-render`, 10 tests): the peer starts, takes a `Surface`, a `Camera` and `Node`s of kind `box` and `quad` (3D and flat/2D), draws one offscreen frame with euc and publishes it as a PNG, answers a `Pick`. NOT built: lines, text, meshes, a node's rotation and scale, `state` (dim, hover), animation, a window, GPU. Each is under "Next".
+**Status.** In progress, on main of this repo. NOW (`graphlink-render`, 16 tests and one manual smoke): the peer starts, takes a `Surface`, a `Camera` and `Node`s of kind `box` and `quad` (3D and flat/2D), draws one offscreen frame with euc and publishes it as a PNG, answers a `Pick`, and presents the frame in a desktop window with the pointer reported (the first native client: the desktop; babyos and babydroid are later waves). NOT built: a clipped face (a face with a corner behind the camera is skipped), lines, text (a later wave), meshes, a node's rotation and scale, `state` (dim, hover), animation, a window, GPU. Each is under "Next".
 
 ## What it is
 
@@ -14,16 +14,22 @@ Ids are `<ns>::<Class>:<name>`. Relations are entity ids (a string), never a lis
 
 | Entity | Writable props | Read props (the peer's) |
 |---|---|---|
-| `Surface:<s>` | `width`, `height` (pixels), `background` (`#rrggbb`), `camera` (id of a `Camera`), `root` (id of a `Node`), `output` (`"png"` or null) | `status` (`ok`, or what is missing), `frame` (id of `Frame:<s>`, once drawn) |
+| `Surface:<s>` | `width`, `height` (pixels), `background` (`#rrggbb`), `camera` (id of a `Camera`), `root` (id of a `Node`), `output` (`"png"`, `"window"` or null), `title` (the window's title; the surface's name when absent) | `status` (`ok`, or what is missing), `frame` (id of `Frame:<s>`, once drawn; png only), `closed` (true once the person closed the window) |
 | `Camera:<c>` | `mode` (`persp` or `flat`), `near`, `far`; persp: `yaw`, `pitch`, `dist`, `fov`, `tx`, `ty`, `tz` (the page's camera: orbit round the target); flat: `tx`, `ty`, `zoom` | |
 | `Node:<n>` | `parent` (id of a `Node`, or null), `kind` (`box`, `quad`), `pos` ([x,y,z] local to the parent), `size` ([w,h,d]), `colour` (`#rrggbb`) | |
 | `Pick:<s>` | `at` ([x,y] pixels on the surface `<s>`) | `for` (the `at` answered), `hit` (the id of the topmost `Node` there, or null) |
+| `Pointer:<s>` | none | while the window is open, the raw pointer over it: `x`, `y` (pixels, null when the pointer is outside), `down` (the left button), `wheel` (the total scrolled so far, in the toolkit's lines: a pack takes differences), `seq` (counts changes of any of them) |
 | `Frame:<s>` | none | `png` (base64 text), `width`, `height`, `seq` (counts frames) |
 
 - **No defaults.** A prop that is not written is not invented: `Surface.status` names what is missing (`camera needs near`), a node without its `kind`, `size` or `colour` is not drawn (a node without `pos` is at its parent's place: the identity, not a default). Props arrive one at a time (a creation may carry none); a write to an entity that does not exist creates it. Deleting the entity removes it (a `Surface` deleted drops its `Frame`).
 - **The scene graph is ours.** `parent` is the hierarchy; the peer derives world positions itself (today the sum of `pos` along the chain). The library never owns the scene, so a backend swap does not move data.
 - **Picking by entity id.** The peer draws a second pass with each node's index as its pixel value (an id buffer) and `hit` is the node at the pixel; write `Pick.at`, read `Pick.hit` and `Pick.for` (write-then-read; `for` says which `at` the `hit` answers).
-- **How pixels leave.** As `Frame:<s>.png`: base64 text of a PNG, one value; protocol v2 cuts it into chunks and the seat's replica reassembles it under the seat's `reassembly_bytes`: the way graphlink-fs publishes a file's `content`. No new transport. Drawn when the scene changed (nothing at rest), only while `Surface.output` is `png`. A window or a native surface later is another `output` value of the same entities.
+- **How pixels leave.** As `Frame:<s>.png`: base64 text of a PNG, one value; protocol v2 cuts it into chunks and the seat's replica reassembles it under the seat's `reassembly_bytes`: the way graphlink-fs publishes a file's `content`. No new transport. Drawn when the scene changed (nothing at rest), only while `Surface.output` is `png`, and `Frame` is published only then. A window or a native surface later is another `output` value of the same entities.
+- **The window (`output: "window"`).** The frame the png output would make is presented in a native window of the surface's size (`width` by `height`, titled `title`), by the library `minifb` (CPU: no GPU, 4 packages, 4 s to build; `winit` with `softbuffer` is 46 packages and 10 s for the same job). The window is driven from the peer's own turn (`--nap-ms`; a smaller nap is a smoother pointer): there is no event loop of the library's and no thread, and nothing of the toolkit runs while no surface has `output: "window"`. A changed scene is drawn and shown; no `Frame` is published for a window. Writing `width` or `height` of a surface that has a window opens the window again at the new size.
+  - **Pointer.** The peer reports the raw pointer as `Pointer:<s>`; it decides nothing. While a window is open the pointer's position is also written into `Pick:<s>.at` (when the seat made that entity), so the existing pick (the id buffer) answers `hit` under the pointer with no new mechanism. What a drag or the wheel means (an orbit, a zoom) is the client's logic: a c1f pack reads `Pointer:<s>` and writes `Camera:<c>` props; the peer writes no camera.
+  - **Closing.** Closing the window writes `Surface:<s>.closed` true; the process does not exit, and the window is not opened again until the seat writes `output` again (which sets `closed` false). A window the platform cannot open (no display) is a `status` naming why, and `closed`.
+  - **Not built:** a resizable window (a resize would be the peer writing `width` and `height`, the seat's props: the window has a fixed size, the surface's), keys, other buttons, touch, a window on Android (the feature `window`, on by default, is off with `--no-default-features`), more than the left button.
+  - **The seam for tests.** The window is behind one trait, `Presenter` (`open`, `present`, `pointer`, `is_open`, `close`), that the bridge calls; the program gives the real one (minifb), the tests give a fake that records what was shown and replays a scripted pointer. With none, `output: "window"` is a `status` saying no window is available.
 - **Animation is data (Next).** A `Node.anim`: `{prop, start, duration, from, to}` with the clock the peer is given; the peer interpolates inside the draw, nothing is written per frame.
 
 ## Backends: what a Node maps to
@@ -49,12 +55,12 @@ Not evaluated: rend3 (not maintained as far as the registry shows); the page's t
 
 ## Proposals, not approved
 
-These numbers are mine and the operator has not approved them: the light direction `[-0.4, 0.8, 0.45]` (normalised) and the shade `0.45 + 0.55 * max(0, n.l)` of a face in a `persp` view (copied from the page's flat shading); a `flat` view is unshaded; the default nap of the loop, 100 ms; the depth range of a camera is NOT a default: `near` and `far` are the owner's props.
+These numbers are mine and the operator has not approved them: the light direction `[-0.4, 0.8, 0.45]` (normalised) and the shade `0.45 + 0.55 * max(0, n.l)` of a face in a `persp` view (copied from the page's flat shading); a `flat` view is unshaded; the default nap of the loop, 100 ms (the window's pointer is read once a turn); the depth range of a camera is NOT a default: `near` and `far` are the owner's props.
 
 ## Next
 
-Lines and text (a second peer on tiny-skia is the likely place), a node's rotation and scale, `state` (dim, hover) as a colour mix, animation as data, `output: "window"`, the camera of a surface following a node.
+Lines and text (a second peer on tiny-skia is the likely place), a node's rotation and scale, `state` (dim, hover) as a colour mix, animation as data, a resizable window, the camera of a surface following a node.
 
 ## Tests
 
-`tests/frame.rs`: a fake seat (the rig of graphlink-cron) writes a surface, a camera and nodes; the PNG it publishes is decoded and compared with the expected colours at known pixels; `Pick`; the refusal of bad values; no frame while `output` is null. `tests/exit.rs`: the real program starts on the seat's rings and ends, saying goodbye, when the seat's end is gone. `tests/defaults.rs`: the command line.
+`tests/frame.rs`: a fake seat (the rig of graphlink-cron) writes a surface, a camera and nodes; the PNG it publishes is decoded and compared with the expected colours at known pixels; `Pick`; the refusal of bad values; no frame while `output` is null. `tests/window.rs`: a fake `Presenter`: the frame shown, the pointer to `Pointer` and `Pick`, closing, no toolkit call without a window output. One manual smoke, `cargo test -p graphlink-render --test smoke -- --ignored`, opens a real window for 3 seconds. `tests/exit.rs`: the real program starts on the seat's rings and ends, saying goodbye, when the seat's end is gone. `tests/defaults.rs`: the command line.

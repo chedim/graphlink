@@ -22,3 +22,9 @@ graphlink-shm = { workspace = true }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 euc = "0.5"
 png = "0.18"
+minifb = { version = "0.29", optional = true }
+
+[features]
+# the native window (not for Android: build with --no-default-features)
+default = ["window"]
+window = ["dep:minifb"]
