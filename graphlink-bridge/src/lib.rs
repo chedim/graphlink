@@ -249,11 +249,11 @@ impl Relay {
                 Event::Op(op @ (Op::Val { .. } | Op::End { .. } | Op::Chunk { .. })) => { for c in self.from_remote.apply(&op) { self.to_peer.changed(changed_id(&c)); } }
                 Event::Op(Op::Resync { have }) => to_remote_owner.resync(&have, &View { r: &self.from_peer, prefix: &peer_prefix }),
                 Event::Op(Op::Wr { wid, id, prop, value }) => {
-                    if id.starts_with(&peer_prefix) { to_peer.push(Op::Wr { wid, id, prop, value }); }
+                    if id.starts_with(&peer_prefix) || !id.contains("::") { to_peer.push(Op::Wr { wid, id, prop, value }); }
                     else { to_remote.push(Op::Res { wid, refused: Some(format!("not a node of {peer_ns}: {id}")) }); }
                 }
                 Event::Op(Op::WrBatch { wid, writes }) => {
-                    if writes.iter().all(|(id, _, _)| id.starts_with(&peer_prefix)) { to_peer.push(Op::WrBatch { wid, writes }); }
+                    if writes.iter().all(|(id, _, _)| id.starts_with(&peer_prefix) || !id.contains("::")) { to_peer.push(Op::WrBatch { wid, writes }); }
                     else { to_remote.push(Op::Res { wid, refused: Some(format!("not a node of {peer_ns}")) }); }
                 }
                 Event::Op(Op::Res { wid, refused }) => to_peer.push(Op::Res { wid, refused }),

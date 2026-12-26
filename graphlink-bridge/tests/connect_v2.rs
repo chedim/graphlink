@@ -82,6 +82,14 @@ fn a_remote_write_to_a_seat_node_reaches_the_seat_and_one_outside_the_seats_name
 }
 
 #[test]
+fn a_remote_write_of_a_bare_id_is_a_write_of_a_seat_node() {
+    // the seat's own nodes are the bare ids (`Lamp:desk`) and the ids under its namespace: a bare id from the remote is the seat's, as before protocol v2
+    let (_b, _log, mut seat, mut remote) = connected(&[]);
+    remote.send(vec![Op::Wr { wid: "r3".into(), id: "Lamp:desk".into(), prop: "power".into(), value: json!("on") }]);
+    run(&mut seat, &mut remote, "the seat got the write", 5000, |s, _| s.ops.iter().any(|o| matches!(o, Op::Wr { wid, id, .. } if wid == "r3" && id == "Lamp:desk")));
+}
+
+#[test]
 fn rows_of_a_page_outside_the_remotes_namespace_are_dropped_and_the_page_reaches_the_seat() {
     let (_b, _log, mut seat, mut remote) = connected(&[]);
     remote.send(vec![Op::Page { qid: "q".into(), rows: vec![json!({"id": "kitchen::Lamp:desk"}), json!({"id": "hall::Door:front"})], next: None, total: None }]);
