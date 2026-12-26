@@ -1,7 +1,7 @@
 //! `graphlink-claude serve` as a process: it ends when the seat's end of the rings is gone, or the process that started it is; and it will not start without an API key
 //! unless the login was asked for.
 mod common;
-use common::{cell, logged, FakeSeat, NUMBERS};
+use common::{cell, logged, FakeSeat, V2ARGS};
 use serde_json::json;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -10,8 +10,8 @@ fn serve(seat: &FakeSeat, extra: &[&str]) -> Command {
     common::env_once();
     let mut c = Command::new(env!("CARGO_BIN_EXE_graphlink-claude"));
     c.args(["serve", "--peer", &seat.name, "--ns", "claude", "--claude-bin", &common::fake_claude(), "--model", "sonnet",
-        "--slots", &NUMBERS.slots.to_string(), "--key-cap", &NUMBERS.key_cap.to_string(), "--val-cap", &NUMBERS.val_cap.to_string(), "--epoch", "1",
-        "--spins", &NUMBERS.spins.to_string(), "--depth", &NUMBERS.depth.to_string(), "--nap-ms", "5", "--term-wait-ms", "5000"]);
+        "--nap-ms", "5", "--term-wait-ms", "5000"]);
+    c.args(V2ARGS);
     c.args(extra).stdout(Stdio::null()).stderr(Stdio::piped());
     c
 }
@@ -31,15 +31,14 @@ fn a_served_peer_answers_a_request_and_ends_with_the_seat_taking_its_child_along
     let mut p = serve(&seat, &[]).spawn().unwrap();
     // the seat's side: answer the hello, then write the turn
     let end = Instant::now() + Duration::from_secs(30);
-    let r = loop {
+    while !seat.link.is_open() {
         seat.pump();
-        if let Ok(r) = graphlink_shm::cells::CellsReader::attach(format!("/gl-{}-pc", seat.name)) { break r; }
-        assert!(Instant::now() < end, "the peer never made its table");
+        assert!(Instant::now() < end, "the peer never opened the link");
         std::thread::sleep(Duration::from_millis(20));
-    };
+    }
     seat.round1("c/v1", "hang v1", &["echo"]);
     let end = Instant::now() + Duration::from_secs(30);
-    while cell(&r, "claude::Reply:c/v1-1", "state") != Some(json!("running")) {
+    while cell(&seat.reader(), "claude::Reply:c/v1-1", "state") != Some(json!("running")) {
         seat.pump();
         assert!(Instant::now() < end, "no reply");
         std::thread::sleep(Duration::from_millis(20));

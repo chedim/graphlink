@@ -5,7 +5,7 @@ use common::{cell, logged, Rig, KEY};
 use graphlink_claude::handler::Auth;
 use serde_json::{json, Value as J};
 
-fn text(r: &graphlink_shm::cells::CellsReader, rid: &str) -> String {
+fn text(r: &common::Reader, rid: &str) -> String {
     let n = cell(r, &format!("claude::Reply:{rid}"), "chunks").and_then(|v| v.as_u64()).unwrap_or(0);
     (0..n).map(|k| cell(r, &format!("claude::Chunk:{rid}:{k}"), "text").and_then(|v| v.as_str().map(String::from)).unwrap_or_default()).collect()
 }

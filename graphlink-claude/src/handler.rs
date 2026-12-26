@@ -3,7 +3,6 @@
 //! The request's messages are the child's one user message; its first message with tool calls ends the run and those calls are the reply; the seat's next request carries the results.
 use crate::peer::{Peer, Seen};
 use crate::session::{Ev, Session};
-use graphlink_core::frame::Target;
 use graphlink_core::link::Event;
 use serde_json::{json, Value as J};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -18,8 +17,8 @@ const TOOL: &str = "membrane::LlmTool:";
 pub const MODELS: [&str; 4] = ["claude", "sonnet", "opus", "haiku"];
 /// The backend a seat files these models under (its `cloud_models` name for a Claude Code peer).
 pub const BACKEND: &str = "claude-peer";
-/// The header of a CBOR text string of 256 to 65535 bytes: a cell's value cap holds the whole item, so a chunk is `val_cap` minus this.
-const CBOR_TEXT_HEADER: usize = 3;
+/// The most bytes of text in one chunk of a reply: the value cap the cell table had by default (65536) less the header of a CBOR text string (3). The seat reads at most `MAX_CHUNKS`.
+pub const CHUNK_BYTES: usize = 65536 - 3;
 /// The seat reads a reply of up to four chunks (packs/chat_membrama.c1f, `chunks_in`).
 pub const MAX_CHUNKS: usize = 4;
 /// How much of a child's stderr an error reply carries (the end of it).
@@ -39,6 +38,8 @@ pub struct Config {
     pub term_wait: Duration,
     /// This program, which Claude spawns as its MCP server (`<exe> mcp --socket <path>`).
     pub exe: PathBuf,
+    /// The most bytes of text in one chunk of a reply (the peer's binary says `CHUNK_BYTES`; a test says less).
+    pub chunk_bytes: usize,
 }
 
 /// The text cut into pieces of at most `cap` bytes, on character boundaries.
@@ -69,13 +70,11 @@ struct Dying { session: Session, deadline: Instant }
 
 pub struct Handler {
     cfg: Config,
-    subscribed: bool,
     started: HashSet<String>,
     /// request node -> its id, for the requests that were answered: when the seat retires the request, the reply and its chunks are retired
     finished: HashMap<String, String>,
     active: HashMap<String, Active>,
     dying: Vec<Dying>,
-    reclaim_warned: bool,
     /// the models node is published (once the link is open)
     announced: bool,
 }
@@ -142,7 +141,7 @@ fn read_request(peer: &Peer, eid: &str, rid: &str) -> Result<Read, String> {
 
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
-        Handler { cfg, subscribed: false, started: HashSet::new(), finished: HashMap::new(), active: HashMap::new(), dying: Vec::new(), reclaim_warned: false, announced: false }
+        Handler { cfg, started: HashSet::new(), finished: HashMap::new(), active: HashMap::new(), dying: Vec::new(), announced: false }
     }
 
     fn reply(&self, rid: &str) -> String { format!("{}::Reply:{rid}", self.cfg.ns) }
@@ -155,11 +154,6 @@ impl Handler {
     /// Takes what the seat wrote, starts the runs that are complete, moves the children's output into replies; returns the peer's events.
     pub fn tick(&mut self, peer: &mut Peer) -> Result<Vec<Event>, String> {
         let events = peer.poll()?;
-        let seen_removals = peer.before();
-        if !self.subscribed && peer.is_open() {
-            for p in [REQUEST, MSG, TOOL] { peer.subscribe(Target::Prefix(p.into()), None)?; }
-            self.subscribed = true;
-        }
         if !self.announced && peer.is_open() {
             let node = format!("{}::Models:main", self.cfg.ns);
             peer.publish(&node, "names", &json!(MODELS))?;
@@ -193,7 +187,7 @@ impl Handler {
         let mids: Vec<String> = self.active.keys().cloned().collect();
         for m in mids { self.drain(peer, &m)?; }
         self.reap();
-        if let Err(e) = peer.after(seen_removals) { if !self.reclaim_warned { self.reclaim_warned = true; eprintln!("graphlink-claude: reclaiming slots: {e}"); } }
+        peer.drive()?;
         Ok(events)
     }
 
@@ -270,7 +264,7 @@ impl Handler {
 
     /// One event of a run; true when the run is over.
     fn event(&mut self, peer: &mut Peer, mid: &str, ev: Ev) -> Result<bool, String> {
-        let cap = (peer.val_cap() as usize).saturating_sub(CBOR_TEXT_HEADER);
+        let cap = self.cfg.chunk_bytes;
         let a = self.active.get_mut(mid).expect("active");
         let rid = a.rid.clone();
         match ev {

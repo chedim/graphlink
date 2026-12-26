@@ -12,7 +12,7 @@ A GraphLink peer, in the contract of the local model peer membrama (`src/peer.rs
 
 The seat writes `membrane::LlmTool:door:<i>.spec` (OpenAI function specs), `membrane::LlmMsg:<mid>:<i>` {role, content, tool_calls?} and last `membrane::LlmRequest:<mid>-<n>` {server, messages, tools, settings}. `settings` is not read (the seat may write it empty); `max_new` and `enable_thinking` play no part. The peer answers with `<ns>::Reply:<rid>` and `<ns>::Chunk:<rid>:<k>` (`rid` is `<mid>-<n>`):
 
-- `Reply.state` is `running`, then `done`, `error` or `aborted` (written last, after the rest). `chunks` says how many chunk nodes exist; `Chunk.text` holds the reply's text, each at most `val_cap - 3` bytes (the CBOR header), cut on a character; the seat reads up to four, so a longer text is an `error` that says so.
+- `Reply.state` is `running`, then `done`, `error` or `aborted` (written last, after the rest). `chunks` says how many chunk nodes exist; `Chunk.text` holds the reply's text, each at most 65533 bytes, cut on a character; the seat reads up to four, so a longer text is an `error` that says so.
 - `finish` is `stop`, or `tool_calls` with `tool_calls` `[{name, arguments}]` (bare tool names, the seat's own).
 - `usage` is `{read, loaded, generated}`, summed over the run's assistant messages: `read` is `input_tokens + cache_creation_input_tokens` (what the model read fresh), `loaded` is `cache_read_input_tokens` (served from the prompt cache), `generated` is `output_tokens`. A key whose count the CLI did not give is left out, and with no usage at all there is no `usage` cell. The CLI's final `result` usage is not used.
 - The namespace is the `--ns` the owner gives: the seat must read `<ns>::Reply:` for it (`packs/chat_membrama.c1f` reads the literal `membrama::Reply:`; the generic peer rung reads the entry's `ns`).
@@ -58,22 +58,20 @@ A run is one `--model <alias>`, so a seat that wants two models runs two instanc
 
 Only `--peer` is required.
 
-Every flag but `--peer` has a default; a flag given beats it. The defaults are the seat wizard's, so a seat that declares the peer with its defaults needs no number here.
+Every flag but `--peer` and the four numbers of protocol v2 has a default; a flag given beats it. The four numbers are the owner's (docs/events-v2.md): there are no defaults.
 
 | flag | default | why |
 |---|---|---|
 | `--ns` | `claude` | the namespace (one instance per model needs its own) |
-| `--slots` `--key-cap` `--val-cap` | 2048, 128, 65536 | the regions (they must equal the seat's `peers` fact) |
-| `--epoch` `--spins` `--depth` | 1, 1000000, 32 | as for the other peers |
 | `--nap-ms` | 500 | the loop's nap |
-| `--queue-bytes --window --stall-s --reassembly-bytes` | none (all four or none) | without them the link is version 1; the v2 limits are the owner's |
+| `--queue-bytes --window --stall-s --reassembly-bytes` | none (all four) | the v2 limits are the owner's |
 | `--token-file` | none | no token, no grants |
 | `--claude-bin` | `claude` | the CLI, found on the `PATH` |
 | `--model` | `sonnet` | the alias handed to the CLI (a proposal) |
 | `--term-wait-ms` | 5000 | how long to wait for a child after SIGTERM |
 | `--auth` | `api_key` | the login is opt-in |
 
-The regions equal the seat's `peers` fact. There is no `--max-turns`. Constants in the code, not options: four chunks (what the seat reads) and 2000 bytes of stderr in an error.
+The four numbers equal what the seat's `peers` entry declares as `v2`. There is no `--max-turns`. Constants in the code, not options: four chunks (what the seat reads) of 65533 bytes of text (the cell size this peer had before version 2: unchanged) and 2000 bytes of stderr in an error.
 
 ## Not verified
 
