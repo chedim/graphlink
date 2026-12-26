@@ -5,7 +5,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 STUB_GAG = "class Gag:\n    active = False\n    def __init__(self, g): pass\n    def poke(self, tm): return False\n    def tick(self, tm): pass\n    def overlay(self, g, tm): return g\n    def inflate(self, rows): return rows\n"
 STUB_SITE = "import os\n_l = os.listdir\ndef listdir(p='.'):\n    try: return _l(p)\n    except OSError: return []\nos.listdir = listdir\n"   # the sensors' folders are not there on a test machine: nothing in them
 
-def run_player(accel, seconds=6.0, mood=None):
+def run_player(accel, seconds=6.0, mood=None, character=None, folder_character=None):
     d = tempfile.mkdtemp(); stub = os.path.join(d, 'stub'); os.makedirs(stub)
     open(os.path.join(stub, 'gag.py'), 'w').write(STUB_GAG); open(os.path.join(stub, 'sitecustomize.py'), 'w').write(STUB_SITE)
     tty, rot, acc = os.path.join(d, 'tty'), os.path.join(d, 'rot'), os.path.join(d, 'accel')
@@ -20,6 +20,9 @@ def run_player(accel, seconds=6.0, mood=None):
     for n in ('characters.json',): 
         import shutil; shutil.copy(os.path.join(HERE, n), os.path.join(d, 'face', n))
     if mood is not None: import json; open(os.path.join(d, 'in', 'mood.json'), 'w').write(json.dumps(dict(mood, at=time.time())))
+    import json
+    if character is not None: open(os.path.join(d, 'in', 'character.json'), 'w').write(json.dumps({'name': character}))
+    if folder_character is not None: open(os.path.join(d, 'face', 'character.json'), 'w').write(json.dumps({'name': folder_character}))
     p = subprocess.Popen([sys.executable, os.path.join(HERE, 'live_player.py')], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=d)
     time.sleep(seconds); p.kill(); out = p.communicate()[0]
     return open(tty, errors='replace').read(), open(rot).read(), out
@@ -43,5 +46,14 @@ class Paused(unittest.TestCase):
     def test_a_mood_file_that_says_running_does_not(self):
         tty, rot, out = run_player('0 0 9.8', 8.0, dict(self.MOOD, paused=False))
         self.assertNotIn('paused', out, out[-600:])
+
+class Character(unittest.TestCase):
+    """the seat names the character that is drawn in a file of the fs root (Face:main.character_file); the player takes it before the file of its own folder (docs/console-face.md 5g)"""
+    def test_the_name_the_seat_wrote_wins_over_the_folders_file(self):
+        tty, rot, out = run_player('0 0 9.8', 8.0, character='tux', folder_character='owl')
+        self.assertIn('character tux', out, out[-600:]); self.assertNotIn('character owl', out, out[-600:])
+    def test_with_no_file_from_the_seat_the_folders_file_is_read_as_before(self):
+        tty, rot, out = run_player('0 0 9.8', 8.0, folder_character='owl')
+        self.assertIn('character owl', out, out[-600:])
 
 if __name__ == '__main__': unittest.main()

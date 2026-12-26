@@ -548,6 +548,7 @@ def mood_look(mode, tm, pace):
     if mode == 'away': return -0.8, 0.5
     return 0.0, 0.0
 CHAR_FILE = os.environ.get('FACE_CHARACTER_FILE', D + '/character.json')   # {"name": "tux"}; (the env override is for test runs only)
+CHAR_IN_FILE = os.environ.get('FACE_CHARACTER_IN_FILE', IN + '/character.json')   # the seat's (Face:main.character_file, docs/console-face.md 5g): {"name": "tux"}, the character that is drawn; when it is there it is the only one read, the folder's file is for a seat that writes none
 CHAR_POLL = 1.0          # proposal: s between two reads of character.json
 CHAR = {'name': 'vulcan', 'key': ('vulcan', None), 'chk': -9.0}
 AGE_FILE = os.environ.get('FACE_AGE_FILE', IN + '/age.json')   # Memo's age: {"age": 0..1, "at": epoch} written by Face:main into the fs peer's root (FEED.md); read while the character is `aging` (AGING.md)
@@ -578,7 +579,7 @@ def char_tick(tm):
     if GAG.active or tm - CHAR['chk'] < CHAR_POLL: return      # (the sheep sequence owns the character while it runs)
     CHAR['chk'] = tm; name = os.environ.get('FACE_CHARACTER')
     if not name:
-        try: name = json.load(open(CHAR_FILE)).get('name')
+        try: name = json.load(open(CHAR_IN_FILE if os.path.exists(CHAR_IN_FILE) else CHAR_FILE)).get('name')
         except Exception: return                       # no file (yet) or a half-written one: keep the character
     if not name: return
     try: q = age_next() if name == 'aging' else None
