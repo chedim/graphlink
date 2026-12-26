@@ -4,7 +4,6 @@
 use crate::http::{Call, Ev};
 use crate::peer::{Peer, Seen};
 use crate::wire::{self, Msg};
-use graphlink_core::frame::Target;
 use graphlink_core::link::Event;
 use serde_json::{json, Value as J};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -13,8 +12,8 @@ use std::time::{Duration, Instant};
 const REQUEST: &str = "membrane::LlmRequest:";
 const MSG: &str = "membrane::LlmMsg:";
 const TOOL: &str = "membrane::LlmTool:";
-/// The header of a CBOR text string of 256 to 65535 bytes: a cell's value cap holds the whole item, so a chunk is `val_cap` minus this.
-const CBOR_TEXT_HEADER: usize = 3;
+/// The most bytes of text in one chunk of a reply: the value cap the cell table had by default (65536) less the header of a CBOR text string (3). The seat reads at most `MAX_CHUNKS`.
+pub const CHUNK_BYTES: usize = 65536 - 3;
 /// The seat reads a reply of up to four chunks (packs/chat_membrama.c1f, `chunks_in`).
 pub const MAX_CHUNKS: usize = 4;
 /// How much of curl's stderr, or of a body that is not a stream, an error reply carries (the end of it).
@@ -36,6 +35,8 @@ pub struct Config {
     pub key_env: String,
     /// How long to wait for a curl to be gone after a SIGTERM.
     pub term_wait: Duration,
+    /// The most bytes of text in one chunk of a reply (the binary says `CHUNK_BYTES`; a test says less).
+    pub chunk_bytes: usize,
 }
 
 /// The text cut into pieces of at most `cap` bytes, on character boundaries.
@@ -73,13 +74,11 @@ struct Dying { call: Call, deadline: Instant }
 
 pub struct Handler {
     cfg: Config,
-    subscribed: bool,
     started: HashSet<String>,
     /// request node -> its id, for the requests that were answered: when the seat retires the request, the reply and its chunks are retired
     finished: HashMap<String, String>,
     active: HashMap<String, Run>,
     dying: Vec<Dying>,
-    reclaim_warned: bool,
 }
 
 struct Req { msgs: Vec<Msg>, specs: Vec<J> }
@@ -119,7 +118,7 @@ fn read_request(peer: &Peer, eid: &str) -> Result<Read, String> {
 
 impl Handler {
     pub fn new(cfg: Config) -> Handler {
-        Handler { cfg, subscribed: false, started: HashSet::new(), finished: HashMap::new(), active: HashMap::new(), dying: Vec::new(), reclaim_warned: false }
+        Handler { cfg, started: HashSet::new(), finished: HashMap::new(), active: HashMap::new(), dying: Vec::new() }
     }
 
     fn reply(&self, rid: &str) -> String { format!("{}::Reply:{rid}", self.cfg.ns) }
@@ -134,11 +133,6 @@ impl Handler {
     /// Takes what the seat wrote, starts the calls of the requests that are complete, moves the calls' output into replies; returns the peer's events.
     pub fn tick(&mut self, peer: &mut Peer) -> Result<Vec<Event>, String> {
         let events = peer.poll()?;
-        let seen_removals = peer.before();
-        if !self.subscribed && peer.is_open() {
-            for p in [REQUEST, MSG, TOOL] { peer.subscribe(Target::Prefix(p.into()), None)?; }
-            self.subscribed = true;
-        }
         let ids: BTreeMap<String, String> = peer.scan(REQUEST)?.into_iter().map(|(eid, _, _)| { let id = eid[REQUEST.len()..].to_string(); (eid, id) }).collect();
         // a request the seat retired: its reply and chunks are retired, and a call waiting on it is ended
         let retired: Vec<String> = self.finished.keys().filter(|e| !ids.contains_key(*e)).cloned().collect();
@@ -166,7 +160,7 @@ impl Handler {
         let rids: Vec<String> = self.active.keys().cloned().collect();
         for r in rids { self.drain(peer, &r)?; }
         self.reap();
-        if let Err(e) = peer.after(seen_removals) { if !self.reclaim_warned { self.reclaim_warned = true; eprintln!("graphlink-anthropic: reclaiming slots: {e}"); } }
+        peer.drive()?;
         Ok(events)
     }
 
@@ -245,7 +239,7 @@ impl Handler {
 
     /// The round's text into chunk cells (the one being filled is rewritten as it grows); more than the four chunks the seat reads is an error.
     fn publish_text(&mut self, peer: &mut Peer, rid: &str) -> Result<(), String> {
-        let cap = (peer.val_cap() as usize).saturating_sub(CBOR_TEXT_HEADER);
+        let cap = self.cfg.chunk_bytes;
         let r = self.active.get_mut(rid).expect("active");
         let pieces = cut(&r.text, cap);
         if pieces.len() > MAX_CHUNKS { return Err(format!("the reply is {} bytes: more than the {MAX_CHUNKS} chunks of {cap} bytes the seat reads", r.text.len())); }

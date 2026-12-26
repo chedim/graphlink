@@ -17,13 +17,13 @@ fn serve(args: &[String]) -> ! {
     let parent = if cfg.die_with_parent {
         std::env::var("GRAPHLINK_PARENT").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or_else(std::os::unix::process::parent_id)
     } else { 0 };
-    let mut peer = Peer::attach_with(&cfg.peer, &cfg.ns, &cfg.numbers, cfg.v2).unwrap_or_else(|e| fail(&format!("cannot attach the seat's regions: {e}")));
+    let mut peer = Peer::attach(&cfg.peer, &cfg.ns, concat!("graphlink-anthropic ", env!("CARGO_PKG_VERSION")), cfg.v2).unwrap_or_else(|e| fail(&format!("cannot attach the seat's rings: {e}")));
     if let Some(path) = &cfg.token_file {
         let token = std::fs::read_to_string(path).unwrap_or_else(|e| fail(&format!("cannot read the token file {path}: {e}")));
         peer = peer.with_token(token.trim().to_string());   // never printed
     }
     let mut handler = Handler::new(Config { ns: cfg.ns.clone(), curl_bin: cfg.curl_bin.clone(), base_url: cfg.base_url.clone(), model: cfg.model.clone(), max_tokens: cfg.max_tokens,
-        version: cfg.version.clone(), key_env: cfg.key_env.clone(), term_wait: Duration::from_millis(cfg.term_wait_ms) });
+        version: cfg.version.clone(), key_env: cfg.key_env.clone(), term_wait: Duration::from_millis(cfg.term_wait_ms), chunk_bytes: graphlink_anthropic::handler::CHUNK_BYTES });
     eprintln!("graphlink-anthropic: serving {} as {} (model {}, {})", cfg.peer, cfg.ns, cfg.model, cfg.base_url);
     loop {
         if let Err(e) = handler.tick(&mut peer) { handler.shutdown(); fail(&e); }
@@ -36,6 +36,6 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("serve") => serve(&args[1..]),
-        _ => fail("usage: graphlink-anthropic serve --peer <name> --ns <namespace> --curl-bin <path> --base-url <url> --model <name> --max-tokens <n> --anthropic-version <v> --key-env <VAR> --slots <n> --key-cap <n> --val-cap <n> --epoch <n> --spins <n> --depth <n> --nap-ms <n> --term-wait-ms <n> [--token-file <path>] [--die-with-parent]"),
+        _ => fail("usage: graphlink-anthropic serve --peer <name> --ns <namespace> --curl-bin <path> --base-url <url> --model <name> --max-tokens <n> --anthropic-version <v> --key-env <VAR> --queue-bytes <n> --window <n> --stall-s <n> --reassembly-bytes <n> --nap-ms <n> --term-wait-ms <n> [--token-file <path>] [--die-with-parent]"),
     }
 }

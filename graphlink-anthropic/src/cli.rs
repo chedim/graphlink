@@ -1,6 +1,5 @@
 //! The command line of `graphlink-anthropic serve`, the program the seat starts from its `peers` fact. Every option and number is the owner's and has no default (the regions'
 //! sizes must equal what the seat declared). The API key is never an option: `--key-env` names the environment variable of this process that holds it.
-use crate::peer::Numbers;
 use std::collections::HashMap;
 
 #[derive(Debug, PartialEq)]
@@ -20,7 +19,6 @@ pub struct Serve {
     pub version: String,
     /// The NAME of the environment variable that holds the API key.
     pub key_env: String,
-    pub numbers: Numbers,
     /// The nap between two turns of the loop, in milliseconds.
     pub nap_ms: u64,
     /// How long to wait, after a SIGTERM, for a `curl` to be gone, in milliseconds.
@@ -28,11 +26,11 @@ pub struct Serve {
     pub die_with_parent: bool,
     /// The file holding the token the seat made for this peer (`<data dir>/peers/<name>.token`).
     pub token_file: Option<String>,
-    /// the four numbers of protocol v2 (docs/events-v2.md), all or none: with them this peer lists version 2 in its hello; none given, it speaks version 1 only
-    pub v2: Option<graphlink_shm::v2::V2Params>,
+    /// the four numbers of protocol v2 (docs/events-v2.md): the owner's, no defaults
+    pub v2: graphlink_shm::v2::V2Params,
 }
 
-const VALUED: [&str; 21] = ["--peer", "--ns", "--curl-bin", "--base-url", "--model", "--max-tokens", "--anthropic-version", "--key-env", "--slots", "--key-cap", "--val-cap", "--epoch", "--spins", "--depth", "--nap-ms", "--term-wait-ms", "--token-file", "--queue-bytes", "--window", "--stall-s", "--reassembly-bytes"];
+const VALUED: [&str; 15] = ["--peer", "--ns", "--curl-bin", "--base-url", "--model", "--max-tokens", "--anthropic-version", "--key-env", "--nap-ms", "--term-wait-ms", "--token-file", "--queue-bytes", "--window", "--stall-s", "--reassembly-bytes"];
 
 pub fn parse(args: &[String]) -> Result<Serve, String> {
     let mut got: HashMap<&str, &str> = HashMap::new();
@@ -53,12 +51,11 @@ pub fn parse(args: &[String]) -> Result<Serve, String> {
     }
     let max_tokens: u64 = num(&got, "--max-tokens")?;
     if max_tokens == 0 { return Err("--max-tokens: the API needs at least 1".into()); }
-    let v2 = graphlink_shm::v2::V2Params::parse(&|o| got.get(o).map(|v| v.to_string()))?;
+    let v2 = graphlink_shm::v2::V2Params::parse(&|o| got.get(o).map(|v| v.to_string()))?.ok_or_else(|| format!("missing {} (the four options of v2 go together; no default, they are the owner's numbers)", graphlink_shm::v2::OPTIONS.join(", ")))?;
     Ok(Serve {
         v2,
         peer: text("--peer")?, ns: text("--ns")?, curl_bin: text("--curl-bin")?, base_url: text("--base-url")?, model: text("--model")?, max_tokens,
         version: text("--anthropic-version")?, key_env: text("--key-env")?,
-        numbers: Numbers { slots: num(&got, "--slots")?, key_cap: num(&got, "--key-cap")?, val_cap: num(&got, "--val-cap")?, epoch: num(&got, "--epoch")?, spins: num(&got, "--spins")?, depth: num(&got, "--depth")? },
         nap_ms: num(&got, "--nap-ms")?, term_wait_ms: num(&got, "--term-wait-ms")?, die_with_parent, token_file: got.get("--token-file").map(|v| v.to_string()),
     })
 }

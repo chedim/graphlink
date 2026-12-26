@@ -2,12 +2,9 @@
 //! the Messages API (`FakeApi`: a std TcpListener that speaks just enough HTTP for the real `curl` of the machine; NOT the real API).
 #![allow(dead_code)]
 use graphlink_anthropic::handler::{Config, Handler};
-use graphlink_anthropic::peer::{Numbers, Peer};
-use graphlink_core::frame::VERSION;
-use graphlink_core::link::{Event, Link, Me};
-use graphlink_core::transport::Transport;
-use graphlink_shm::cells::{CellState, Cells, CellsReader, Reclaim};
-use graphlink_shm::{remove_region, Shm};
+use graphlink_anthropic::peer::Peer;
+use graphlink_core::link::Event;
+pub use graphlink_shm::testing::{cell, Reader, V2ARGS};
 use serde_json::{json, Value as J};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -16,11 +13,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-pub const NUMBERS: Numbers = Numbers { slots: 128, key_cap: 128, val_cap: 4096, epoch: 1, spins: 1_000_000, depth: 32 };
 pub const KEY: &str = "sk-ant-test-SECRET-123";
 pub const KEY_ENV: &str = "GLA_TEST_KEY";
 pub const MAX_TOKENS: u64 = 321;
-pub fn key(eid: &str, prop: &str) -> String { format!("{eid}\u{1}{prop}") }
 
 /// the environment the peer has: the key in the variable the owner names
 pub fn env_once() {
@@ -30,7 +25,7 @@ pub fn env_once() {
 
 pub fn config(api: &FakeApi) -> Config {
     env_once();
-    Config { ns: "anthropic".into(), curl_bin: "curl".into(), base_url: api.url(), model: "claude-test".into(), max_tokens: MAX_TOKENS, version: "2023-06-01".into(), key_env: KEY_ENV.into(), term_wait: Duration::from_secs(5) }
+    Config { ns: "anthropic".into(), curl_bin: "curl".into(), base_url: api.url(), model: "claude-test".into(), max_tokens: MAX_TOKENS, version: "2023-06-01".into(), key_env: KEY_ENV.into(), term_wait: Duration::from_secs(5), chunk_bytes: 4093 }
 }
 
 // ---------------------------------------------------------------- the fake API
@@ -136,49 +131,19 @@ pub fn answer(text: &str) -> Reply {
 
 // ---------------------------------------------------------------- the seat
 
-pub struct FakeSeat { pub name: String, pub ctl: Shm, pub table: Cells, pub link: Link, revs: HashMap<String, f64>, rec: Reclaim }
+/// the shared v2 fake seat, with the helpers this peer's tests write requests with
+pub struct FakeSeat(pub graphlink_shm::testing::FakeSeat);
+impl std::ops::Deref for FakeSeat { type Target = graphlink_shm::testing::FakeSeat; fn deref(&self) -> &Self::Target { &self.0 } }
+impl std::ops::DerefMut for FakeSeat { fn deref_mut(&mut self) -> &mut Self::Target { &mut self.0 } }
 
 impl FakeSeat {
-    pub fn start(tag: &str) -> FakeSeat {
-        let name = format!("ga{}{}", std::process::id() % 100000, tag);
-        for r in ["ctl", "sc", "pc"] { let _ = remove_region(&format!("/gl-{name}-{r}")); }
-        let mut ctl = Shm::create(format!("/gl-{name}-ctl"), 65536).expect("rings");
-        let table = Cells::create(format!("/gl-{name}-sc"), NUMBERS.slots, NUMBERS.key_cap, NUMBERS.val_cap, 1).expect("seat table");
-        let mut link = Link::new(Me { ns: "membrane".into(), build: "fake seat".into(), epoch: 1.0, support: vec![VERSION], initiator: true });
-        ctl.send(&link.open()).unwrap();
-        FakeSeat { name, ctl, table, link, revs: HashMap::new(), rec: Reclaim::new() }
-    }
-    pub fn peer(&self) -> Peer { Peer::attach(&self.name, "anthropic", &NUMBERS).expect("peer attaches") }
+    pub fn start(tag: &str) -> FakeSeat { FakeSeat(graphlink_shm::testing::FakeSeat::start("ga", tag)) }
+    pub fn peer(&self) -> Peer { self.0.peer("anthropic") }
     pub fn run(&mut self, peer: &mut Peer) -> Vec<Event> {
         let mut seen = Vec::new();
-        for _ in 0..20 {
-            peer.poll().unwrap();
-            while let Some(f) = self.ctl.recv().unwrap() {
-                let (events, reply) = self.link.receive(f);
-                if let Some(r) = reply { self.ctl.send(&r).unwrap(); }
-                seen.extend(events);
-            }
-        }
+        for _ in 0..20 { peer.poll().unwrap(); seen.extend(self.0.step()); }
         seen
     }
-    pub fn pump(&mut self) {
-        while let Some(f) = self.ctl.recv().unwrap() {
-            let (_, reply) = self.link.receive(f);
-            if let Some(r) = reply { self.ctl.send(&r).unwrap(); }
-        }
-    }
-    pub fn put(&mut self, eid: &str, prop: &str, value: J) {
-        let k = key(eid, prop);
-        let rev = self.revs.get(&k).copied().unwrap_or(0.0) + 1.0;
-        self.table.put(&k, rev, &value).unwrap();
-        self.revs.insert(k, rev);
-    }
-    pub fn retire(&mut self, eid: &str) {
-        let prefix = format!("{eid}\u{1}");
-        let keys: Vec<String> = self.revs.keys().filter(|k| k.starts_with(&prefix)).cloned().collect();
-        for k in keys { let rev = self.revs[&k] + 1.0; self.table.mark(&k, rev, CellState::Gone, "").unwrap(); self.revs.insert(k, rev); }
-    }
-    pub fn reader(&self) -> CellsReader { CellsReader::attach(format!("/gl-{}-pc", self.name)).expect("the peer's table") }
 
     // the seat's chat request, as packs/chat_membrama.c1f writes it
     pub fn msg(&mut self, mid: &str, i: usize, role: &str, content: &str) {
@@ -209,12 +174,8 @@ impl FakeSeat {
         self.request(mid, 1, 2, tools.len());
     }
 }
-impl Drop for FakeSeat { fn drop(&mut self) { for r in ["ctl", "sc", "pc"] { let _ = remove_region(&format!("/gl-{}-{r}", self.name)); } } }
 
-pub fn cell(r: &CellsReader, eid: &str, prop: &str) -> Option<J> {
-    r.get(&key(eid, prop), 1_000_000, 32).unwrap().filter(|c| c.state == CellState::Live).map(|c| c.value)
-}
-pub fn text(r: &CellsReader, rid: &str) -> String {
+pub fn text(r: &Reader, rid: &str) -> String {
     let n = cell(r, &format!("anthropic::Reply:{rid}"), "chunks").and_then(|v| v.as_u64()).unwrap_or(0);
     (0..n).map(|k| cell(r, &format!("anthropic::Chunk:{rid}:{k}"), "text").and_then(|v| v.as_str().map(String::from)).unwrap_or_default()).collect()
 }
@@ -226,8 +187,8 @@ impl Rig {
         let mut seat = FakeSeat::start(tag); let mut peer = seat.peer(); seat.run(&mut peer);
         Rig { seat, peer, h: Handler::new(cfg) }
     }
-    pub fn tick(&mut self) { self.h.tick(&mut self.peer).unwrap(); }
-    pub fn until(&mut self, what: &str, cond: impl Fn(&CellsReader) -> bool) {
+    pub fn tick(&mut self) { self.h.tick(&mut self.peer).unwrap(); self.seat.step(); }
+    pub fn until(&mut self, what: &str, cond: impl Fn(&Reader) -> bool) {
         let end = Instant::now() + Duration::from_secs(60);
         loop {
             self.tick();

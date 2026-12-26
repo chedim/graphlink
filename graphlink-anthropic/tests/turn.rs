@@ -5,7 +5,7 @@ use common::*;
 use graphlink_anthropic::handler::Config;
 use serde_json::{json, Value as J};
 
-fn reply_cell(r: &graphlink_shm::cells::CellsReader, rid: &str, prop: &str) -> Option<J> { cell(r, &format!("anthropic::Reply:{rid}"), prop) }
+fn reply_cell(r: &Reader, rid: &str, prop: &str) -> Option<J> { cell(r, &format!("anthropic::Reply:{rid}"), prop) }
 
 #[test]
 fn a_plain_answer_is_one_call_with_the_owners_model_and_max_tokens_text_finish_stop_and_usage() {
