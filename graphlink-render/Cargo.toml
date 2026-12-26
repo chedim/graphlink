@@ -1,0 +1,24 @@
+[package]
+name = "graphlink-render"
+version.workspace = true
+edition.workspace = true
+description = "graphlink-render: scenes (2D and 3D) as a graph over shared memory; the seat edits the entities, the peer draws them"
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "graphlink-render"
+path = "src/main.rs"
+
+[dependencies]
+graphlink-core = { workspace = true }
+graphlink-shm = { workspace = true }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+euc = "0.5"
+png = "0.18"
