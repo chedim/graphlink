@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use graphlink_core::frame::Op;
 use graphlink_core::link::Event;
-use graphlink_os::peer::{Numbers, Peer};
+use graphlink_shm::peer::Peer;
 use graphlink_shm::v2::V2Params;
 use graphlink_vault::Vault;
 use serde_json::{json, Map, Value as J};
@@ -27,7 +27,6 @@ pub struct Opts {
 pub struct Extras {
     pub token: Option<String>,
     pub die_with_parent: bool,
-    pub v2: Option<V2Params>,
 }
 
 /// The longest text taken from a writer or from Jira and shown again, in characters.
@@ -74,18 +73,18 @@ Delete any entity by removing it: an Issue, Search, Comment or Transition ends h
 pub fn serve(
     name: &str,
     ns: &str,
-    numbers: &Numbers,
+    v2: V2Params,
     opts: Opts,
     vault: Vault,
 ) -> Result<(), String> {
-    serve_with(name, ns, numbers, opts, vault, Extras::default())
+    serve_with(name, ns, v2, opts, vault, Extras::default())
 }
 
 /// `serve`, with a token, a parent to follow and the v2 transport.
 pub fn serve_with(
     name: &str,
     ns: &str,
-    numbers: &Numbers,
+    v2: V2Params,
     opts: Opts,
     vault: Vault,
     extras: Extras,
@@ -98,8 +97,8 @@ pub fn serve_with(
     } else {
         0
     };
-    let mut peer = Peer::attach_with(name, ns, numbers, extras.v2)
-        .map_err(|e| format!("cannot attach the seat's regions: {e}"))?;
+    let mut peer = Peer::attach(name, ns, concat!("graphlink-jira ", env!("CARGO_PKG_VERSION")), v2)
+        .map_err(|e| format!("cannot attach the seat's rings: {e}"))?;
     if let Some(token) = extras.token {
         peer = peer.with_token(token);
     }
@@ -109,7 +108,6 @@ pub fn serve_with(
     let (send_acted, acted) = channel();
     let mut state = State {
         ns: ns.to_string(),
-        key_cap: numbers.key_cap as usize,
         timeout: Duration::from_millis(opts.timeout_ms),
         poll: Duration::from_millis(opts.poll_ms),
         max_watch: opts.max_watch,
@@ -132,7 +130,6 @@ pub fn serve_with(
         acted,
     };
     loop {
-        let seen = peer.before();
         let events = peer.poll()?;
         let mut receipts = Vec::new();
         for event in &events {
@@ -159,8 +156,8 @@ pub fn serve_with(
         for (wid, refused) in receipts {
             peer.reply(&wid, refused)?;
         }
-        if let Err(e) = peer.after(seen) {
-            eprintln!("graphlink-jira: reclaiming slots: {e}");
+        if let Err(e) = peer.drive() {
+            eprintln!("graphlink-jira: {e}");
         }
         if peer.is_closed() || (parent != 0 && std::os::unix::process::parent_id() != parent) {
             return Ok(());
@@ -223,7 +220,6 @@ struct Fetched {
 
 struct State {
     ns: String,
-    key_cap: usize,
     timeout: Duration,
     poll: Duration,
     max_watch: usize,
@@ -319,22 +315,11 @@ impl State {
         }
     }
 
-    /// Whether the cells of an entity fit the seat's key size.
-    fn fits(&self, class: &str, name: &str) -> Result<(), String> {
-        let meta = format!("{}::#meta:{class}:{name}\u{1}meta", self.ns);
-        let cell = format!("{}::{class}:{name}\u{1}observed_at", self.ns);
-        if name.is_empty() || meta.len().max(cell.len()) > self.key_cap {
-            return Err("the name is empty or too long".into());
-        }
-        Ok(())
-    }
-
     fn stored(&self, name: &str) -> String {
         format!("{}.{name}", self.ns)
     }
 
     fn create_issue(&mut self, id: &str, name: &str, props: Map<String, J>) -> Result<(), String> {
-        self.fits("Issue", name)?;
         if !issue_key(name) {
             return Err("an Issue is named by its key, like PROJECT-123".into());
         }
@@ -355,7 +340,6 @@ impl State {
     }
 
     fn create_search(&mut self, id: &str, name: &str, props: Map<String, J>) -> Result<(), String> {
-        self.fits("Search", name)?;
         if props.keys().any(|k| k != "jql") {
             return Err("a Search takes only jql".into());
         }
@@ -379,7 +363,6 @@ impl State {
         name: &str,
         props: Map<String, J>,
     ) -> Result<(), String> {
-        self.fits(class, name)?;
         let (issue, n) = name.split_once(':').ok_or("name it <KEY>:<n>, like ABC-1:1")?;
         if !issue_key(issue) || n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
             return Err("name it <KEY>:<n>, like ABC-1:1 (n is digits)".into());
@@ -460,7 +443,6 @@ impl State {
         name: &str,
         props: serde_json::Map<String, J>,
     ) -> Result<(), String> {
-        self.fits("Secret", name)?;
         if props.keys().any(|k| k != "value") {
             return Err("a Secret takes only value".into());
         }
@@ -532,7 +514,6 @@ impl State {
         name: &str,
         props: serde_json::Map<String, J>,
     ) -> Result<(), String> {
-        self.fits("Site", name)?;
         if self.site.as_ref().is_some_and(|s| s.eid != id) {
             return Err("there is already a Site: one per peer".into());
         }

@@ -4,7 +4,6 @@
 //! the `shm_open`, `shm_unlink`, `mmap` and `munmap` calls of the C library, declared here (Unix only; on Android, which has no `shm_open`, a region is a file in the folder `GRAPHLINK_SHM_DIR` names, see `filebacked`). A region is identified by a NAME (`/gl-...`, one slash, at most 31 bytes: the shortest limit among the systems), never a path: RAM only on Linux, no file to clean up, and the same name a Windows backend would give to a named mapping. Every length read from the region is untrusted: it is checked before it is used.
 #![cfg(unix)]
 
-pub mod cells;
 pub mod peer;
 pub mod testing;
 pub mod v2;

@@ -2,14 +2,12 @@ use std::collections::HashMap;
 use std::str::FromStr;
 
 use graphlink_jira::{serve_with, Extras, Opts};
-use graphlink_os::peer::Numbers;
 use graphlink_shm::v2::V2Params;
 use graphlink_vault::Vault;
 
 const USAGE: &str = "usage: graphlink-jira serve --peer <name> [--ns jira] --poll-ms <n> \
---timeout-ms <n> --max-watch <n> --max-results <n> --nap-ms <n> --slots <n> --key-cap <n> \
---val-cap <n> --epoch <n> --spins <n> --depth <n> [--token-file <f>] [--die-with-parent] \
-[--queue-bytes <n> --window <n> --stall-s <n> --reassembly-bytes <n>]";
+--timeout-ms <n> --max-watch <n> --max-results <n> --nap-ms <n> \
+--queue-bytes <n> --window <n> --stall-s <n> --reassembly-bytes <n> [--token-file <f>] [--die-with-parent]";
 
 fn main() {
     if let Err(e) = run() {
@@ -63,14 +61,6 @@ fn run() -> Result<(), String> {
         nap_ms: number(&o, "nap-ms")?,
         timeout_ms: number(&o, "timeout-ms")?,
     };
-    let numbers = Numbers {
-        slots: number(&o, "slots")?,
-        key_cap: number(&o, "key-cap")?,
-        val_cap: number(&o, "val-cap")?,
-        epoch: number(&o, "epoch")?,
-        spins: number(&o, "spins")?,
-        depth: number(&o, "depth")?,
-    };
     let token = match o.get("token-file") {
         None => None,
         Some(_) => {
@@ -83,8 +73,9 @@ fn run() -> Result<(), String> {
     let extras = Extras {
         token,
         die_with_parent: o.contains_key("die-with-parent"),
-        v2: V2Params::parse(&|name| o.get(name.trim_start_matches("--")).cloned())?,
     };
+    let v2 = V2Params::parse(&|name| o.get(name.trim_start_matches("--")).cloned())?
+        .ok_or_else(|| format!("the four options of v2 are required: {}\n{USAGE}", graphlink_shm::v2::OPTIONS.join(", ")))?;
     let vault = Vault::open().map_err(|e| format!("{e:?}"))?;
-    serve_with(peer, ns, &numbers, opts, vault, extras)
+    serve_with(peer, ns, v2, opts, vault, extras)
 }

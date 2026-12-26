@@ -50,14 +50,14 @@ fn start_with(tag: &str, tune: impl FnOnce(&mut Opts)) -> FakeSeat {
     tune(&mut opts);
     thread::spawn(move || {
         let vault = Vault::new(Arc::new(Memory::default()));
-        let _ = graphlink_jira::serve(&name, common::NS, &common::NUMBERS, opts, vault);
+        let _ = graphlink_jira::serve(&name, common::NS, common::PARAMS, opts, vault);
     });
     wait(&mut seat, ABOUT, "doc", |v| v.is_string());
     seat
 }
 
 fn get(seat: &FakeSeat, id: &str, prop: &str) -> Option<Value> {
-    common::cell(&seat.reader(), id, prop)
+    seat.cell(id, prop)
 }
 
 fn wait(seat: &mut FakeSeat, id: &str, prop: &str, ok: impl Fn(&Value) -> bool) -> Value {
