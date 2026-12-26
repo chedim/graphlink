@@ -5,13 +5,12 @@ use graphlink_core::link::{Event, Link, Me};
 use graphlink_core::replica::{ReaderLimits, Replica};
 use graphlink_core::transport::Transport;
 use graphlink_fs::bridge::Bridge;
-use graphlink_fs::peer::{Numbers, Peer};
+use graphlink_fs::peer::Peer;
 use graphlink_shm::v2::V2Params;
 use graphlink_shm::{remove_region, Shm};
 use serde_json::json;
 use std::time::{Duration, Instant};
 
-const NUMBERS: Numbers = Numbers { slots: 128, key_cap: 128, val_cap: 4096, epoch: 1, spins: 1_000_000, depth: 32 };
 const MIB: usize = 1024 * 1024;
 
 struct Seat { name: String, ctl: Shm, link: Link, replica: Replica }
@@ -41,7 +40,7 @@ impl Drop for Seat { fn drop(&mut self) { for r in ["ctl", "sc", "pc"] { let _ =
 fn rig(tag: &str, root: &std::path::Path, reassembly_bytes: usize) -> (Seat, Bridge) {
     let mut seat = Seat::start(tag, reassembly_bytes);
     let params = V2Params { queue_bytes: 4 * MIB, window: 1_000, stall_s: 600.0, reassembly_bytes };
-    let peer = Peer::attach_with(&seat.name, "fs", &NUMBERS, Some(params)).unwrap();
+    let peer = Peer::attach(&seat.name, "fs", "test", params).unwrap();
     let mut b = Bridge::new(peer, "fs", root.to_path_buf());
     for _ in 0..30 { b.tick(1.0).unwrap(); seat.take(); }
     (seat, b)

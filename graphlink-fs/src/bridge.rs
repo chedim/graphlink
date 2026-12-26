@@ -23,7 +23,6 @@ impl Bridge {
     pub fn new(peer: Peer, ns: &str, root: PathBuf) -> Bridge { Bridge { peer, ns: ns.to_string(), root, files: BTreeMap::new(), acts: BTreeMap::new(), seen: HashMap::new(), read: HashMap::new() } }
 
     pub fn tick(&mut self, _now: f64) -> Result<(), String> {
-        let seen = self.peer.before();
         let events = self.peer.poll()?;
         for e in &events {
             if let Event::Op(Op::Wr { wid, id, prop, value }) = e {
@@ -32,7 +31,7 @@ impl Bridge {
             }
         }
         if self.peer.is_open() { self.sync(); }
-        if let Err(e) = self.peer.after(seen) { eprintln!("graphlink-fs: reclaiming slots: {e}"); }
+        if let Err(e) = self.peer.drive() { eprintln!("graphlink-fs: {e}"); }
         Ok(())
     }
 

@@ -1,5 +1,4 @@
 //! The command line of graphlink-fs. The region numbers and the root are the owner's: none has a default.
-use crate::peer::Numbers;
 use std::collections::HashMap;
 
 #[derive(Debug, PartialEq)]
@@ -7,14 +6,13 @@ pub struct Serve {
     pub peer: String,
     pub ns: String,
     pub root: String,
-    pub numbers: Numbers,
     pub nap_ms: u64,
     pub die_with_parent: bool,
     pub token_file: Option<String>,
-    pub v2: Option<graphlink_shm::v2::V2Params>,
+    pub v2: graphlink_shm::v2::V2Params,
 }
 
-const VALUED: [&str; 15] = ["--peer", "--ns", "--root", "--slots", "--key-cap", "--val-cap", "--epoch", "--spins", "--depth", "--nap-ms", "--token-file", "--queue-bytes", "--window", "--stall-s", "--reassembly-bytes"];
+const VALUED: [&str; 9] = ["--peer", "--ns", "--root", "--nap-ms", "--token-file", "--queue-bytes", "--window", "--stall-s", "--reassembly-bytes"];
 
 pub fn parse(args: &[String]) -> Result<Serve, String> {
     let mut got: HashMap<&str, &str> = HashMap::new();
@@ -33,10 +31,9 @@ pub fn parse(args: &[String]) -> Result<Serve, String> {
     fn num<T: std::str::FromStr>(got: &HashMap<&str, &str>, o: &str, d: T) -> Result<T, String> {
         match got.get(o) { None => Ok(d), Some(v) => v.parse::<T>().map_err(|_| format!("{o}: {v:?} is not a number")) }
     }
-    let v2 = graphlink_shm::v2::V2Params::parse(&|o| got.get(o).map(|v| v.to_string()))?;
+    let v2 = graphlink_shm::v2::V2Params::parse(&|o| got.get(o).map(|v| v.to_string()))?.ok_or_else(|| format!("missing {} (the four options of v2 go together; no default, they are the owner's numbers)", graphlink_shm::v2::OPTIONS.join(", ")))?;
     Ok(Serve {
         v2, peer: text("--peer")?, ns: got.get("--ns").filter(|v| !v.is_empty()).map(|v| v.to_string()).unwrap_or_else(|| "fs".into()), root: text_or("--root", ".")?,
-        numbers: Numbers { slots: num(&got, "--slots", 256)?, key_cap: num(&got, "--key-cap", 128)?, val_cap: num(&got, "--val-cap", 65536)?, epoch: num(&got, "--epoch", 1)?, spins: num(&got, "--spins", 1_000_000)?, depth: num(&got, "--depth", 32)? },
         nap_ms: num(&got, "--nap-ms", 500)?, die_with_parent, token_file: got.get("--token-file").map(|v| v.to_string()),
     })
 }
@@ -45,8 +42,9 @@ pub fn parse(args: &[String]) -> Result<Serve, String> {
 mod tests {
     use super::*;
     #[test]
-    fn the_version_2_options_are_taken_like_every_peers() {
-        let a: Vec<String> = ["--peer", "fs", "--root", "/r", "--slots", "1", "--key-cap", "128", "--val-cap", "9", "--epoch", "1", "--spins", "1", "--depth", "32", "--nap-ms", "5", "--queue-bytes", "1048576", "--window", "64", "--stall-s", "600", "--reassembly-bytes", "4194304"].iter().map(|s| s.to_string()).collect();
-        assert!(parse(&a).unwrap().v2.is_some(), "the four numbers make the link version 2");
+    fn the_version_2_options_are_required_like_every_peers() {
+        let a: Vec<String> = ["--peer", "fs", "--root", "/r", "--nap-ms", "5", "--queue-bytes", "1048576", "--window", "64", "--stall-s", "600", "--reassembly-bytes", "4194304"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(parse(&a).unwrap().v2.window, 64, "the four numbers are the owner's");
+        assert!(parse(&a[..2].to_vec()).unwrap_err().contains("--queue-bytes"), "no default for them");
     }
 }

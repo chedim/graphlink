@@ -18,11 +18,10 @@ fn rig(tag: &str, root: &std::path::Path) -> (FakeSeat, Bridge) {
 }
 fn wait(seat: &mut FakeSeat, b: &mut Bridge, eid: &str, prop: &str, want: J) {
     let end = Instant::now() + Duration::from_secs(8);
-    let r = seat.reader();
     loop {
         b.tick(1_000.0).unwrap(); seat.pump();
-        if cell(&r, eid, prop) == Some(want.clone()) { return; }
-        assert!(Instant::now() < end, "{eid}.{prop} never became {want:?}: {:?}", cell(&r, eid, prop));
+        if seat.cell(eid, prop) == Some(want.clone()) { return; }
+        assert!(Instant::now() < end, "{eid}.{prop} never became {want:?}: {:?}", seat.cell(eid, prop));
         std::thread::sleep(Duration::from_millis(20));
     }
 }
