@@ -12,7 +12,7 @@ use std::process::exit;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use graphlink_auth::check_hello;
-use graphlink_core::frame::{Frame, Op, Seek, VERSION, V3};
+use graphlink_core::frame::{Frame, Op, Seek, V2, V3};
 use graphlink_core::link::{Event, Link, Me};
 use graphlink_core::transport::Transport;
 use graphlink_net::{Listener, Tcp};
@@ -68,7 +68,7 @@ fn parse(args: &[String]) -> Config {
 fn now() -> f64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0) }
 
 fn me(ns: &str, initiator: bool) -> Me {
-    Me { ns: ns.into(), build: format!("graphlink-router {}", env!("CARGO_PKG_VERSION")), epoch: now(), support: vec![VERSION, V3], initiator }
+    Me { ns: ns.into(), build: format!("graphlink-router {}", env!("CARGO_PKG_VERSION")), epoch: now(), support: vec![V2, V3], initiator }
 }
 
 fn nap() { std::thread::sleep(Duration::from_millis(5)); }

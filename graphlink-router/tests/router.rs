@@ -5,7 +5,7 @@ use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use graphlink_core::frame::{Op, QueryBy, Seek, Target, ValBody, VERSION, V3};
+use graphlink_core::frame::{Op, QueryBy, Seek, Target, ValBody, V2, V3};
 use graphlink_core::link::{Event, Link, Me};
 use graphlink_core::transport::Transport;
 use graphlink_net::{Listener, Tcp};
@@ -39,7 +39,7 @@ fn owner(ns: &str, nodes: Vec<(&str, &str, J)>) -> Owner {
         let mut conns: Vec<(Tcp, Link)> = vec![];
         loop {
             while let Ok(Some(mut tcp)) = l.accept() {
-                let mut link = Link::new(Me { ns: ns.clone(), build: "owner".into(), epoch: 1.0, support: vec![VERSION], initiator: false });
+                let mut link = Link::new(Me { ns: ns.clone(), build: "owner".into(), epoch: 1.0, support: vec![V2], initiator: false });
                 let _ = tcp.send(&link.open());
                 conns.push((tcp, link));
             }
@@ -96,7 +96,7 @@ fn free_port() -> u16 { std::net::TcpListener::bind("127.0.0.1:0").unwrap().loca
 
 fn client(addr: &str, ns: &str) -> (Tcp, Link, Vec<Event>) {
     let mut tcp = Tcp::connect(addr).unwrap();
-    let mut link = Link::new(Me { ns: "membrane".into(), build: "resolver".into(), epoch: 1.0, support: vec![VERSION, V3], initiator: true })
+    let mut link = Link::new(Me { ns: "membrane".into(), build: "resolver".into(), epoch: 1.0, support: vec![V2, V3], initiator: true })
         .with_seek(Seek { ns: ns.into(), ttl: 8, path: vec![] });
     let _ = tcp.send(&link.open());
     let mut events = vec![];
@@ -191,7 +191,7 @@ fn a_ttl_of_zero_is_refused_before_any_hop() {
     let o = owner("kitchen", vec![ ("kitchen::Lamp:desk", "power", json!("on"))]);
     let (_r, addr) = router("r1", "127.0.0.1:0", &[("kitchen", &o.addr)]);
     let mut tcp = Tcp::connect(addr.as_str()).unwrap();
-    let mut link = Link::new(Me { ns: "membrane".into(), build: "resolver".into(), epoch: 1.0, support: vec![VERSION, V3], initiator: true })
+    let mut link = Link::new(Me { ns: "membrane".into(), build: "resolver".into(), epoch: 1.0, support: vec![V2, V3], initiator: true })
         .with_seek(Seek { ns: "kitchen".into(), ttl: 0, path: vec![] });
     let _ = tcp.send(&link.open());
     let mut ev = vec![];
