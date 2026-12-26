@@ -40,11 +40,10 @@ fn server(replies: Vec<Vec<u8>>) -> (String, std::thread::JoinHandle<Vec<String>
 }
 fn wait(seat: &mut FakeSeat, b: &mut Bridge, eid: &str, prop: &str, want: J) {
     let end = Instant::now() + Duration::from_secs(8);
-    let r = seat.reader();
     loop {
         b.tick(1_000.0).unwrap(); seat.pump();
-        if cell(&r, eid, prop) == Some(want.clone()) { return; }
-        assert!(Instant::now() < end, "{eid}.{prop} never became {want:?}: {:?}", cell(&r, eid, prop));
+        if seat.cell(eid, prop) == Some(want.clone()) { return; }
+        assert!(Instant::now() < end, "{eid}.{prop} never became {want:?}: {:?}", seat.cell(eid, prop));
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -55,12 +54,11 @@ fn creating_a_fetch_makes_the_request_and_the_response_is_on_the_entity() {
     let (mut seat, mut b) = rig("hf-get");
     seat.write("w1", "http::Fetch:a", "", json!({"cls": "Fetch", "props": {"url": format!("{url}/x?y=1"), "method": "post", "body": "ping", "headers": {"X-A": "b"}}}));
     wait(&mut seat, &mut b, "http::Fetch:a", "finished", json!(true));
-    let r = seat.reader();
-    assert_eq!(cell(&r, "http::Fetch:a", "status"), Some(json!("ok")));
-    assert_eq!(cell(&r, "http::Fetch:a", "http_status"), Some(json!(200)));
-    assert_eq!(cell(&r, "http::Fetch:a", "body"), Some(json!("hello")));
-    assert_eq!(cell(&r, "http::Fetch:a", "headers"), Some(json!({"content-type": "text/plain", "content-length": "5", "connection": "close"})));
-    assert!(cell(&r, "http::Fetch:a", "ms").is_some() && cell(&r, "http::Fetch:a", "started").is_some());
+    assert_eq!(seat.cell("http::Fetch:a", "status"), Some(json!("ok")));
+    assert_eq!(seat.cell("http::Fetch:a", "http_status"), Some(json!(200)));
+    assert_eq!(seat.cell("http::Fetch:a", "body"), Some(json!("hello")));
+    assert_eq!(seat.cell("http::Fetch:a", "headers"), Some(json!({"content-type": "text/plain", "content-length": "5", "connection": "close"})));
+    assert!(seat.cell("http::Fetch:a", "ms").is_some() && seat.cell("http::Fetch:a", "started").is_some());
     let got = srv.join().unwrap().remove(0);
     assert!(got.starts_with("POST /x?y=1 HTTP/1.1\r\n") && got.contains("X-A: b\r\n") && got.contains("Content-Length: 4\r\n") && got.ends_with("ping"), "{got}");
 }
@@ -72,9 +70,8 @@ fn a_streamed_chunked_response_is_chunks_on_the_entity_in_whole_lines() {
     let (mut seat, mut b) = rig("hf-stream");
     seat.write("w1", "http::Fetch:s", "", json!({"cls": "Fetch", "props": {"url": url, "stream": true, "lines": true}}));
     wait(&mut seat, &mut b, "http::Fetch:s", "finished", json!(true));
-    let r = seat.reader();
-    assert_eq!(cell(&r, "http::Fetch:s", "chunks"), Some(json!(["one\n", "two\n", "three\n"])));
-    assert_eq!(cell(&r, "http::Fetch:s", "body"), None, "a stream without keep has no body");
+    assert_eq!(seat.cell("http::Fetch:s", "chunks"), Some(json!(["one\n", "two\n", "three\n"])));
+    assert_eq!(seat.cell("http::Fetch:s", "body"), None, "a stream without keep has no body");
 }
 
 #[test]
@@ -83,10 +80,10 @@ fn a_failed_request_is_an_error_on_the_entity_and_removal_retires_it() {
     let dead = { let l = TcpListener::bind("127.0.0.1:0").unwrap(); l.local_addr().unwrap() };   // closed again: nothing listens
     seat.write("w1", "http::Fetch:e", "", json!({"cls": "Fetch", "props": {"url": format!("http://{dead}/")}}));
     wait(&mut seat, &mut b, "http::Fetch:e", "status", json!("error"));
-    assert!(cell(&seat.reader(), "http::Fetch:e", "error").is_some());
+    assert!(seat.cell("http::Fetch:e", "error").is_some());
     seat.write("w2", "http::Fetch:e", "", J::Null);
     for _ in 0..40 { b.tick(1_000.0).unwrap(); seat.pump(); }
-    assert_eq!(cell(&seat.reader(), "http::Fetch:e", "status"), None, "removed entity is gone");
+    assert_eq!(seat.cell("http::Fetch:e", "status"), None, "removed entity is gone");
 }
 
 #[test]
@@ -107,8 +104,7 @@ fn bearer_comes_from_the_environment_and_is_masked_in_the_response() {
     let (mut seat, mut b) = rig("hf-bearer");
     seat.write("w1", "http::Fetch:k", "", json!({"cls": "Fetch", "props": {"url": url, "bearer_env": "GL_HTTP_TEST_KEY"}}));
     wait(&mut seat, &mut b, "http::Fetch:k", "finished", json!(true));
-    let r = seat.reader();
-    assert!(!cell(&r, "http::Fetch:k", "body").unwrap().as_str().unwrap().contains("sk-0123"), "the secret is masked");
+    assert!(!seat.cell("http::Fetch:k", "body").unwrap().as_str().unwrap().contains("sk-0123"), "the secret is masked");
     assert!(srv.join().unwrap()[0].contains("Authorization: Bearer sk-0123456789abcdefXYZ\r\n"));
 }
 
@@ -142,21 +138,20 @@ fn https_is_checked_against_the_roots_and_the_ca_pem_the_request_names() {
     let (mut seat, mut b) = rig("hf-tls-ok");
     seat.write("w1", "http::Fetch:ok", "", json!({"cls": "Fetch", "props": {"url": format!("{url}/x"), "ca_pem": pem}}));
     wait(&mut seat, &mut b, "http::Fetch:ok", "finished", json!(true));
-    let r = seat.reader();
-    assert_eq!(cell(&r, "http::Fetch:ok", "status"), Some(json!("ok")), "{:?}", cell(&r, "http::Fetch:ok", "head"));
-    assert_eq!(cell(&r, "http::Fetch:ok", "body"), Some(json!("hello")));
+    assert_eq!(seat.cell("http::Fetch:ok", "status"), Some(json!("ok")), "{:?}", seat.cell("http::Fetch:ok", "head"));
+    assert_eq!(seat.cell("http::Fetch:ok", "body"), Some(json!("hello")));
     srv.join().unwrap();
     // the same certificate without ca_pem is not trusted: an error that names the certificate
     let (url, _pem, srv) = tls_server(reply);
     seat.write("w2", "http::Fetch:no", "", json!({"cls": "Fetch", "props": {"url": url}}));
     wait(&mut seat, &mut b, "http::Fetch:no", "status", json!("error"));
-    let why = cell(&seat.reader(), "http::Fetch:no", "error").unwrap().to_string();
+    let why = seat.cell("http::Fetch:no", "error").unwrap().to_string();
     assert!(why.to_lowercase().contains("cert") || why.contains("UnknownIssuer"), "{why}");
     let _ = srv.join();
     // a bad ca_pem is refused by name
     seat.write("w3", "http::Fetch:bad", "", json!({"cls": "Fetch", "props": {"url": "https://127.0.0.1:1/", "ca_pem": "not pem"}}));
     wait(&mut seat, &mut b, "http::Fetch:bad", "status", json!("error"));
-    assert!(cell(&seat.reader(), "http::Fetch:bad", "error").unwrap().to_string().contains("ca_pem"));
+    assert!(seat.cell("http::Fetch:bad", "error").unwrap().to_string().contains("ca_pem"));
 }
 
 #[test]
@@ -167,10 +162,9 @@ fn a_secret_cut_across_two_pieces_of_a_stream_is_masked() {
     let (mut seat, mut b) = rig("hf-cut");
     seat.write("w1", "http::Fetch:c", "", json!({"cls": "Fetch", "props": {"url": url, "stream": true, "keep": true, "bearer_env": "GL_HTTP_TEST_KEY2"}}));
     wait(&mut seat, &mut b, "http::Fetch:c", "finished", json!(true));
-    let r = seat.reader();
-    let all = cell(&r, "http::Fetch:c", "chunks").unwrap().as_array().unwrap().iter().map(|c| c.as_str().unwrap().to_string()).collect::<String>();
+    let all = seat.cell("http::Fetch:c", "chunks").unwrap().as_array().unwrap().iter().map(|c| c.as_str().unwrap().to_string()).collect::<String>();
     assert_eq!(all, "key is ***");
-    assert_eq!(cell(&r, "http::Fetch:c", "body"), Some(json!("key is ***")));
+    assert_eq!(seat.cell("http::Fetch:c", "body"), Some(json!("key is ***")));
 }
 
 #[test]
