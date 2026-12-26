@@ -5,7 +5,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 STUB_GAG = "class Gag:\n    active = False\n    def __init__(self, g): pass\n    def poke(self, tm): return False\n    def tick(self, tm): pass\n    def overlay(self, g, tm): return g\n    def inflate(self, rows): return rows\n"
 STUB_SITE = "import os\n_l = os.listdir\ndef listdir(p='.'):\n    try: return _l(p)\n    except OSError: return []\nos.listdir = listdir\n"   # the sensors' folders are not there on a test machine: nothing in them
 
-def run_player(accel, seconds=6.0):
+def run_player(accel, seconds=6.0, mood=None):
     d = tempfile.mkdtemp(); stub = os.path.join(d, 'stub'); os.makedirs(stub)
     open(os.path.join(stub, 'gag.py'), 'w').write(STUB_GAG); open(os.path.join(stub, 'sitecustomize.py'), 'w').write(STUB_SITE)
     tty, rot, acc = os.path.join(d, 'tty'), os.path.join(d, 'rot'), os.path.join(d, 'accel')
@@ -19,6 +19,7 @@ def run_player(accel, seconds=6.0):
     import json; json.dump(faces, open(os.path.join(d, 'face', 'faces2.json'), 'w'))
     for n in ('characters.json',): 
         import shutil; shutil.copy(os.path.join(HERE, n), os.path.join(d, 'face', n))
+    if mood is not None: import json; open(os.path.join(d, 'in', 'mood.json'), 'w').write(json.dumps(dict(mood, at=time.time())))
     p = subprocess.Popen([sys.executable, os.path.join(HERE, 'live_player.py')], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=d)
     time.sleep(seconds); p.kill(); out = p.communicate()[0]
     return open(tty, errors='replace').read(), open(rot).read(), out
@@ -32,5 +33,15 @@ class Start(unittest.TestCase):
     def test_a_tilted_device_is_drawn_the_same(self):
         tty, rot, out = run_player('9.0 0.5 0')
         self.assertIn('\033[2J', tty); self.assertTrue(len(tty) > 5000, out[-600:])
+
+class Paused(unittest.TestCase):
+    """the seat's pause arrives in mood.json (docs/console-face.md 5f): the player turns its back and says so in its log, once"""
+    MOOD = {'word': 'neutral', 'weights': {}, 'dials': {}}
+    def test_a_mood_file_that_says_paused_turns_the_player_away(self):
+        tty, rot, out = run_player('0 0 9.8', 8.0, dict(self.MOOD, paused=True))
+        self.assertEqual(out.count('paused\n'), 1, 'the player says it once: ' + out[-600:])
+    def test_a_mood_file_that_says_running_does_not(self):
+        tty, rot, out = run_player('0 0 9.8', 8.0, dict(self.MOOD, paused=False))
+        self.assertNotIn('paused', out, out[-600:])
 
 if __name__ == '__main__': unittest.main()

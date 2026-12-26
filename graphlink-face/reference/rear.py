@@ -1,8 +1,8 @@
-# The head from behind (docs/console-face.md 5f, 5i): the turn away and back (a squash in x through the centre line), the muted head and Butters' eating turn drawn as THE HEAD ALONE seen from behind: the same silhouette, ears, shading and hair
+# The head from behind (docs/console-face.md 5f, 5i): the turn away and back (a squash in x through the centre line), the paused head and Butters' eating turn drawn as THE HEAD ALONE seen from behind: the same silhouette, ears, shading and hair
 # parts with the face taken off, nothing below it (no rump, tail, feet or bottom). Every number is a PROPOSAL, not approved.
 import math
 import faceparam as P
-MUTE_TURN_S = 0.8                    # proposal: s, the turn to the back when the microphone is muted (and back when it listens)
+BACK_TURN_S = 0.8                    # proposal: s, the turn to the back when the seat is paused (and back when it runs)
 BOB_ROWS = 1                         # proposal: rows, how far Butters' head from behind goes down at the bottom of a chomp
 def squash(rs, w):
     """the rows squashed in x about the centre line to the share w (0..1): the turn away / back"""
@@ -15,9 +15,9 @@ def squash(rs, w):
             sx = int(round((x - c) / w + c)); row.append(r[sx] if 0 <= sx < W else ' ')
         out.append(''.join(row))
     return out
-def mute_turn(p, muted, dt):
-    """the turn 0 (facing us) .. 1 (the back) one step on: toward the back while the microphone is muted, toward us when it listens, MUTE_TURN_S for the whole way"""
-    return min(1.0, p + dt / MUTE_TURN_S) if muted else max(0.0, p - dt / MUTE_TURN_S)
+def back_turn(p, paused, dt):
+    """the turn 0 (facing us) .. 1 (the back) one step on: toward the back while the seat is paused, toward us when it runs, BACK_TURN_S for the whole way"""
+    return min(1.0, p + dt / BACK_TURN_S) if paused else max(0.0, p - dt / BACK_TURN_S)
 def turn_rows(p, front, back):
     """the picture at turn p: the front squashing to a line (p to 0.5), then the back widening from it"""
     if p <= 0.0: return front

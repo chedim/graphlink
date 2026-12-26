@@ -5,6 +5,7 @@ KEYBOARDS = ('AT Translated Set 2 keyboard', 'Ideapad extra buttons', 'Legion-Co
 STEP = 5            # proposal: % per key press
 BAR_S = 2.0         # proposal: s the bar stays after a key
 BAR_W = 20          # proposal: cells of the bar
+VOLUME_DIM_BELOW = 20   # proposal: percent, the volume at or below which the whole screen is drawn in the faint step (docs/console-face.md 5w)
 BAR_ROW = 2         # proposal: the row of the bar (under the status bar)
 CARD = '1'          # proposal: the sound card (the speech peer plays on plughw:1,0); the player takes FACE_MIXER_CARD over it
 CONTROL = 'Master'  # proposal: the mixer control
@@ -65,3 +66,10 @@ class Privacy:
             self.pend = True; return 'mute'
         if prev == 0 and (mic_muted or self.pend): self.pend = False; return 'unmute'
         return None
+
+def dim(level, dark):
+    """whether the screen is drawn in the faint step: the light sensor says dark OR the volume (`Volume.level()`, None when unknown) is at or below VOLUME_DIM_BELOW: one step, the two are never stacked"""
+    return bool(dark) or (level is not None and level <= VOLUME_DIM_BELOW)
+def faint(sv):
+    """the style `sv` in the faint step: a blank stays blank, the amber accent (5) goes to the faint amber (7), a colour (100 and up) to its own faint (200 and up), the rest to style 1; never black, a drawn cell stays drawn"""
+    return 7 if sv == 5 else (200 + sv % 100 if sv >= 100 else (1 if sv else 0))

@@ -50,6 +50,23 @@ class Bar(unittest.TestCase):
         v = volume.Volume(Fake(0)); v.key(volume.KEY_VOLUMEDOWN, 1.0); g = self.grid(); volume.draw(*g, COLS, ROWS, v, 1.1)
         txt = ''.join(g[0][volume.BAR_ROW]); self.assertIn('(x)', txt); self.assertNotIn('#', txt)
 
+class Dim(unittest.TestCase):
+    """a low volume dims the whole screen, never to black (docs/console-face.md 5w): one faint step, combined with the light sensor's by OR, never stacked"""
+    def test_the_screen_is_dim_at_or_below_the_proposed_level_and_normal_above_it(self):
+        self.assertTrue(volume.dim(0, False)); self.assertTrue(volume.dim(volume.VOLUME_DIM_BELOW, False))
+        self.assertFalse(volume.dim(volume.VOLUME_DIM_BELOW + 1, False)); self.assertFalse(volume.dim(100, False))
+    def test_the_light_sensors_dark_and_the_volume_make_one_step_not_two(self):
+        self.assertTrue(volume.dim(100, True), 'a dark room at full volume is dim'); self.assertTrue(volume.dim(0, True)); self.assertIs(volume.dim(0, True), True, 'one step: a bool, not a sum')
+        self.assertFalse(volume.dim(100, False))
+    def test_an_unknown_volume_dims_nothing(self):
+        self.assertFalse(volume.dim(None, False)); self.assertTrue(volume.dim(None, True), 'the light sensor still decides')
+    def test_the_faint_step_is_never_black_and_every_drawn_cell_stays_drawn(self):
+        for sv in list(range(1, 10)) + [100 + c for c in range(16)]:
+            f = volume.faint(sv); self.assertNotEqual(f, 0, 'style %d is not blanked' % sv)
+            if sv >= 100: self.assertEqual(f, 200 + sv % 100, 'a colour stays its colour, faint')
+        self.assertEqual(volume.faint(0), 0, 'a blank cell stays blank'); self.assertEqual(volume.faint(5), 7, 'the amber accent goes to the faint amber')
+        self.assertNotIn(0, [volume.faint(sv) for sv in range(1, 10)])
+
 class Privacy(unittest.TestCase):
     def test_the_descent_to_zero_mutes_once_while_the_mic_listens(self):
         p = volume.Privacy()

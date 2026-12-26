@@ -263,7 +263,7 @@ POSES = {
     'amused': (.65, .3, -.2, .9, .35, 'glance', 1.2),
 }
 MOOD = {'tgt': None, 'on': False, 'read': -9.0, 't': 0.0, 'cur': None, 'lh': 0.0, 'lv': 0.0, 'gl': (0.0, 0.0), 'gnext': 0.0, 'nextblink': 0.0, 'bstart': -9.0,
-        'pose': None, 'rows': None, 'label': '', 'changed': True, 'rgb': None, 'sent': None, 'csent': 0.0, 'fault': False, 'fr': {}, 'pace': 1.0}
+        'pose': None, 'rows': None, 'label': '', 'changed': True, 'rgb': None, 'sent': None, 'csent': 0.0, 'fault': False, 'paused': False, 'fr': {}, 'pace': 1.0}
 
 # ---------- touch: the eyes follow a finger, a tap startles; every number is a PROPOSAL, not approved
 TOUCH_GAZE_SPAN = 0.25   # proposal: a finger this share of the screen side away from the eyes turns them all the way (look = +-1)
@@ -324,7 +324,7 @@ def nose_rect():
 def nose_hit(u, v):
     r = nose_rect()
     return bool(r) and r[0] <= u <= r[2] and r[1] <= v <= r[3]
-MUTE_TURN = [0.0]; MUTE_T = [None]       # how far the head has turned its back for a muted microphone: 0 facing us .. 1 the back (rear.mute_turn)
+BACK_TURN = [0.0]; BACK_T = [None]       # how far the head has turned its back for a paused seat: 0 facing us .. 1 the back (rear.back_turn)
 MIC_FILE = os.environ.get('FACE_MIC_FILE', IN + '/mic.json'); MIC = {'muted': True, 'pend': None}   # the mic button (docs/console-face.md 5f): what the seat says (face/mic.json), muted unless it is fresh and says otherwise
 def touch_tap(u, v):
     TOUCH['tap_t'] = time.monotonic(); TOUCH['tap_id'] += 1
@@ -530,10 +530,11 @@ def mood_read(tm):
         else: rgb = [MOOD_COOL[i] + (MOOD_WARM[i] - MOOD_COOL[i]) * tint for i in range(3)]
         s = MOOD_COL_MIN + (1 - MOOD_COL_MIN) * max(0.0, min(1.0, bright))
         MOOD['tgt'] = {'p': p, 'mode': POSES[top[0][0]][5], 'blink': blink, 'pace': pace, 'rgb': [c * s for c in rgb], 'word': word}
-        fa = bool(d.get('fault'))
+        fa = bool(d.get('fault')); pz = d.get('paused') is True        # (the seat's pause: the head turns its back)
     except Exception:
-        MOOD['tgt'] = None; fa = False
+        MOOD['tgt'] = None; fa = False; pz = False
     if fa != MOOD['fault']: MOOD['fault'] = fa
+    if pz != MOOD['paused']: MOOD['paused'] = pz; log('paused' if pz else 'running'); S['dirty'] = True
 def mood_look(mode, tm, pace):
     M = MOOD
     if mode in ('glance', 'fast'):
@@ -652,7 +653,7 @@ def quiet_s(tm):
 def bored_tick(tm):
     """a bored activity (bored.py) starts when the head has been quiet and nothing else owns the face, and ends at once when something does"""
     owned = bool(CUES.look(tm) or CUES.line(tm) or tm < POKE['until'] or POKE.get('cl') or GAG.active or BAT.state != 'fine' or os.path.exists(MUTE_FILE) or ROLL['line'] is not None)
-    BORED.tick(tm, quiet_s(tm), owned, time.localtime().tm_hour, back=MUTE_TURN[0] > 0.0)
+    BORED.tick(tm, quiet_s(tm), owned, time.localtime().tm_hour, back=BACK_TURN[0] > 0.0)
 def bat_tick(tm):
     """the character's battery data (only `battery: "butters"` reacts), the battery read once a second (never when the character does not react), and the state machine"""
     B = BATS
@@ -678,7 +679,7 @@ def flip_tick(tm):
     FLIP.tick(tm)
 def bat_rows(pose, hq, sw, rq, tm):
     """the face, or while he turns away (a squash in x through the centre line) and while he eats, his back"""
-    p = max(BAT.turn, MUTE_TURN[0])                                   # his own turn to the bowl, or the turn of a muted microphone (rear.MUTE_TURN_S): the larger one shows
+    p = max(BAT.turn, BACK_TURN[0])                                   # his own turn to the bowl, or the turn of a paused seat (rear.BACK_TURN_S): the larger one shows
     if p <= 0.0:
         rows = mood_face_rows(pose, hq, sw, rq); w = CUE_SQ[0]
         return rear.squash(rows, w) if w < 0.99 else rows           # a cue's squash (5j)
@@ -716,8 +717,8 @@ def mood_tick(tm):
     q = lambda x, s: round(x / s) * s
     pose = (round(q(eyes, .04), 3), round(q(M['lh'], .1), 2), round(q(M['lv'], .1), 2), round(q(min(1.0, cur[1] + TOUCH_STARTLE * tg['k'] + ROLL_STARTLE * ROLL['fall']), .1), 2), round(q(cur[2], .1), 2), round(q(cur[3] * (1 - pk['flat']), .1), 2), round(q(cur[4] * (1 - pk['flat']), .08), 2), round(q(pk['cross'], .1), 2))
     hq = head_tick(tm); sw = swing_tick(tm); rq = ROLL['hq']
-    mdt = min(0.25, tm - MUTE_T[0]) if MUTE_T[0] else PERIOD; MUTE_T[0] = tm; MUTE_TURN[0] = rear.mute_turn(MUTE_TURN[0], MIC['muted'], mdt)
-    bat_tick(tm); bl = BAT.look(tm); bk = (BAT.key(tm), FLIP.key(), round(MUTE_TURN[0] * 20), BORED.prop(tm))
+    mdt = min(0.25, tm - BACK_T[0]) if BACK_T[0] else PERIOD; BACK_T[0] = tm; BACK_TURN[0] = rear.back_turn(BACK_TURN[0], MOOD['paused'], mdt)
+    bat_tick(tm); bl = BAT.look(tm); bk = (BAT.key(tm), FLIP.key(), round(BACK_TURN[0] * 20), BORED.prop(tm))
     if bl:                                                         # complaining: the eye squints, the mouth opens, the head shakes
         pose = (round(pose[0] * bl['eyes'], 3),) + pose[1:6] + (max(pose[6], bl['mopen']),) + pose[7:]; st = headrender.ANGLE_STEP; hq = (round((HEAD['yaw'] + bl['shake']) / st) * st, hq[1])
     cl = CUES.look(tm) or BORED.look(tm); CUE_SQ[0] = cl.get('squash', 1.0) if cl else 1.0; ck = None
@@ -861,7 +862,7 @@ SG = {}
 def sg(sv, dark):
     k = (sv, dark); v = SG.get(k)
     if v is None:
-        if dark: sv = 7 if sv == 5 else (200 + sv % 100 if sv >= 100 else (1 if sv else 0))
+        if dark: sv = volume.faint(sv)
         v = SG[k] = sgr(sv)
     return v
 TFD = [None]
@@ -1231,7 +1232,9 @@ while True:
         except Exception: ns = ''
         if ns != sub: sub = ns; S['dirty'] = True
     if S['faces'] is not None:
-        S['dark'] = dark; tc += 1; t0 = time.monotonic()
+        dd = volume.dim(VOL.level(), dark)                       # the faint step: the room is dark OR the volume is low, one step (docs/console-face.md 5w)
+        if dd != S['dark']: PREV[0] = None; S['dirty'] = True
+        S['dark'] = dd; tc += 1; t0 = time.monotonic()
         par_tick(tm); roll_tick(tm)
         if poke_tick(tm): S['dirty'] = True
         tt = toast_tick(tm); ap = act_tick(tm)

@@ -1,5 +1,5 @@
-# The muted head turns its back (docs/console-face.md 5f "The muted head turns its back"): every character is drawn from behind while the microphone is muted, turning round in MUTE_TURN_S, and faces us when it listens.
-# Run: python3 test_rear_mute.py (from this folder)
+# The paused seat turns its back (docs/console-face.md 5f "The paused seat turns its back"): every character is drawn from behind while the seat is paused, turning round in BACK_TURN_S, and faces us when it runs. A muted microphone does not turn it.
+# Run: python3 test_rear_back.py (from this folder)
 import json, unittest
 import faceparam, headrender, rear
 
@@ -50,14 +50,19 @@ class RearMute(unittest.TestCase):
         f, front = built('baby'); a = rear.head_back(f); self.assertEqual(a, rear.head_back(f)); self.assertEqual(headrender.Head3D(f).render(POSE), front)
 
     def test_the_turn_runs_in_the_named_time_to_the_back_and_home(self):
-        p = 0.0; dt = rear.MUTE_TURN_S / 20; seen = []
-        for k in range(30): p = rear.mute_turn(p, True, dt); seen.append(p)
-        self.assertAlmostEqual(seen[19], 1.0, 6, 'muted: the back after MUTE_TURN_S'); self.assertEqual(seen[-1], 1.0, 'and it stays')
+        p = 0.0; dt = rear.BACK_TURN_S / 20; seen = []
+        for k in range(30): p = rear.back_turn(p, True, dt); seen.append(p)
+        self.assertAlmostEqual(seen[19], 1.0, 6, 'paused: the back after BACK_TURN_S'); self.assertEqual(seen[-1], 1.0, 'and it stays')
         self.assertTrue(all(b >= a for a, b in zip(seen, seen[1:])), 'steadily')
         self.assertAlmostEqual(seen[9], 0.5, 6)
-        for k in range(30): p = rear.mute_turn(p, False, dt); seen.append(p)
-        self.assertEqual(seen[-1], 0.0, 'listening: facing us again'); self.assertEqual(rear.mute_turn(0.0, False, dt), 0.0)
-        self.assertGreater(rear.mute_turn(0.5, True, dt), 0.5); self.assertLess(rear.mute_turn(0.5, False, dt), 0.5, 'a turn can reverse half way')
+        for k in range(30): p = rear.back_turn(p, False, dt); seen.append(p)
+        self.assertEqual(seen[-1], 0.0, 'running: facing us again'); self.assertEqual(rear.back_turn(0.0, False, dt), 0.0)
+        self.assertGreater(rear.back_turn(0.5, True, dt), 0.5); self.assertLess(rear.back_turn(0.5, False, dt), 0.5, 'a turn can reverse half way')
+
+    def test_a_muted_microphone_does_not_turn_the_head_the_pause_does(self):
+        self.assertFalse(hasattr(rear, 'mute_turn') or hasattr(rear, 'MUTE_TURN_S'), 'the turn is not the microphone\'s any more')
+        self.assertEqual(rear.back_turn(0.0, False, 1.0), 0.0, 'a seat that runs stays facing us, whatever the microphone says')
+        self.assertEqual(rear.back_turn(0.0, True, 10.0), 1.0, 'a paused seat turns its back')
 
     def test_the_picture_turns_through_a_line(self):
         f, front = built('vulcan'); back = rear.head_back(f)
