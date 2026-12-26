@@ -25,7 +25,6 @@ impl LspBridge {
     pub fn new(peer: Peer, ns: &str, lsp: Lsp) -> LspBridge { LspBridge { peer, ns: ns.to_string(), lsp, warned: HashSet::new(), seen: HashMap::new(), drafts: HashMap::new() } }
 
     pub fn tick(&mut self, now: f64) -> Result<(), String> {
-        let seen = self.peer.before();
         let events = self.peer.poll()?;
         for e in &events {
             if let Event::Op(Op::Wr { wid, id, prop, value }) = e {
@@ -34,7 +33,7 @@ impl LspBridge {
             }
         }
         if self.peer.is_open() { self.sync(now); }
-        if let Err(e) = self.peer.after(seen) { self.warn("reclaim", &format!("reclaiming slots: {e}")); }
+        if let Err(e) = self.peer.drive() { eprintln!("graphlink-lsp: {e}"); }
         Ok(())
     }
 

@@ -15,7 +15,7 @@ fn tmp(tag: &str) -> std::path::PathBuf {
     d.canonicalize().unwrap()
 }
 fn cfg(dir: &std::path::Path, bin: Option<&str>, max_docs: usize) -> Config {
-    Config { servers: bin.map(|b| vec![ServerCfg { name: "pyright".into(), exts: vec!["py".into()], argv: vec![b.to_string(), "--stdio".to_string()] }]).unwrap_or_default(), root: Some(dir.to_path_buf()), max_docs, val_cap: 4096 }
+    Config { servers: bin.map(|b| vec![ServerCfg { name: "pyright".into(), exts: vec!["py".into()], argv: vec![b.to_string(), "--stdio".to_string()] }]).unwrap_or_default(), root: Some(dir.to_path_buf()), max_docs }
 }
 fn node(nodes: &[graphlink_os::observe::Node], eid: &str) -> Option<serde_json::Map<String, J>> {
     nodes.iter().find(|n| n.eid == eid).map(|n| n.props.iter().cloned().collect())
@@ -111,7 +111,7 @@ fn a_program_that_is_not_there_is_a_server_in_the_state_absent_and_its_docs_say_
     let dir = tmp("abs");
     let path = dir.join("m.py");
     std::fs::write(&path, "x = 1\n").unwrap();
-    let mut lsp = Lsp::new(Config { servers: vec![ServerCfg { name: "ghost".into(), exts: vec!["py".into()], argv: vec!["/no/such/program".into()] }], root: Some(dir.clone()), max_docs: 4, val_cap: 4096 }, "lsp");
+    let mut lsp = Lsp::new(Config { servers: vec![ServerCfg { name: "ghost".into(), exts: vec!["py".into()], argv: vec!["/no/such/program".into()] }], root: Some(dir.clone()), max_docs: 4 }, "lsp");
     lsp.watch(path.to_str().unwrap()).unwrap();
     let nodes = lsp.tick(1.0);
     let sv = node(&nodes, "lsp::Server:ghost").expect("the server has a node");

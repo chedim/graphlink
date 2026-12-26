@@ -15,8 +15,6 @@ pub struct Config {
     pub servers: Vec<ServerCfg>,
     pub root: Option<PathBuf>,
     pub max_docs: usize,
-    /// the value size of the peer's regions: a list longer than fits is cut at its end (`truncated`)
-    pub val_cap: usize,
 }
 
 struct Doc {
@@ -73,14 +71,6 @@ fn diagnostic(d: &J) -> J {
     let ((l, c), (el, ec)) = (position(&d["range"]["start"]), position(&d["range"]["end"]));
     let severity = match d["severity"].as_u64() { Some(1) => "error", Some(2) => "warning", Some(3) => "info", Some(4) => "hint", _ => "error" };
     json!({"line": l, "col": c, "end_line": el, "end_col": ec, "severity": severity, "message": d["message"], "code": d["code"], "source": d["source"]})
-}
-
-/// Cuts a list at its end until it fits the value size; whether it was cut.
-fn fit(list: &mut Vec<J>, cap: usize) -> bool {
-    let limit = cap.saturating_sub(256);
-    let mut cut = false;
-    while !list.is_empty() && serde_json::to_string(&*list).map(|s| s.len()).unwrap_or(0) > limit { list.pop(); cut = true; }
-    cut
 }
 
 impl Lsp {
@@ -226,15 +216,14 @@ impl Lsp {
             nodes.push(Node::new(format!("{}::Server:{}", self.ns, c.name)).set("exts", c.exts.clone()).set("command", c.argv.join(" ")).set("state", state).set("error", error).meta("lsp", now));
         }
         for (path, doc) in &self.docs {
-            let (mut diags, mut syms) = (doc.diagnostics.clone().unwrap_or_default(), doc.symbols.clone().unwrap_or_default());
-            let truncated = fit(&mut diags, self.cfg.val_cap) | fit(&mut syms, self.cfg.val_cap);
+            let (diags, syms) = (doc.diagnostics.clone().unwrap_or_default(), doc.symbols.clone().unwrap_or_default());
             // not on this machine: the answer is final (there is no server to wait for)
             let absent = doc.server.as_ref().and_then(|n| if self.servers.get(n).is_none() { self.failed.get(n).map(|_| n.clone()) } else { None });
             let error = match &absent { Some(n) => Some(format!("the language server {n} is not on this machine: {}", self.failed[n])), None => doc.error.clone() };
             let exited = doc.server.as_ref().and_then(|n| self.servers.get(n)).map_or(false, |s| s.state == State::Exited);
             let ready = absent.is_some() || (!exited && doc.symbols.is_some() && doc.diagnostics.is_some());
             nodes.push(Node::new(format!("{}::Doc:{}", self.ns, path)).set("path", path.as_str()).set("server", doc.server.clone()).set("version", doc.version)
-                .set("diagnostics", J::Array(diags)).set("symbols", J::Array(syms)).set("ready", ready).set("truncated", truncated).set("error", error).meta("lsp", now));
+                .set("diagnostics", J::Array(diags)).set("symbols", J::Array(syms)).set("ready", ready).set("error", error).meta("lsp", now));
         }
         nodes
     }
