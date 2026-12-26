@@ -5,6 +5,8 @@
 #![cfg(unix)]
 
 pub mod cells;
+pub mod peer;
+pub mod testing;
 pub mod v2;
 
 use std::ffi::CString;

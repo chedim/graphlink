@@ -21,11 +21,10 @@ fn rig(tag: &str) -> (FakeSeat, Bridge) {
 
 fn wait(seat: &mut FakeSeat, b: &mut Bridge, eid: &str, prop: &str, want: J) -> J {
     let end = Instant::now() + Duration::from_secs(8);
-    let r = seat.reader();
     loop {
         b.tick(1_000.0).unwrap(); seat.pump();
-        if let Some(v) = cell(&r, eid, prop) { if v == want { return v; } }
-        assert!(Instant::now() < end, "{eid}.{prop} never became {want:?}: {:?}", cell(&r, eid, prop));
+        if let Some(v) = seat.cell(eid, prop) { if v == want { return v; } }
+        assert!(Instant::now() < end, "{eid}.{prop} never became {want:?}: {:?}", seat.cell(eid, prop));
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -40,8 +39,8 @@ fn a_process_runs_while_it_is_a_member_of_the_running_processes() {
     seat.write("w2", "os::Processes:running", "members", json!(["e"]));
     wait(&mut seat, &mut b, "os::Process:e", "output", json!("hi\n"));
     wait(&mut seat, &mut b, "os::Process:e", "status", json!("exited"));
-    assert_eq!(cell(&seat.reader(), "os::Process:e", "rc"), Some(json!(0)));
-    assert_eq!(cell(&seat.reader(), "os::Process:e", "running"), Some(json!(false)));
+    assert_eq!(seat.cell("os::Process:e", "rc"), Some(json!(0)));
+    assert_eq!(seat.cell("os::Process:e", "running"), Some(json!(false)));
 
     // removed from the collection: stopped, and still readable
     seat.write("w3", "os::Process:s", "", json!({"props": json!({"argv":["/bin/sleep","30"]})}));
@@ -69,7 +68,7 @@ fn a_signal_and_an_input_are_entities_attached_to_the_process() {
     seat.write("w5", "os::Process:c", "stop", json!({"id":"x"}));
     seat.write("w6", "os::Process:c", "signal", json!({"id":"x"}));
     for _ in 0..10 { b.tick(1_000.0).unwrap(); seat.pump(); }
-    assert!(cell(&seat.reader(), "os::Process:c", "stop_result").is_none() && cell(&seat.reader(), "os::Process:c", "signal_result").is_none());
+    assert!(seat.cell("os::Process:c", "stop_result").is_none() && seat.cell("os::Process:c", "signal_result").is_none());
 }
 
 #[test]
@@ -78,7 +77,7 @@ fn a_string_shell_line_is_refused() {
     seat.write("w1", "os::Process:x", "", json!({"props": json!({"id":"1","cmd":"echo hi"})}));
     // the refusal goes back as a Res; the seat's pump records it, and no Process node is born
     for _ in 0..10 { b.tick(1_000.0).unwrap(); seat.pump(); }
-    assert!(cell(&seat.reader(), "os::Process:x", "status").is_none(), "a shell string spawns nothing");
+    assert!(seat.cell("os::Process:x", "status").is_none(), "a shell string spawns nothing");
 }
 
 /// The peer says what it is (#1143): `<ns>::About:main` has a one-line `doc` and a help `text`; the text names how a program is run (creating `<ns>::Process:<key>` with an `argv` list and attaching its key to `<ns>::Processes:running`; there is no shell)
@@ -87,9 +86,8 @@ fn a_string_shell_line_is_refused() {
 fn the_peer_writes_its_own_doc_and_help_on_its_about_entity() {
     let (mut seat, mut b) = rig("about");
     for _ in 0..10 { b.tick(1_000.0).unwrap(); seat.pump(); }
-    let r = seat.reader();
-    let doc = cell(&r, "os::About:main", "doc").expect("the peer publishes its doc");
-    let text = cell(&r, "os::About:main", "text").expect("and its help text");
+    let doc = seat.cell("os::About:main", "doc").expect("the peer publishes its doc");
+    let text = seat.cell("os::About:main", "text").expect("and its help text");
     assert!(doc.as_str().map_or(false, |d| !d.is_empty() && d.len() < 200), "one short line: {doc}");
     let t = text.as_str().unwrap_or("");
     for want in ["os::Process:", "os::Processes:running", "members", "argv", "output", "rc", "status", "no shell"] { assert!(t.contains(want), "the help names {want:?}: {t}"); }
@@ -160,7 +158,7 @@ fn the_running_list_is_what_the_machine_runs_managed_and_observed() {
     seat.write("w1", "os::Process:m", "", json!({"props": json!({"argv":["/bin/sleep","30"]})}));
     seat.write("w2", "os::Processes:running", "members", json!(["m", "100@5", "200@6"]));
     wait(&mut seat, &mut b, "os::Process:m", "status", json!("running"));
-    let pid = cell(&seat.reader(), "os::Process:m", "pid").and_then(|p| p.as_u64()).unwrap();
+    let pid = seat.cell("os::Process:m", "pid").and_then(|p| p.as_u64()).unwrap();
     host.lock().unwrap().push(format!("{pid}@7"));   // the host sees the managed program too
     host.lock().unwrap().retain(|k| k != "200@6");   // and 200 ended
     wait(&mut seat, &mut b, "os::Processes:running", "members", json!(["m", "100@5"]));

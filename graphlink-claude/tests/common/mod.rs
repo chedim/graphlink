@@ -3,17 +3,11 @@
 #![allow(dead_code)]
 use graphlink_claude::handler::{Auth, Config, Handler};
 use graphlink_claude::peer::Peer;
-use graphlink_core::frame::V2;
-use graphlink_core::link::{Event, Link, Me};
-use graphlink_core::transport::Transport;
-use graphlink_shm::v2::{Side, V2Params};
-use graphlink_shm::{remove_region, Shm};
+use graphlink_core::link::Event;
 use serde_json::{json, Value as J};
 use std::time::{Duration, Instant};
 
-pub const PARAMS: V2Params = V2Params { queue_bytes: 1 << 20, window: 64, stall_s: 60.0, reassembly_bytes: 1 << 20 };
-/// the four numbers as the peer's command line takes them
-pub const V2ARGS: [&str; 8] = ["--queue-bytes", "1048576", "--window", "64", "--stall-s", "60", "--reassembly-bytes", "1048576"];
+pub use graphlink_shm::testing::V2ARGS;
 pub const KEY: &str = "sk-test-SECRET-123";
 pub fn fake_claude() -> String { concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_claude.py").to_string() }
 pub fn log_dir() -> String { std::env::var("FAKE_CLAUDE_DIR").unwrap() }
@@ -45,42 +39,19 @@ pub fn config(auth: Auth) -> Config {
     Config { ns: "claude".into(), claude_bin: fake_claude(), model: "sonnet".into(), auth, term_wait: Duration::from_secs(5), exe: env!("CARGO_BIN_EXE_graphlink-claude").into(), chunk_bytes: 4093 }
 }
 
-pub struct FakeSeat { pub name: String, pub ctl: Shm, pub link: Link, pub side: Side }
+/// the shared v2 fake seat, with the helpers this peer's tests write requests with
+pub struct FakeSeat(pub graphlink_shm::testing::FakeSeat);
+impl std::ops::Deref for FakeSeat { type Target = graphlink_shm::testing::FakeSeat; fn deref(&self) -> &Self::Target { &self.0 } }
+impl std::ops::DerefMut for FakeSeat { fn deref_mut(&mut self) -> &mut Self::Target { &mut self.0 } }
 
 impl FakeSeat {
-    pub fn start(tag: &str) -> FakeSeat {
-        let name = format!("gc{}{}", std::process::id() % 100000, tag);
-        let _ = remove_region(&format!("/gl-{name}-ctl"));
-        let mut ctl = Shm::create(format!("/gl-{name}-ctl"), 65536).expect("rings");
-        let mut link = Link::new(Me { ns: "membrane".into(), build: "fake seat".into(), epoch: 1.0, support: vec![V2], initiator: true });
-        ctl.send(&link.open()).unwrap();
-        let side = Side::new(PARAMS, ctl.frame_limit(), V2, 0.0);
-        FakeSeat { name, ctl, link, side }
-    }
-    pub fn peer(&self) -> Peer { Peer::attach(&self.name, "claude", PARAMS).expect("peer attaches") }
-    /// the seat's turn: take what the peer sent (its exports into the seat's replica), answer the link, send what changed; returns the events
-    pub fn step(&mut self) -> Vec<Event> {
-        let mut seen = Vec::new();
-        while let Some(f) = self.ctl.recv().unwrap() {
-            let (events, reply) = self.link.receive(f);
-            if let Some(r) = reply { self.ctl.send(&r).unwrap(); }
-            for e in &events { if let Event::Op(op) = e { self.side.on_op(op); } }
-            seen.extend(events);
-        }
-        if self.link.is_open() { self.side.drive_now(&mut self.ctl, &mut self.link, !seen.is_empty()).unwrap(); }
-        seen
-    }
+    pub fn start(tag: &str) -> FakeSeat { FakeSeat(graphlink_shm::testing::FakeSeat::start("gc", tag)) }
+    pub fn peer(&self) -> Peer { self.0.peer("claude") }
     pub fn run(&mut self, peer: &mut Peer) -> Vec<Event> {
         let mut seen = Vec::new();
-        for _ in 0..20 { peer.poll().unwrap(); seen.extend(self.step()); }
+        for _ in 0..20 { peer.poll().unwrap(); seen.extend(self.0.step()); }
         seen
     }
-    /// the seat's link answers whatever the peer sent, once
-    pub fn pump(&mut self) { self.step(); }
-    pub fn put(&mut self, eid: &str, prop: &str, value: J) { self.side.publish(eid, prop, &value); }
-    pub fn retire(&mut self, eid: &str) { self.side.retire(eid); }
-    /// what the peer exports, as the seat's replica holds it
-    pub fn reader(&self) -> Reader<'_> { Reader(self) }
 
     // ---- the seat's chat request, as packs/chat_membrama.c1f writes it ----
     pub fn msg(&mut self, mid: &str, i: usize, role: &str, content: &str) {
@@ -113,11 +84,8 @@ impl FakeSeat {
         self.request(mid, 1, 2, tools.len());
     }
 }
-impl Drop for FakeSeat { fn drop(&mut self) { let _ = remove_region(&format!("/gl-{}-ctl", self.name)); } }
 
-/// the peer's exports as the seat sees them
-pub struct Reader<'a>(&'a FakeSeat);
-pub fn cell(r: &Reader, eid: &str, prop: &str) -> Option<J> { r.0.side.read(eid, prop) }
+pub use graphlink_shm::testing::{cell, Reader};
 
 pub struct Rig { pub seat: FakeSeat, pub peer: Peer, pub h: Handler }
 impl Rig {

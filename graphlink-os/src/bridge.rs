@@ -29,7 +29,6 @@ impl Bridge {
     /// One turn: take what the seat sent (an edit of the process graph; anything else is refused), reap/check the processes, and once the link is open make the cells
     /// say what the host says now.
     pub fn tick(&mut self, now: f64) -> Result<(), String> {
-        let seen = self.peer.before();
         let events = self.peer.poll()?;
         for e in &events {
             if let Event::Op(Op::Wr { wid, id, prop, value }) = e {
@@ -41,7 +40,7 @@ impl Bridge {
             self.jobs.reap(now);
             self.sync(now);
         }
-        if let Err(e) = self.peer.after(seen) { self.warn("reclaim", &format!("reclaiming slots: {e}")); }
+        self.peer.drive()?;
         Ok(())
     }
 
