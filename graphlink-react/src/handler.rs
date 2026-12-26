@@ -7,7 +7,7 @@ use crate::peer::Peer;
 use crate::runs::Runs;
 use crate::sh::{extract_sh, Sh};
 use crate::wire::{build_body, Msg, Stream};
-use graphlink_core::frame::Op;
+use graphlink_core::frame::{Op, Target};
 use graphlink_core::link::Event;
 use serde_json::{json, Value as J};
 use std::time::{Duration, Instant};
@@ -25,6 +25,16 @@ const BANNER_ID: &str = "Banner:admin:main";
 /// (a `<run>` block, a `<sh>` line) runs as a clifflet under `membrane::Cliff:<ns>:`, not as a `Fetch:`. (The model's own `Fetch:` tool is the same loss as the model's `File:`/`Command:`
 /// had this class been its own; the shell covers the common case.)
 const RECEIPTS: [&str; 7] = ["Command:", "File:", "Dir:", "SqlSource:", "SqlQuery:", "Channel:", "Cron:"];
+/// The subscriptions of the mind, each a prefix and the props it names (the seat publishes ONLY those as cells, and the feed shows only those): the chat's messages by the props the window needs
+/// and the owed check (a message is never retired, so every cell of it keeps its slot for ever), its own clifflets by the two cells it reads (they are retired once answered), the two the mind's
+/// name comes from (the setting a person writes and the seat's `seat_name` fact), its banner's `words` (the note it left for itself), and the ports' entities (their receipts wake it).
+pub fn subscriptions(ns: &str) -> Vec<(String, Option<Vec<String>>)> {
+    let names = |v: &[&str]| Some(v.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+    let mut s = vec![(format!("membrane::Cliff:{ns}:"), names(&["result", "error"])),
+         (NAME_ID.to_string(), names(&["value"])), (SEAT_ID.to_string(), names(&["seat_name"])), (BANNER_ID.to_string(), names(&["words"]))];
+    for p in RECEIPTS { s.push((p.to_string(), None)); }
+    s
+}
 /// The name a new seat starts with; while it is this, the mind asks the person to choose a real one.
 const DEFAULT_NAME: &str = "Bob";
 /// The reactor's own schedule (docs/messenger.md): it polls the authored feed every 5 s (0.2 Hz). A person's message does NOT wait for it -- the replica (a `val` the owner pushes) shows it within a tick and `begin` runs every tick, so a message is answered at once; a shell or `<run>` answer calls at once too.
@@ -185,6 +195,8 @@ impl Handler {
         let events = peer.poll()?;
         if !peer.is_open() { return Ok(events); }
         if !self.subscribed {
+            // what the mind follows of the authored feed (`changes`): the seat keeps these only to filter that feed; the graph itself reaches the mind as events
+            peer.send(subscriptions(&self.cfg.ns).into_iter().map(|(p, props)| Op::Sub { target: Target::Prefix(p), props, limit: None }).collect())?;
             peer.send(vec![Op::Signals { since: self.sig_acked as f64 }])?;   // subscribe to the signal channel (docs/signals.md)
             self.subscribed = true;
         }
