@@ -30,32 +30,87 @@ fn wait(seat: &mut FakeSeat, b: &mut Bridge, eid: &str, prop: &str, want: J) -> 
 }
 
 #[test]
-fn a_process_runs_while_it_is_a_member_of_the_running_processes() {
+fn a_process_created_with_its_props_runs_at_once_as_the_peers_child() {
     let (mut seat, mut b) = rig("pr1");
-    // created: only described
     seat.write("w1", "os::Process:e", "", json!({"props": json!({"argv":["/bin/echo","hi"]})}));
-    wait(&mut seat, &mut b, "os::Process:e", "status", json!("created"));
-    // attached: it runs
-    seat.write("w2", "os::Processes:running", "members", json!(["e"]));
     wait(&mut seat, &mut b, "os::Process:e", "output", json!("hi\n"));
     wait(&mut seat, &mut b, "os::Process:e", "status", json!("exited"));
     assert_eq!(seat.cell("os::Process:e", "rc"), Some(json!(0)));
     assert_eq!(seat.cell("os::Process:e", "running"), Some(json!(false)));
+    assert_eq!(seat.cell("os::Process:e", "parent"), Some(json!(me())), "the peer's own process, read back: the spawn made it");
 
-    // removed from the collection: stopped, and still readable
+    // a signal stops it (it is the program's child: the signal entity is the way); it stays readable
     seat.write("w3", "os::Process:s", "", json!({"props": json!({"argv":["/bin/sleep","30"]})}));
-    seat.write("w4", "os::Processes:running", "members", json!(["s"]));
     wait(&mut seat, &mut b, "os::Process:s", "status", json!("running"));
-    wait(&mut seat, &mut b, "os::Processes:running", "members", json!(["s"]));
-    seat.write("w5", "os::Processes:running", "members", json!([]));
-    wait(&mut seat, &mut b, "os::Process:s", "status", json!("stopped"));
+    wait(&mut seat, &mut b, "os::Processes:running", "members", json!(["s"]));   // derived from the children
+    seat.write("w5", "os::Process:s:signal:1", "signo", json!(9));
+    wait(&mut seat, &mut b, "os::Process:s", "running", json!(false));
+    wait(&mut seat, &mut b, "os::Processes:running", "members", json!([]));
+}
+
+/// The peer's own process entity, the parent of every program it starts (the rigs observe nothing, so it is its `pid` alone).
+fn me() -> String { format!("os::Process:{}", std::process::id()) }
+
+/// `parent` is a fact the spawn made, not a prop to write: any write of it is refused, creating or after.
+#[test]
+fn parent_is_read_only_the_spawn_made_it() {
+    let (mut seat, mut b) = rig("par-ro");
+    seat.write("w1", "os::Process:a", "", json!({"props": json!({"argv":["/bin/sleep","30"]})}));
+    wait(&mut seat, &mut b, "os::Process:a", "parent", json!(me()));
+    seat.write("w2", "os::Process:a", "parent", json!(""));
+    seat.write("w3", "os::Process:b", "", json!({"props": json!({"argv":["/bin/echo","x"], "parent": me()})}));
+    seat.write("w4", "os::Process:c", "parent", json!(me()));
+    for _ in 0..10 { b.tick(1_000.0).unwrap(); seat.pump(); }
+    for w in ["w2", "w3", "w4"] { assert!(matches!(refusal(&seat, w), Some(Some(why)) if why.contains("parent") && why.contains("read-only")), "{w}: {:?}", refusal(&seat, w)); }
+    assert_eq!(seat.cell("os::Process:a", "status"), Some(json!("running")), "a refused write changes nothing");
+    assert!(seat.cell("os::Process:b", "status").is_none() && seat.cell("os::Process:c", "status").is_none(), "and nothing was made");
+}
+
+/// Two Processes created at once both run (each is its own spawn: no shared list is written).
+#[test]
+fn two_processes_created_at_once_both_run() {
+    let (mut seat, mut b) = rig("par-two");
+    seat.write("w1", "os::Process:x", "", json!({"props": json!({"argv":["/bin/sleep","30"]})}));
+    seat.write("w2", "os::Process:y", "", json!({"props": json!({"argv":["/bin/sleep","30"]})}));
+    wait(&mut seat, &mut b, "os::Process:x", "status", json!("running"));
+    wait(&mut seat, &mut b, "os::Process:y", "status", json!("running"));
+    wait(&mut seat, &mut b, "os::Processes:running", "members", json!(["x", "y"]));
+    seat.write("w3", "os::Processes:running", "members", json!([]));   // cleanup, the compatibility route
+    wait(&mut seat, &mut b, "os::Process:x", "status", json!("stopped"));
+}
+
+/// A refused spawn makes nothing, and a Process whose props arrive one at a time starts when its `argv` does: what is written after it is refused (one-shot).
+#[test]
+fn a_failed_spawn_makes_nothing_and_argv_is_the_spawn_when_props_come_one_at_a_time() {
+    let (mut seat, mut b) = rig("par-slot");
+    seat.write("w1", "os::Process:d", "", json!({"props": json!({"argv":["/nonexistent/prog"]})}));
+    seat.write("w2", "os::Process:s", "cwd", json!("/"));
+    seat.write("w3", "os::Process:s", "argv", json!(["/bin/sh", "-c", "pwd"]));
+    seat.write("w4", "os::Process:s", "timeout_s", json!(5));
+    wait(&mut seat, &mut b, "os::Process:s", "output", json!("/\n"));
+    for _ in 0..10 { b.tick(1_000.0).unwrap(); seat.pump(); }
+    assert!(matches!(refusal(&seat, "w1"), Some(Some(_))));
+    assert!(seat.cell("os::Process:d", "status").is_none(), "nothing was made");
+    assert!(matches!(refusal(&seat, "w4"), Some(Some(why)) if why.contains("one-shot")), "{:?}", refusal(&seat, "w4"));
+}
+
+/// The compatibility route (#1143): writing the whole `members` list still stops what leaves it; it is a read-modify-write of one shared list, so a list written from a snapshot that lacks a process stops that process.
+#[test]
+fn the_members_write_still_stops_what_leaves_the_list() {
+    let (mut seat, mut b) = rig("par-members");
+    seat.write("w1", "os::Process:p", "", json!({"props": json!({"argv":["/bin/sleep","30"]})}));
+    seat.write("w2", "os::Process:q", "", json!({"props": json!({"argv":["/bin/sleep","30"]})}));
+    wait(&mut seat, &mut b, "os::Processes:running", "members", json!(["p", "q"]));
+    seat.write("w3", "os::Processes:running", "members", json!(["q"]));
+    wait(&mut seat, &mut b, "os::Process:p", "status", json!("stopped"));
+    seat.write("w4", "os::Processes:running", "members", json!([]));
+    wait(&mut seat, &mut b, "os::Process:q", "status", json!("stopped"));
 }
 
 #[test]
 fn a_signal_and_an_input_are_entities_attached_to_the_process() {
     let (mut seat, mut b) = rig("pr3");
     seat.write("w1", "os::Process:c", "", json!({"props": json!({"argv":["/bin/cat"]})}));
-    seat.write("w2", "os::Processes:running", "members", json!(["c"]));
     wait(&mut seat, &mut b, "os::Process:c", "status", json!("running"));
     seat.write("w3", "os::Process:c:stdin:1", "", json!({"props": json!({"text":"fed"})}));
     wait(&mut seat, &mut b, "os::Process:c:stdin:1", "delivered", json!(true));
@@ -90,18 +145,16 @@ fn the_peer_writes_its_own_doc_and_help_on_its_about_entity() {
     let text = seat.cell("os::About:main", "text").expect("and its help text");
     assert!(doc.as_str().map_or(false, |d| !d.is_empty() && d.len() < 200), "one short line: {doc}");
     let t = text.as_str().unwrap_or("");
-    for want in ["os::Process:", "os::Processes:running", "members", "argv", "output", "rc", "status", "no shell"] { assert!(t.contains(want), "the help names {want:?}: {t}"); }
+    for want in ["os::Process:", "os::Processes:running", "members", "STARTS", "argv", "output", "rc", "status", "no shell"] { assert!(t.contains(want), "the help names {want:?}: {t}"); }
 }
 
 #[test]
 fn a_process_and_its_acts_are_made_by_writing_their_props_one_at_a_time() {
     let (mut seat, mut b) = rig("pr-props");
-    // the props come one write each, `argv` in the middle: the Process exists once it has it, and the ones before and after are its spec
+    // the props come one write each: the ones before `argv` are its spec, and `argv` is the spawn
     seat.write("w1", "os::Process:p", "cwd", json!("/tmp"));
-    seat.write("w2", "os::Process:p", "argv", json!(["/bin/sh", "-c", "read l; echo got $l"]));
     seat.write("w3", "os::Process:p", "id", json!("k1"));
-    wait(&mut seat, &mut b, "os::Process:p", "status", json!("created"));
-    seat.write("w4", "os::Processes:running", "members", json!(["p"]));
+    seat.write("w2", "os::Process:p", "argv", json!(["/bin/sh", "-c", "read l; echo got $l"]));
     wait(&mut seat, &mut b, "os::Process:p", "status", json!("running"));
     // an act is made by its first prop: the line it feeds ends the program, whose output is there once it has ended
     seat.write("w5", "os::Process:p:stdin:1", "text", json!("hello"));
@@ -109,7 +162,6 @@ fn a_process_and_its_acts_are_made_by_writing_their_props_one_at_a_time() {
     wait(&mut seat, &mut b, "os::Process:p", "output", json!("got hello\n"));
     // a signal is an act too
     seat.write("w6", "os::Process:q", "argv", json!(["/bin/sleep", "30"]));
-    seat.write("w7", "os::Processes:running", "members", json!(["q"]));
     wait(&mut seat, &mut b, "os::Process:q", "status", json!("running"));
     seat.write("w8", "os::Process:q:signal:1", "signo", json!(15));
     wait(&mut seat, &mut b, "os::Process:q:signal:1", "delivered", json!(true));
@@ -119,7 +171,6 @@ fn a_process_and_its_acts_are_made_by_writing_their_props_one_at_a_time() {
 fn a_channel_through_the_link_is_input_reads_and_a_close_each_saying_what_the_program_said() {
     let (mut seat, mut b) = rig("pr-chan");
     seat.write("w1", "os::Process:sh", "", json!({"props": json!({"argv":["/bin/sh"]})}));
-    seat.write("w2", "os::Processes:running", "members", json!(["sh"]));
     wait(&mut seat, &mut b, "os::Process:sh", "status", json!("running"));
     // the shell keeps its state between the acts: a variable set by one is read by the next
     seat.write("w3", "os::Process:sh:stdin:1", "", json!({"props": json!({"text":"X=42; echo ready","until":"ready"})}));
@@ -183,4 +234,25 @@ fn a_stale_list_does_not_touch_what_the_host_runs_and_is_not_refused_for_what_en
     assert!(matches!(refusal(&seat, "w3"), Some(Some(why)) if why.contains("no Process nope")));
     seat.write("w4", "os::Processes:running", "members", json!([]));
     for _ in 0..5 { b.tick(1_000.0).unwrap(); seat.pump(); }
+}
+
+/// The relation is an entity reference too (#1143): an observed process whose parent is in the observed set says `parent` (the id of that Process entity) beside the numeric `ppid`; one whose parent is not observed has none.
+struct Tree;
+impl Source for Tree {
+    fn observe(&mut self, ns: &str, now: f64, out: &mut Vec<Node>) {
+        out.push(Node::new(format!("{ns}::Process:1@5")).set("pid", 1u32).set("ppid", 0u32).meta("os:fake", now));
+        out.push(Node::new(format!("{ns}::Process:50@6")).set("pid", 50u32).set("ppid", 1u32).meta("os:fake", now));
+        out.push(Node::new(format!("{ns}::Process:60@7")).set("pid", 60u32).set("ppid", 999u32).meta("os:fake", now));
+    }
+}
+#[test]
+fn an_observed_process_names_its_parent_as_an_entity() {
+    let mut seat = FakeSeat::start("par-obs");
+    let peer = seat.peer();
+    let mut b = Bridge::new(peer, NS, vec![Box::new(Tree)], Jobs::new());
+    for _ in 0..30 { b.tick(1_000.0).unwrap(); seat.pump(); }
+    assert_eq!(seat.cell("os::Process:50@6", "parent"), Some(json!("os::Process:1@5")));
+    assert_eq!(seat.cell("os::Process:50@6", "ppid"), Some(json!(1)), "the number stays");
+    assert!(seat.cell("os::Process:60@7", "parent").is_none(), "its parent is not observed: no reference");
+    assert!(seat.cell("os::Process:1@5", "parent").is_none());
 }

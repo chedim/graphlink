@@ -19,9 +19,9 @@ Everything is `<ns>::<Class>:<key>`, one entity per observed thing, one cell per
 | `Memory` | `main` | `total_bytes`, `free_bytes`, `used_bytes`, `swap_total_bytes`, `swap_free_bytes` |
 | `Mount` | the mount point, made id-safe (`/Volumes/Data` → `_Volumes_Data`) | `mount_point`, `device`, `fs_type`, `read_only`, `total_bytes`, `free_bytes` |
 | `Net` | the interface name | `name`, `up`, `loopback`, `addr` (a list) |
-| `Process` | `pid@start` (the start time in seconds since the epoch) | `pid`, `ppid`, `uid`, `name`, `comm`, `start_time` (macOS: libproc; Linux: `/proc/<pid>/stat` and `status`, the same props) |
+| `Process` | `pid@start` (the start time in seconds since the epoch) | `pid`, `ppid`, `parent` (the id of the parent's Process entity, when observed too), `uid`, `name`, `comm`, `start_time` (macOS: libproc; Linux: `/proc/<pid>/stat` and `status`, the same props) |
 | `Processes` | `all` | `count`, `capped`, `max` |
-| `Processes` | `running` | `members`: the keys of the programs this peer started plus the observed `pid@start` keys (writable: `graphlink-os/README.md`) |
+| `Processes` | `running` | `members`: derived, the keys of the programs this peer started plus the observed `pid@start` keys; a program is started by writing its own `Process.parent` (this peer's process entity); a write of `members` stays as the compatibility route (`graphlink-os/README.md`) |
 | `Source` | one per source (`host`, `cpu`, `memory`, `mounts`, `net`, `processes`) | `ok`, and `error` when it failed |
 
 **Stable identities.** A thing's key is chosen so the seat can tell "the same thing" from "a new one": a mount by its mount point, an interface by its name, a

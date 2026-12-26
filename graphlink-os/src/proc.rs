@@ -1,5 +1,5 @@
 //! The Process component: the OS peer's graph of programs (docs/entity-api.md). A `Process:<key>` entity DESCRIBES a program (argv, never a shell); creating it runs nothing.
-//! The program runs while it is a member of the collection `Processes:running` (the peer's reconcile: a key that enters `members` starts, one that leaves is SIGKILLed with its group).
+//! The program is the peer's child from its spawn (its read-only `parent`): `attach` starts it, `detach` SIGKILLs it with its group; `Processes:running.members` is derived, and a write of it goes through the same two (compatibility).
 //! A signal is an entity `Process:<key>:signal:<n>` and input is `Process:<key>:stdin:<n>`: created, they are delivered, and say `delivered` and `result` on themselves.
 //! An interactive program (the engine's `Channel`) is a Process with its input open and the acts `stdin`, `read` and `close`: an act collects what the program said since the last collection (a cursor) and ends on `until`, quiet, a timeout or the program's exit.
 //! The process reads back as status/pid/rc/output. The observed processes (`Process:<pid>@<start>`) stay read-only beside them. The bridge forwards a seat write here and publishes the props back.
@@ -56,7 +56,7 @@ pub struct Job {
     out: Arc<Mutex<Vec<u8>>>,
     err: Arc<Mutex<Vec<u8>>>,
     secrets: Vec<String>,
-    /// created (described, not attached), running, exited, stopped, timeout
+    /// created (described, not started: only inside a write), running, exited, stopped, timeout
     status: String,
     timed_out: bool,
     stopped: bool,
@@ -179,33 +179,69 @@ impl Jobs {
     /// The Process entity is removed from the graph. A running one stays until it leaves `Processes:running`.
     pub fn delete(&mut self, key: &str) -> Option<String> {
         match self.map.get(key) {
-            Some(j) if j.running() => Some(format!("refused: Process {key} is running: remove it from Processes:running first")),
+            Some(j) if j.running() => Some(format!("refused: Process {key} is running: signal it (or close it) first, or take it out of Processes:running")),
             Some(_) => { self.map.remove(key); None }
             None => None,
         }
     }
 
-    /// The members of `Processes:running` are written: a created Process that enters runs, a managed one that leaves is killed; the host's own processes (`pid@start`) are protected: never stopped here (leaving them out of a list is accepted: a proposal, graphlink-os/README.md). All or nothing: a refusal changes nothing.
+    /// Whether a Process may be attached now: Ok(true) it will start, Ok(false) it runs already, Err the refusal.
+    fn can_attach(&self, key: &str) -> Result<bool, String> {
+        match self.map.get(key) {
+            None => Err(format!("refused: no Process {key}: create it before starting it")),
+            Some(j) if j.running() => Ok(false),
+            Some(j) if j.status != "created" => Err(format!("refused: Process {key} has finished (status {}); a Process is one-shot: create a new one", j.status)),
+            Some(_) => Ok(true),
+        }
+    }
+
+    /// The owner's `max_jobs`: whether `starting` more programs while `leaving` stop would pass it.
+    fn over_cap(&self, leaving: usize, starting: usize) -> bool {
+        let running = self.map.values().filter(|j| j.running()).count();
+        self.cap.is_some_and(|cap| running - leaving + starting > cap)
+    }
+
+    /// THE attach: a described Process starts, as a child of this peer (the creating write, or its key entering `members`). A running one stays as it is. A refusal changes nothing.
+    pub fn attach(&mut self, key: &str, now: f64) -> Option<String> {
+        self.reap(now);
+        match self.can_attach(key) {
+            Err(why) => Some(why),
+            Ok(false) => None,
+            Ok(true) if self.over_cap(0, 1) => Some("refused: too many processes (the owner's max_jobs)".into()),
+            Ok(true) => self.start(key, now).err(),
+        }
+    }
+
+    /// THE detach: a running Process of this peer is stopped (SIGKILL to its group); one that is not running stays as it is.
+    pub fn detach(&mut self, key: &str) { self.kill(key); }
+
+    /// The peer's own process: the observed `pid@start` key when the observer has it, else its pid alone.
+    fn own_key(&self) -> String {
+        let pid = std::process::id();
+        self.observed.iter().find(|k| k.split_once('@').is_some_and(|(p, _)| p == pid.to_string())).cloned().unwrap_or_else(|| pid.to_string())
+    }
+
+    /// The id a started Process names as its `parent`: this peer's own process entity.
+    pub fn parent_id(&self, ns: &str) -> String { format!("{ns}::Process:{}", self.own_key()) }
+
+    /// The members of `Processes:running` are written (the compatibility route): a created Process that enters starts, a managed one that leaves stops, through `attach` and `detach`; the host's own processes (`pid@start`) are protected: never stopped here (leaving them out of a list is accepted: a proposal, graphlink-os/README.md). All or nothing: a refusal changes nothing.
     pub fn set_members(&mut self, value: &J, now: f64) -> Option<String> {
         self.reap(now);
         let Some(list) = value.as_array() else { return Some("refused: Processes:running.members is a list of Process keys".into()) };
         let Some(want) = list.iter().map(|k| k.as_str().map(str::to_string)).collect::<Option<Vec<String>>>() else { return Some("refused: Processes:running.members is a list of Process keys".into()) };
         let mut start = vec![];
         for k in &want {
-            match self.map.get(k) {
-                // a process of the host: it is in the list already (nothing to start), or it has ended since the writer read the list (it is out of the list as written)
-                None if self.observed.contains(k) || is_observed_key(k) => {}
-                None => return Some(format!("refused: no Process {k}: create it before attaching it to Processes:running")),
-                Some(j) if j.running() => {}
-                Some(j) if j.status != "created" => return Some(format!("refused: Process {k} has finished (status {}); a Process is one-shot: create a new one", j.status)),
-                Some(_) => start.push(k.clone()),
+            // a process of the host: it is in the list already (nothing to start), or it has ended since the writer read the list (it is out of the list as written)
+            if !self.map.contains_key(k) && (self.observed.contains(k) || is_observed_key(k)) { continue; }
+            match self.can_attach(k) {
+                Err(why) => return Some(why.replace("before starting it", "before attaching it to Processes:running")),
+                Ok(true) => start.push(k.clone()),
+                Ok(false) => {}
             }
         }
-        let running = self.map.values().filter(|j| j.running()).count();
-        let leaving = self.map.iter().filter(|(k, j)| j.running() && !want.contains(k)).count();
-        if self.cap.is_some_and(|cap| running - leaving + start.len() > cap) { return Some("refused: too many processes (the owner's max_jobs)".into()); }
         let gone: Vec<String> = self.map.iter().filter(|(k, j)| j.running() && !want.contains(k)).map(|(k, _)| k.clone()).collect();
-        for k in gone { self.kill(&k); }
+        if self.over_cap(gone.len(), start.len()) { return Some("refused: too many processes (the owner's max_jobs)".into()); }
+        for k in gone { self.detach(&k); }
         for k in start { if let Err(why) = self.start(&k, now) { return Some(why); } }
         None
     }
@@ -417,7 +453,8 @@ impl Jobs {
                 .set("argv", J::Array(j.spec.argv.iter().map(|a| json!(a)).collect()))
                 .set("cwd", j.spec.cwd.clone())
                 .set("status", j.status.clone())
-                .set("running", j.running());
+                .set("running", j.running())
+                .set("parent", if j.status != "created" { self.parent_id(ns) } else { String::new() });
             if let Some(t) = j.started { n = n.set("started", t); }
             // what a program has not produced yet is not published: the seat reads it as pending (the names are listed by `meta_node`), and `wait_s` says how long it may take
             if j.running() { if let Some(t) = j.spec.timeout_s { n = n.set("wait_s", t); } } else if j.status != "created" {
@@ -453,8 +490,7 @@ mod tests {
     /// Describe a program and attach it to the running processes.
     fn run(j: &mut Jobs, key: &str, props: J) -> Option<String> {
         if let Some(why) = j.create(key, &props) { return Some(why); }
-        let mut m = j.members(); m.push(key.to_string());
-        j.set_members(&json!(m), 1.0)
+        j.attach(key, 1.0)
     }
 
     #[test]
