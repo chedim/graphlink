@@ -5,13 +5,11 @@ use graphlink_core::frame::Op;
 use graphlink_core::link::{Event, Link, Me};
 use graphlink_core::transport::Transport;
 use graphlink_react::handler::{Config, Handler};
-use graphlink_react::peer::{Numbers, Peer};
+use graphlink_react::peer::Peer;
 use graphlink_shm::v2::V2Params;
 use graphlink_shm::{remove_region, Shm};
 use serde_json::json;
 use std::time::{Duration, Instant};
-
-const NUMBERS: Numbers = Numbers { slots: 64, key_cap: 128, val_cap: 4096, epoch: 1, spins: 1_000_000, depth: 32 };
 
 #[test]
 fn a_message_is_not_left_waiting_after_it_is_answered() {
@@ -35,7 +33,7 @@ fn a_message_is_not_left_waiting_after_it_is_answered() {
     let mut seat = Link::new(Me { ns: "membrane".into(), build: "fake seat".into(), epoch: 1.0, support: vec![1, 2], initiator: true });
     ctl.send(&seat.open()).unwrap();
     let params = V2Params { queue_bytes: 8_192, window: 1_000, stall_s: 60.0, reassembly_bytes: 1_000_000 };
-    let mut peer = Peer::attach_with(&name, "mind", &NUMBERS, Some(params)).unwrap();
+    let mut peer = Peer::attach(&name, "mind", "test", params).unwrap();
     let mut handler = Handler::new(Config { ns: "mind".into(), os_ns: "os".into(), curl_bin: fake.display().to_string(), base_url: "http://127.0.0.1:1".into(), model: "m".into(), key_env: None, term_wait: Duration::from_secs(1) });
 
     // drive the mind + the seat: tick the handler, answer the seat's ops (the beat asks for a Page), sleep so the fake curl finishes

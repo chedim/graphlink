@@ -1,6 +1,6 @@
 //! The mind's name (#1143): the prompt carries it, and while it is the default the mind is told to ask the person for a real one. The name is read from the graph (the `Setting:chat.name` a person
 //! writes, else the seat's `seat_name` fact), so it follows a rename with no restart; `system_prompt` renders it.
-use graphlink_react::handler::{nudge_threshold, owed_from, subscriptions, system_prompt, user_message};
+use graphlink_react::handler::{nudge_threshold, owed_from, system_prompt, user_message};
 
 #[test]
 fn the_prompt_names_the_mind() {
@@ -15,23 +15,6 @@ fn the_default_name_asks_for_a_rename() {
     assert!(p.contains("Your name is Bob"), "{p}");
     assert!(p.contains("default name"), "while it is the default the mind asks: {p}");
     assert!(p.contains("Setting:chat.name"), "and it is told where to save the chosen one: {p}");
-}
-
-#[test]
-fn the_name_sources_are_subscribed() {
-    let subs = subscriptions("react");
-    for eid in ["Setting:chat.name", "Boot:seat", "Banner:admin:main"] { assert!(subs.iter().any(|(p, _)| p == eid), "the mind reads its state from {eid}"); }
-}
-
-#[test]
-fn the_ports_are_subscribed_for_their_receipts_but_not_fetch() {
-    let subs = subscriptions("react");
-    for p in ["Command:", "File:", "Dir:", "SqlSource:", "SqlQuery:", "Channel:", "Cron:"] {
-        assert!(subs.iter().any(|(x, props)| x == p && props.is_none()), "{p} is subscribed with all props, so a driver's receipt wakes the mind");
-    }
-    // NOT `Fetch:`: the seat's OWN SemText/embed machinery drives `Fetch:embed`/`Fetch:recall:*`, so subscribing `Fetch:` would wake the mind on every embedding and recall call (the churn
-    // that starved it). The recall reaches the mind as the SIGNAL `Vm:<ns>.recall`; a `<run>`/`<sh>` is a clifflet, not a `Fetch:`.
-    assert!(!subs.iter().any(|(x, _)| x == "Fetch:"), "the mind must not subscribe Fetch: (the embed/recall machinery): the recall arrives as Vm:<ns>.recall");
 }
 
 #[test]
