@@ -87,7 +87,6 @@ impl Bridge {
     }
 
     pub fn tick(&mut self, _now: f64) -> Result<(), String> {
-        let seen = self.peer.before();
         let events = self.peer.poll()?;
         for e in &events {
             if let Event::Op(Op::Wr { wid, id, prop, value }) = e {
@@ -96,7 +95,7 @@ impl Bridge {
             }
         }
         if self.peer.is_open() { self.sync(); }
-        if let Err(e) = self.peer.after(seen) { eprintln!("graphlink-sql: reclaiming slots: {e}"); }
+        if let Err(e) = self.peer.drive() { eprintln!("graphlink-sql: {e}"); }
         Ok(())
     }
 

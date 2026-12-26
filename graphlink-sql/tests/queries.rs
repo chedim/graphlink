@@ -21,11 +21,10 @@ fn rig(tag: &str, file: &std::path::Path, mode: &str) -> (FakeSeat, Bridge) {
 }
 fn wait(seat: &mut FakeSeat, b: &mut Bridge, eid: &str, prop: &str, want: J) {
     let end = Instant::now() + Duration::from_secs(8);
-    let r = seat.reader();
     loop {
         b.tick(1_000.0).unwrap(); seat.pump();
-        if cell(&r, eid, prop) == Some(want.clone()) { return; }
-        assert!(Instant::now() < end, "{eid}.{prop} never became {want:?}: {:?}", cell(&r, eid, prop));
+        if seat.cell(eid, prop) == Some(want.clone()) { return; }
+        assert!(Instant::now() < end, "{eid}.{prop} never became {want:?}: {:?}", seat.cell(eid, prop));
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -41,8 +40,7 @@ fn creating_a_query_runs_it_and_the_result_reads_back_on_the_entity() {
     wait(&mut seat, &mut b, e, "rows", json!([{"a": 2, "b": "y"}, {"a": 3, "b": "z"}]));
     wait(&mut seat, &mut b, e, "columns", json!(["a", "b"]));
     wait(&mut seat, &mut b, e, "rows_affected", json!(0));
-    let r = seat.reader();
-    for p in ["started", "finished", "ms"] { assert!(cell(&r, e, p).is_some(), "{p} is shown"); }
+    for p in ["started", "finished", "ms"] { assert!(seat.cell(e, p).is_some(), "{p} is shown"); }
 }
 
 #[test]
@@ -60,8 +58,7 @@ fn a_failing_statement_shows_the_error_on_the_entity() {
     let (mut seat, mut b) = rig("sql-err", &f, "ro");
     make(&mut seat, "w1", "bad", json!({"sql": "SELECT nope FROM t", "params": []}));
     wait(&mut seat, &mut b, "sql::Query:bad", "status", json!("error"));
-    let r = seat.reader();
-    assert!(cell(&r, "sql::Query:bad", "error").and_then(|v| v.as_str().map(String::from)).unwrap().contains("nope"));
+    assert!(seat.cell("sql::Query:bad", "error").and_then(|v| v.as_str().map(String::from)).unwrap().contains("nope"));
 }
 
 #[test]
@@ -86,8 +83,7 @@ fn deleting_the_entity_removes_it_from_the_graph_and_leaves_the_database() {
     wait(&mut seat, &mut b, "sql::Query:d", "rows_affected", json!(1));
     seat.write("w2", "sql::Query:d", "", J::Null);
     let end = Instant::now() + Duration::from_secs(8);
-    let r = seat.reader();
-    while cell(&r, "sql::Query:d", "status").is_some() { b.tick(1_000.0).unwrap(); seat.pump(); assert!(Instant::now() < end, "never retired"); std::thread::sleep(Duration::from_millis(20)); }
+    while seat.cell("sql::Query:d", "status").is_some() { b.tick(1_000.0).unwrap(); seat.pump(); assert!(Instant::now() < end, "never retired"); std::thread::sleep(Duration::from_millis(20)); }
     let n: i64 = rusqlite::Connection::open(&f).unwrap().query_row("SELECT count(*) FROM t", [], |r| r.get(0)).unwrap();
     assert_eq!(n, 2, "the rows stay deleted: removing the entity undoes nothing");
 }
@@ -98,14 +94,13 @@ fn the_statement_cache_parses_a_text_once_and_says_how_many_times_it_was_reused(
     let (mut seat, mut b) = rig("sql-cache", &f, "ro");
     make(&mut seat, "w1", "a", json!({"sql": "SELECT count(*) AS n FROM t"}));
     wait(&mut seat, &mut b, "sql::Query:a", "status", json!("ok"));
-    let r = seat.reader();
-    assert_eq!((cell(&r, "sql::Query:a", "prepared"), cell(&r, "sql::Query:a", "reused")), (Some(json!(1)), Some(json!(0))));
+    assert_eq!((seat.cell("sql::Query:a", "prepared"), seat.cell("sql::Query:a", "reused")), (Some(json!(1)), Some(json!(0))));
     make(&mut seat, "w2", "b", json!({"sql": "SELECT count(*) AS n FROM t"}));
     wait(&mut seat, &mut b, "sql::Query:b", "status", json!("ok"));
-    assert_eq!((cell(&r, "sql::Query:b", "prepared"), cell(&r, "sql::Query:b", "reused")), (Some(json!(1)), Some(json!(1))), "the same text was run from the cache");
+    assert_eq!((seat.cell("sql::Query:b", "prepared"), seat.cell("sql::Query:b", "reused")), (Some(json!(1)), Some(json!(1))), "the same text was run from the cache");
     make(&mut seat, "w3", "c", json!({"sql": "SELECT a FROM t"}));
     wait(&mut seat, &mut b, "sql::Query:c", "status", json!("ok"));
-    assert_eq!((cell(&r, "sql::Query:c", "prepared"), cell(&r, "sql::Query:c", "reused")), (Some(json!(2)), Some(json!(1))));
+    assert_eq!((seat.cell("sql::Query:c", "prepared"), seat.cell("sql::Query:c", "reused")), (Some(json!(2)), Some(json!(1))));
 }
 
 #[test]
@@ -114,15 +109,14 @@ fn a_long_query_does_not_hold_the_turn_and_the_next_one_waits_its_turn_on_the_co
     let (mut seat, mut b) = rig("sql-slow", &f, "ro");
     make(&mut seat, "w1", "slow", json!({"sql": "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 30000000) SELECT count(*) AS n FROM c"}));
     make(&mut seat, "w2", "fast", json!({"sql": "SELECT 1 AS one"}));
-    let r = seat.reader();
     let mut worst = Duration::ZERO;
     let end = Instant::now() + Duration::from_secs(120);
     let mut fast_before_slow = false;
-    while cell(&r, "sql::Query:slow", "status") != Some(json!("ok")) {
+    while seat.cell("sql::Query:slow", "status") != Some(json!("ok")) {
         let t = Instant::now();
         b.tick(1_000.0).unwrap(); seat.pump();
         worst = worst.max(t.elapsed());
-        if cell(&r, "sql::Query:fast", "status").is_some() && cell(&r, "sql::Query:slow", "status").is_none() { fast_before_slow = true; }
+        if seat.cell("sql::Query:fast", "status").is_some() && seat.cell("sql::Query:slow", "status").is_none() { fast_before_slow = true; }
         assert!(Instant::now() < end);
         std::thread::sleep(Duration::from_millis(5));
     }
