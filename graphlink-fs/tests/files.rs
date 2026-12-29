@@ -109,3 +109,15 @@ fn writing_the_text_of_an_append_act_makes_it() {
     wait(&mut seat, &mut b, "fs::File:l.txt:append:1", "delivered", json!(true));
     assert_eq!(std::fs::read_to_string(root.join("l.txt")).unwrap(), "x\n");
 }
+
+/// The peer says what it is (#1143): `<ns>::About:main` has a one-line `doc` and a help `text` that names how a file is made, changed, removed and appended, and what is read on it.
+#[test]
+fn the_peer_writes_its_own_doc_and_help_on_its_about_entity() {
+    let d = dir("about");
+    let (seat, _b) = rig("fs-about", &d);
+    let doc = seat.cell("fs::About:main", "doc").expect("the peer publishes its doc");
+    let text = seat.cell("fs::About:main", "text").expect("and its help text");
+    assert!(doc.as_str().map_or(false, |x| !x.is_empty() && x.len() < 200), "one short line: {doc}");
+    let t = text.as_str().unwrap_or("");
+    for want in ["fs::File:<path>", "relative to the root", "content", "exists", "size", "mtime", "not text", "fs::File:<path>:append:<n>", "delivered", "result"] { assert!(t.contains(want), "the help names {want:?}: {t}"); }
+}

@@ -88,3 +88,14 @@ fn an_at_in_the_past_fires_at_the_next_turn() {
     turns(&mut seat, &mut b, 300.0);
     assert_eq!(seat.cell("cron::Cron:t", "fired"), Some(json!(300.0)));
 }
+
+/// The peer says what it is (#1143): `<ns>::About:main` has a one-line `doc` and a help `text` that names how a timer is armed, re-armed and disarmed, and what is read on it.
+#[test]
+fn the_peer_writes_its_own_doc_and_help_on_its_about_entity() {
+    let (seat, _b) = rig("cron-about");
+    let doc = seat.cell("cron::About:main", "doc").expect("the peer publishes its doc");
+    let text = seat.cell("cron::About:main", "text").expect("and its help text");
+    assert!(doc.as_str().map_or(false, |x| !x.is_empty() && x.len() < 200), "one short line: {doc}");
+    let t = text.as_str().unwrap_or("");
+    for want in ["cron::Cron:<name>", "at", "armed", "status", "rc", "fired", "disarm"] { assert!(t.contains(want), "the help names {want:?}: {t}"); }
+}

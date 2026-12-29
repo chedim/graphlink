@@ -9,6 +9,7 @@ The files under one directory as a graph on a GraphLink seat, joined over shared
 - **Remove** a file by deleting the entity: the peer deletes the file.
 - **Append** to a file by creating the act `fs::File:<path>:append:<n>` with `{text}` (or by writing its `text`, which makes it): the peer adds the text to the end of the file (made when missing) and records `delivered` and `result` on that entity, as a stdin of a process does. `<n>` is the writer's own number; a repeated `<n>` does nothing.
 - **Move** a file by creating the entity at the new path with the content and deleting the old one. There is no move verb.
+- **Help** is the entity `fs::About:main` (class About): `doc`, one line, and `text`, how a mind uses the peer (what a file is, how to create, change, remove and append, what to read on it). The peer publishes it when it connects.
 - A file that is not text shows `error` and no `content`. 
 Every flag but `--peer` has a default; a flag given beats it. The defaults are the seat wizard's, so a seat that declares the peer with its defaults needs no number here.
 

@@ -7,6 +7,7 @@ Timers as a graph on a GraphLink seat, joined over shared memory. The peer EXPOS
 - **Arm** a timer by creating `cron::Cron:<name>` with `{at}` (epoch seconds, a number), or by writing `at` of the entity. A second write of `at` replaces the first and clears the last firing. An `at` already past fires at the next turn.
 - **Disarm** a timer by writing `at` null, or by deleting the entity.
 - **Read** what happened from the entity: `at` (what is armed for), `armed` (true until it fires), and the receipt the old driver gave, null until it has fired: `status` (`ok`), `rc` (0), `fired` (the epoch second of the turn that fired it; it may be later than `at`).
+- **Help** is the entity `cron::About:main` (class About): `doc`, one line, and `text`, how a mind uses the peer (what a timer is, how to arm, re-arm and disarm it, what to read on it). The peer publishes it when it connects.
 - The peer fires with the clock its program gives the bridge (`Bridge::tick(now)`): the seat's wall clock in `serve`, a number in a test. No thread waits, and a restart forgets the armed timers (the seat arms them again from its entities).
 
 Every flag but `--peer` has a default; a flag given beats it. The defaults are the seat wizard's, so a seat that declares the peer with its defaults needs no number here.

@@ -8,6 +8,8 @@ Outbound HTTP as a graph on a GraphLink seat, joined over shared memory. The pee
 
 Removing the entity forgets the request: its props go, and a response still in flight is dropped. Making the same request again is a new entity. https is rustls (ring, the webpki roots, as the engine's Fetch was). A secret (the `bearer_env` value) that the server prints back is masked as `***` also when it is cut across two pieces of a stream: the tail that could start a secret is held back until the next piece, and the end releases it.
 
+**Help** is the entity `http::About:main` (class About): `doc`, one line, and `text`, how a mind uses the peer (how to make a request and what to read on the Fetch). The peer publishes it when it connects.
+
 **No limits.** There is no default cap on a body (the engine's 64 MiB is gone), no default time limit (`timeout_s` is the request's own opt-in) and no minimum length for a masked secret. A body larger than the seat's link takes is the link's matter: over protocol v2 the seat's `reassembly_bytes` is the only bound.
 
 ```

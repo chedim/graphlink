@@ -196,3 +196,14 @@ fn a_short_secret_is_masked_too() {
     let r = graphlink_http::client::request(&json!({"url": url, "bearer_env": "GL_HTTP_TEST_KEY3"}), &mut |_| {}).unwrap();
     assert_eq!(r.body.as_deref(), Some("key is ***"));
 }
+
+/// The peer says what it is (#1143): `<ns>::About:main` has a one-line `doc` and a help `text` that names how a request is made and what is read on the Fetch.
+#[test]
+fn the_peer_writes_its_own_doc_and_help_on_its_about_entity() {
+    let (seat, _b) = rig("http-about");
+    let doc = seat.cell("http::About:main", "doc").expect("the peer publishes its doc");
+    let text = seat.cell("http::About:main", "text").expect("and its help text");
+    assert!(doc.as_str().map_or(false, |x| !x.is_empty() && x.len() < 200), "one short line: {doc}");
+    let t = text.as_str().unwrap_or("");
+    for want in ["http::Fetch:<name>", "url", "method", "finished", "http_status", "body", "chunks"] { assert!(t.contains(want), "the help names {want:?}: {t}"); }
+}
