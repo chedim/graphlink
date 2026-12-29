@@ -1,4 +1,4 @@
-//! The Process component: the OS peer's graph of programs (docs/entity-api.md). A `Process:<key>` entity DESCRIBES a program (argv, never a shell); creating it runs nothing.
+//! The Process component: the OS peer's graph of programs (docs/entity-api.md). A `Process:<key>` entity DESCRIBES a program (command, never a shell); creating it runs nothing.
 //! The program is the peer's child from its spawn (its read-only `parent`): `attach` starts it, `detach` SIGKILLs it with its group; `Processes:running.members` is derived, and a write of it goes through the same two (compatibility).
 //! A signal is an entity `Process:<key>:signal:<n>` and input is `Process:<key>:stdin:<n>`: created, they are delivered, and say `delivered` and `result` on themselves.
 //! An interactive program (the engine's `Channel`) is a Process with its input open and the acts `stdin`, `read` and `close`: an act collects what the program said since the last collection (a cursor) and ends on `until`, quiet, a timeout or the program's exit.
@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 /// What a Process entity describes (its birth props), kept until it is started.
 struct Spec {
-    argv: Vec<String>,
+    command: Vec<String>,
     cwd: String,
     timeout_s: Option<f64>,
     stdin_text: Option<String>,
@@ -99,7 +99,7 @@ fn drain(mut src: impl std::io::Read + Send + 'static, sink: Arc<Mutex<Vec<u8>>>
     });
 }
 
-/// `~/` and `~` in an argv word or a path: the user's home (argv is still literal: no globs, variables or pipes).
+/// `~/` and `~` in a command word or a path: the user's home (a command is still literal: no globs, variables or pipes).
 /// A key as the observer makes them: `<pid>@<start>`.
 fn is_observed_key(k: &str) -> bool { k.split_once('@').map_or(false, |(a, b)| !a.is_empty() && !b.is_empty() && a.bytes().all(|c| c.is_ascii_digit()) && b.bytes().all(|c| c.is_ascii_digit())) }
 
@@ -141,11 +141,11 @@ impl Jobs {
         // tolerate a double-encoded object (some models send the props as a JSON string)
         let parsed = if let J::String(s) = props { serde_json::from_str::<J>(s).ok().filter(|v| v.is_object()) } else { None };
         let v = parsed.as_ref().unwrap_or(props);
-        let argv: Vec<String> = v.get("argv").and_then(J::as_array).map(|a| a.iter().filter_map(J::as_str).map(expand_home).collect()).unwrap_or_default();
-        if argv.is_empty() { return Some(format!("Process {key}: needs `argv` (a non-empty list of strings; there is no shell)")); }
+        let command: Vec<String> = v.get("command").and_then(J::as_array).map(|a| a.iter().filter_map(J::as_str).map(expand_home).collect()).unwrap_or_default();
+        if command.is_empty() { return Some(format!("Process {key}: needs `command` (a non-empty list of strings; there is no shell)")); }
         let env_from = v.get("env_from").and_then(J::as_object).map(|o| o.iter().filter_map(|(k, var)| var.as_str().map(|x| (k.clone(), x.to_string()))).collect()).unwrap_or_default();
         let spec = Spec {
-            argv,
+            command,
             cwd: expand_home(v.get("cwd").and_then(J::as_str).unwrap_or(".")),
             timeout_s: v.get("timeout_s").and_then(J::as_f64).map(|t| t.max(0.05)).or(self.run_timeout_s),
             stdin_text: v.get("stdin").and_then(J::as_str).map(str::to_string),
@@ -170,7 +170,7 @@ impl Jobs {
             "stdin_from" => j.spec.stdin_from = Some(value.clone()),
             "stdout_to" => j.spec.stdout_to = value.as_str().map(expand_home),
             "env_from" => if let Some(o) = value.as_object() { j.spec.env_from = o.iter().filter_map(|(k, v)| v.as_str().map(|x| (k.clone(), x.to_string()))).collect() },
-            "argv" => if let Some(a) = value.as_array() { j.spec.argv = a.iter().filter_map(J::as_str).map(expand_home).collect() },
+            "command" => if let Some(a) = value.as_array() { j.spec.command = a.iter().filter_map(J::as_str).map(expand_home).collect() },
             _ => {}
         }
         None
@@ -260,8 +260,8 @@ impl Jobs {
     fn start(&mut self, key: &str, now: f64) -> Result<(), String> {
         let j = self.map.get(key).ok_or_else(|| format!("no Process {key}"))?;
         let sp = &j.spec;
-        let mut cmd = Command::new(&sp.argv[0]);
-        cmd.args(&sp.argv[1..]).current_dir(&sp.cwd);
+        let mut cmd = Command::new(&sp.command[0]);
+        cmd.args(&sp.command[1..]).current_dir(&sp.cwd);
         // stdout: a file (the output goes there) or piped and collected
         if let Some(p) = &sp.stdout_to {
             let f = std::fs::File::create(p).map_err(|e| format!("Process {key}: stdout_to {p}: {e}"))?;
@@ -292,7 +292,7 @@ impl Jobs {
             }
         }
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-        let mut child = cmd.spawn().map_err(|e| format!("Process {key}: cannot start {:?}: {e}", sp.argv[0]))?;
+        let mut child = cmd.spawn().map_err(|e| format!("Process {key}: cannot start {:?}: {e}", sp.command[0]))?;
         let pid = child.id() as i32;
         let timeout_s = sp.timeout_s;
         let (out, err) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
@@ -450,7 +450,7 @@ impl Jobs {
             let out_s = mask(String::from_utf8_lossy(&j.out.lock().unwrap_or_else(|e| e.into_inner())).into_owned());
             let err_s = mask(String::from_utf8_lossy(&j.err.lock().unwrap_or_else(|e| e.into_inner())).into_owned());
             let mut n = Node::new(format!("{ns}::Process:{key}"))
-                .set("argv", J::Array(j.spec.argv.iter().map(|a| json!(a)).collect()))
+                .set("command", J::Array(j.spec.command.iter().map(|a| json!(a)).collect()))
                 .set("cwd", j.spec.cwd.clone())
                 .set("status", j.status.clone())
                 .set("running", j.running())
@@ -496,7 +496,7 @@ mod tests {
     #[test]
     fn creating_a_process_runs_nothing_attaching_it_runs_it() {
         let mut j = jobs();
-        assert!(j.create("e", &json!({"argv":["/bin/echo","hi"]})).is_none());
+        assert!(j.create("e", &json!({"command":["/bin/echo","hi"]})).is_none());
         assert_eq!(prop(&j, "e", "status"), "created");
         reap_all(&mut j);
         assert_eq!(prop(&j, "e", "status"), "created", "described, not run");
@@ -512,14 +512,14 @@ mod tests {
     #[test]
     fn max_jobs_counts_running_processes_not_finished_ones() {
         let mut j = Jobs::new().max_jobs(1).out_cap(4096).run_timeout_s(30.0);
-        assert!(run(&mut j, "a", json!({"argv":["/bin/echo","a"]})).is_none());
+        assert!(run(&mut j, "a", json!({"command":["/bin/echo","a"]})).is_none());
         reap_all(&mut j);
         assert_eq!(prop(&j, "a", "status"), "exited");
-        assert!(run(&mut j, "b", json!({"argv":["/bin/echo","b"]})).is_none(), "a finished job must not hold the only job slot");
+        assert!(run(&mut j, "b", json!({"command":["/bin/echo","b"]})).is_none(), "a finished job must not hold the only job slot");
         reap_all(&mut j);
         assert_eq!(prop(&j, "b", "status"), "exited");
-        assert!(run(&mut j, "c", json!({"argv":["/bin/sleep","30"]})).is_none());
-        assert!(run(&mut j, "d", json!({"argv":["/bin/sleep","30"]})).expect("over the cap").contains("max_jobs"));
+        assert!(run(&mut j, "c", json!({"command":["/bin/sleep","30"]})).is_none());
+        assert!(run(&mut j, "d", json!({"command":["/bin/sleep","30"]})).expect("over the cap").contains("max_jobs"));
         assert_eq!(prop(&j, "d", "status"), "created", "a refused attach changes nothing");
         assert!(j.set_members(&json!([]), 1.0).is_none());
     }
@@ -527,12 +527,12 @@ mod tests {
     #[test]
     fn stdin_text_and_a_process_pipe_are_fed_then_closed() {
         let mut j = jobs();
-        assert!(run(&mut j, "a", json!({"argv":["/bin/echo","piped"]})).is_none());
+        assert!(run(&mut j, "a", json!({"command":["/bin/echo","piped"]})).is_none());
         reap_all(&mut j);
-        assert!(run(&mut j, "b", json!({"argv":["/bin/cat"],"stdin_from":{"process":"a"}})).is_none());
+        assert!(run(&mut j, "b", json!({"command":["/bin/cat"],"stdin_from":{"process":"a"}})).is_none());
         reap_all(&mut j);
         assert_eq!(prop(&j, "b", "output"), "piped\n");
-        assert!(run(&mut j, "c", json!({"argv":["/bin/cat"],"stdin":"given"})).is_none());
+        assert!(run(&mut j, "c", json!({"command":["/bin/cat"],"stdin":"given"})).is_none());
         reap_all(&mut j);
         assert_eq!(prop(&j, "c", "output"), "given\n");
     }
@@ -540,11 +540,11 @@ mod tests {
     #[test]
     fn timeout_kills_the_group_and_leaving_the_running_processes_stops_it() {
         let mut j = jobs();
-        assert!(run(&mut j, "t", json!({"argv":["/bin/sleep","30"],"timeout_s":0.05})).is_none());
+        assert!(run(&mut j, "t", json!({"command":["/bin/sleep","30"],"timeout_s":0.05})).is_none());
         std::thread::sleep(Duration::from_millis(250));
         j.reap(2.0);
         assert_eq!(prop(&j, "t", "status"), "timeout");
-        assert!(run(&mut j, "s", json!({"argv":["/bin/sleep","30"]})).is_none());
+        assert!(run(&mut j, "s", json!({"command":["/bin/sleep","30"]})).is_none());
         assert!(j.set_members(&json!([]), 1.0).is_none(), "detached: stopped");
         std::thread::sleep(Duration::from_millis(100));
         j.reap(2.0);
@@ -555,7 +555,7 @@ mod tests {
     #[test]
     fn a_signal_and_an_input_are_entities_that_say_what_happened_to_them() {
         let mut j = jobs();
-        assert!(run(&mut j, "c", json!({"argv":["/bin/cat"]})).is_none());
+        assert!(run(&mut j, "c", json!({"command":["/bin/cat"]})).is_none());
         assert!(j.act("c", "stdin", "1", &json!({"props":{"text":"fed"}}), 1.0).is_none());
         let a = node(&j, "os::Process:c:stdin:1");
         assert!(a.contains(&("delivered".into(), json!(true))) && a.contains(&("result".into(), json!("delivered"))), "{a:?}");
@@ -572,19 +572,19 @@ mod tests {
     }
 
     #[test]
-    fn argv_is_required_and_a_finished_process_is_one_shot() {
+    fn command_is_required_and_a_finished_process_is_one_shot() {
         let mut j = jobs();
         assert!(j.create("x", &json!({"cmd":"echo hi"})).is_some(), "a string cmd is refused: no shell");
-        assert!(j.create("x", &json!({"argv":[]})).is_some());
+        assert!(j.create("x", &json!({"command":[]})).is_some());
         assert!(j.set_members(&json!(["x"]), 1.0).expect("nothing to attach").contains("no Process"));
-        assert!(run(&mut j, "e", json!({"argv":["/bin/echo","first"]})).is_none());
+        assert!(run(&mut j, "e", json!({"command":["/bin/echo","first"]})).is_none());
         reap_all(&mut j);
         let why = j.set_members(&json!(["e"]), 2.0).expect("a finished Process cannot be attached again");
         assert!(why.contains("one-shot"), "{why}");
-        assert!(j.create("e", &json!({"argv":["/bin/echo","second"]})).is_some(), "the key is taken");
+        assert!(j.create("e", &json!({"command":["/bin/echo","second"]})).is_some(), "the key is taken");
         assert_eq!(prop(&j, "e", "output"), "first\n", "the first result is not overwritten");
         assert!(j.delete("e").is_none(), "a finished Process can be removed");
-        assert!(run(&mut j, "e", json!({"argv":["/bin/echo","third"]})).is_none(), "the removed key is new again");
+        assert!(run(&mut j, "e", json!({"command":["/bin/echo","third"]})).is_none(), "the removed key is new again");
         reap_all(&mut j);
         assert_eq!(prop(&j, "e", "output"), "third\n");
     }
@@ -592,7 +592,7 @@ mod tests {
     #[test]
     fn a_running_process_is_removed_from_the_running_ones_first() {
         let mut j = jobs();
-        assert!(run(&mut j, "r", json!({"argv":["/bin/sleep","30"]})).is_none());
+        assert!(run(&mut j, "r", json!({"command":["/bin/sleep","30"]})).is_none());
         assert!(j.delete("r").expect("running").contains("Processes:running"));
         assert!(j.set_members(&json!([]), 1.0).is_none());
     }
@@ -600,7 +600,7 @@ mod tests {
     #[test]
     fn a_running_program_withholds_what_it_has_not_produced_and_says_how_long_it_may_take() {
         let mut j = jobs();
-        assert!(run(&mut j, "w", json!({"argv":["/bin/sleep","0.4"],"timeout_s":40.0})).is_none());
+        assert!(run(&mut j, "w", json!({"command":["/bin/sleep","0.4"],"timeout_s":40.0})).is_none());
         let names = |j: &Jobs| -> Vec<String> { j.nodes("os", 1.0).into_iter().find(|n| n.eid == "os::Process:w").unwrap().props.into_iter().map(|(k, _)| k).collect() };
         for n in ["output", "errors", "rc", "finished", "output_bytes", "errors_bytes"] { assert!(!names(&j).contains(&n.to_string()), "{n} is not there while it runs"); }
         assert_eq!(prop(&j, "w", "status"), "running");
@@ -613,7 +613,7 @@ mod tests {
     #[test]
     fn a_finished_process_is_garbage_collected_after_the_keep_window() {
         let mut j = jobs().keep_finished_s(0.01);
-        assert!(run(&mut j, "e", json!({"argv":["/bin/echo","gone"]})).is_none());
+        assert!(run(&mut j, "e", json!({"command":["/bin/echo","gone"]})).is_none());
         reap_all(&mut j);
         assert_eq!(prop(&j, "e", "status"), "exited");
         std::thread::sleep(Duration::from_millis(30));
@@ -627,7 +627,7 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let f = d.join("o.txt");
         let mut j = jobs();
-        assert!(run(&mut j, "f", json!({"argv":["/bin/echo","to-file"],"stdout_to":f.to_str().unwrap()})).is_none());
+        assert!(run(&mut j, "f", json!({"command":["/bin/echo","to-file"],"stdout_to":f.to_str().unwrap()})).is_none());
         reap_all(&mut j);
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "to-file\n");
         let _ = std::fs::remove_dir_all(&d);
@@ -643,14 +643,14 @@ mod tests {
     #[test]
     fn nothing_is_limited_unless_the_owner_set_a_limit() {
         let mut j = Jobs::new();
-        for i in 0..40 { assert!(run(&mut j, &format!("s{i}"), json!({"argv":["/bin/sleep","30"]})).is_none(), "no max_jobs: {i}"); }
+        for i in 0..40 { assert!(run(&mut j, &format!("s{i}"), json!({"command":["/bin/sleep","30"]})).is_none(), "no max_jobs: {i}"); }
         assert_eq!(prop(&j, "s0", "wait_s"), J::Null, "no run timeout: nothing is awaited");
         assert!(j.set_members(&json!([]), 1.0).is_none());
         reap_all(&mut j);
-        assert_eq!(run(&mut j, "big", json!({"argv":["/usr/bin/head","-c","200000","/dev/zero"]})), None);
+        assert_eq!(run(&mut j, "big", json!({"command":["/usr/bin/head","-c","200000","/dev/zero"]})), None);
         until(&mut j, "the end", |j| prop(j, "big", "status") == "exited");
         assert_eq!(prop(&j, "big", "output").as_str().unwrap().len(), 200_000, "no out_cap: the whole output");
-        assert!(run(&mut j, "k", json!({"argv":["/bin/echo","kept"]})).is_none());
+        assert!(run(&mut j, "k", json!({"command":["/bin/echo","kept"]})).is_none());
         until(&mut j, "the end", |j| prop(j, "k", "status") == "exited");
         j.reap(1.0e12);
         assert_eq!(prop(&j, "k", "output"), "kept\n", "no keep_finished_s: a finished Process stays for ever");
@@ -660,7 +660,7 @@ mod tests {
     fn a_secret_handed_to_a_program_is_masked_however_short() {
         std::env::set_var("GL_OS_SHORT", "abc");
         let mut j = jobs();
-        assert!(run(&mut j, "m", json!({"argv":["/bin/sh","-c","echo $S"],"env_from":{"S":"GL_OS_SHORT"}})).is_none());
+        assert!(run(&mut j, "m", json!({"command":["/bin/sh","-c","echo $S"],"env_from":{"S":"GL_OS_SHORT"}})).is_none());
         until(&mut j, "the end", |j| prop(j, "m", "status") == "exited");
         assert_eq!(prop(&j, "m", "output"), "***\n");
     }
@@ -668,7 +668,7 @@ mod tests {
     #[test]
     fn a_channel_is_a_process_with_an_open_input_and_acts_that_collect_what_it_said_since_the_last_collection() {
         let mut j = jobs();
-        assert!(run(&mut j, "c", json!({"argv":["/bin/cat"]})).is_none());
+        assert!(run(&mut j, "c", json!({"command":["/bin/cat"]})).is_none());
         assert!(j.act("c", "stdin", "1", &json!({"text":"hello"}), 1.0).is_none());
         let a = "os::Process:c:stdin:1";
         until(&mut j, "the first collection", |j| act_prop(j, a, "collected") == json!(true));
@@ -690,7 +690,7 @@ mod tests {
     #[test]
     fn a_read_collects_what_the_program_said_on_its_own_and_a_timeout_leaves_it_running() {
         let mut j = jobs();
-        assert!(run(&mut j, "r", json!({"argv":["/bin/sh","-c","sleep 0.3; echo late; sleep 30"]})).is_none());
+        assert!(run(&mut j, "r", json!({"command":["/bin/sh","-c","sleep 0.3; echo late; sleep 30"]})).is_none());
         assert!(j.act("r", "read", "1", &json!({"until":"zzz","timeout_s":0.1}), 1.0).is_none());
         until(&mut j, "the timeout", |j| act_prop(j, "os::Process:r:read:1", "collected") == json!(true));
         assert_eq!((act_prop(&j, "os::Process:r:read:1", "status"), act_prop(&j, "os::Process:r:read:1", "stdout")), (json!("timeout"), json!("")));
@@ -703,7 +703,7 @@ mod tests {
     #[test]
     fn a_collection_ends_when_the_program_exits_and_says_its_rc() {
         let mut j = jobs();
-        assert!(run(&mut j, "e", json!({"argv":["/bin/sh","-c","sleep 0.2; echo bye; exit 3"]})).is_none());
+        assert!(run(&mut j, "e", json!({"command":["/bin/sh","-c","sleep 0.2; echo bye; exit 3"]})).is_none());
         assert!(j.act("e", "read", "1", &json!({"until":"never"}), 1.0).is_none());
         until(&mut j, "the exit", |j| act_prop(j, "os::Process:e:read:1", "collected") == json!(true));
         let a = "os::Process:e:read:1";
@@ -713,11 +713,11 @@ mod tests {
     #[test]
     fn close_ends_the_input_then_term_then_kill_and_says_what_was_left() {
         let mut j = jobs();
-        assert!(run(&mut j, "c", json!({"argv":["/bin/cat"]})).is_none());
+        assert!(run(&mut j, "c", json!({"command":["/bin/cat"]})).is_none());
         assert!(j.act("c", "close", "1", &json!({"grace_ms": 2000}), 1.0).is_none());
         until(&mut j, "cat ends by itself", |j| act_prop(j, "os::Process:c:close:1", "exit_rc") != J::Null);
         assert_eq!((act_prop(&j, "os::Process:c:close:1", "killed"), act_prop(&j, "os::Process:c:close:1", "exit_rc")), (json!(false), json!(0)));
-        assert!(run(&mut j, "s", json!({"argv":["/bin/sleep","30"]})).is_none());
+        assert!(run(&mut j, "s", json!({"command":["/bin/sleep","30"]})).is_none());
         assert!(j.act("s", "close", "1", &json!({"grace_ms": 50}), 1.0).is_none());
         until(&mut j, "sleep is terminated", |j| act_prop(j, "os::Process:s:close:1", "killed") != J::Null);
         assert_eq!(act_prop(&j, "os::Process:s:close:1", "killed"), json!(true));

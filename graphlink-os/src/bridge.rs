@@ -1,5 +1,5 @@
 //! The turn of the bridge: the observer's nodes into the peer's cells (only what changed is written; a node that is gone is retired), AND the host's
-//! `Process` entities made writable (docs/entity-api.md): the seat edits the graph and the peer makes the host match. `<ns>::Process:<key>` describes a program (argv only, no shell);
+//! `Process` entities made writable (docs/entity-api.md): the seat edits the graph and the peer makes the host match. `<ns>::Process:<key>` describes a program (a command: a list of words, no shell);
 //! a Process created with its props starts at once as a child of this peer (`parent` reads back this peer's own process entity, read-only); `<ns>::Processes:running.members` is derived and a write of it still attaches and detaches (compatibility); `<ns>::Process:<key>:signal:<n>`, `:stdin:<n>`, `:read:<n>` and `:close:<n>` are acts.
 use crate::observe::{Node, Source};
 use crate::peer::Peer;
@@ -17,7 +17,7 @@ pub struct Bridge {
     jobs: Jobs,
     /// The props last published per eid: a node whose settled props did not move keeps its cells.
     seen: HashMap<String, Vec<(String, J)>>,
-    /// the props of a Process written one at a time, kept until its `argv` comes
+    /// the props of a Process written one at a time, kept until its `command` comes
     drafts: HashMap<String, serde_json::Map<String, J>>,
 }
 
@@ -61,15 +61,15 @@ impl Bridge {
             (Some((key, kind, n)), p) if (kind, p) == ("signal", "signo") || (kind, p) == ("stdin", "text") => self.jobs.act(key, kind, n, &serde_json::json!({ p: value }), now),
             (Some(_), _) => Some(format!("{id}: an act is made by creating it; it is not edited")),
             (None, "") if value.is_null() => self.jobs.delete(tail),
-            (None, "") => match value.get("props") { Some(p) => self.make(tail, p, now), None => Some(format!("{id}: give the Process its props {{argv, ...}}")) },
+            (None, "") => match value.get("props") { Some(p) => self.make(tail, p, now), None => Some(format!("{id}: give the Process its props {{command, ...}}")) },
             (None, "parent") => Some(format!("{id}.parent is read-only: a program's parent is the peer that started it (create the Process to start it; signal or close it to stop it)")),
-            (None, p) if ["id", "argv", "cwd", "env_from", "stdin", "stdin_from", "stdout_to", "timeout_s"].contains(&p) => {
-                // a Process made by separate writes: the props wait until `argv` is there, and the ones after it join the spec
+            (None, p) if ["id", "command", "cwd", "env_from", "stdin", "stdin_from", "stdout_to", "timeout_s"].contains(&p) => {
+                // a Process made by separate writes: the props wait until `command` is there, and the ones after it join the spec
                 let key = tail.to_string();
                 if self.jobs.exists(&key) { return self.jobs.set_prop(&key, p, value); }
                 let draft = self.drafts.entry(key.clone()).or_default();
                 draft.insert(p.to_string(), value.clone());
-                if p == "argv" { let d = serde_json::Value::Object(self.drafts.remove(&key).unwrap_or_default()); return self.make(&key, &d, now); }
+                if p == "command" { let d = serde_json::Value::Object(self.drafts.remove(&key).unwrap_or_default()); return self.make(&key, &d, now); }
                 None
             }
             (None, _) => Some(format!("{id}.{prop} is not writable: change the graph (create it to run it, signal or close it to stop it)")),
@@ -137,7 +137,7 @@ impl Bridge {
 const ABOUT_DOC: &str = "the computer Memo runs on: live readings of its processes, memory, disks and network, and a way to run programs";
 fn about_text(ns: &str, me: &str) -> String {
     format!("This peer is the computer. Its entities under {ns}:: are live readings of the host (Host, Cpu, Memory, Mount, Net, Process): read-only, except the processes it runs for you. \
-To run a program: create {ns}::Process:<key> with {{\"argv\": [\"/bin/echo\", \"hi\"]}}, where <key> is a new name of yours. Creating it with its props at once STARTS it, as a child of this peer's own process ({me}, which its read-only `parent` names); a program that does not start is refused and nothing is made, and a prop written after `argv` is refused (a Process is one-shot). To stop it, create a signal on it (below) or a close; {ns}::Processes:running.members lists what runs (derived; writing it still works as the compatibility route, and a key that leaves the list is SIGKILLed). argv is a list: there is no shell, \
+To run a program: create {ns}::Process:<key> with {{\"command\": [\"/bin/echo\", \"hi\"]}}, where <key> is a new name of yours. Creating it with its props at once STARTS it, as a child of this peer's own process ({me}, which its read-only `parent` names); a program that does not start is refused and nothing is made, and a prop written after `command` is refused (a Process is one-shot). To stop it, create a signal on it (below) or a close; {ns}::Processes:running.members lists what runs (derived; writing it still works as the compatibility route, and a key that leaves the list is SIGKILLed). argv is a list: there is no shell, \
 so to use shell features run [\"/bin/sh\", \"-c\", \"<line>\"]. Optional: cwd, timeout_s, stdin. Read the answer on the Process entity: status (created, running, exited, stopped, timeout), rc (the exit code), \
 output and errors (what it printed). To signal a running program create {ns}::Process:<key>:signal:<n> with {{\"signo\": 15}}; to feed it input create {ns}::Process:<key>:stdin:<n> with {{\"text\": \"...\"}} (the program must be started without `stdin`, to keep its input open); \
 each says `delivered` and `result` on itself, and an input, a {ns}::Process:<key>:read:<n> (optional: until, quiet_ms, timeout_s) and a {ns}::Process:<key>:close:<n> (ends the input, then SIGTERM, then SIGKILL) also say what the program printed since the last of them: stdout, stderr, matched, status. A Process is one-shot: after it exits it cannot run again, so create a new key for the next program.")
