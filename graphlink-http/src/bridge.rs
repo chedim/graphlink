@@ -99,6 +99,20 @@ impl Bridge {
             }
             seen.insert(eid.clone(), props);
         }
+        // the peer says what it is: one entity, its doc and its help text
+        {
+            let eid = format!("{}::About:main", self.ns);
+            let meta_id = meta_id(&self.ns, &eid);
+            let props: Vec<(String, J)> = vec![("doc".into(), json!(ABOUT_DOC)), ("text".into(), json!(about_text(&self.ns)))];
+            live.insert(eid.clone());
+            live.insert(meta_id.clone());
+            if self.seen.get(&eid) != Some(&props) {
+                for (k, v) in &props { if let Err(e) = self.peer.publish(&eid, k, v) { eprintln!("graphlink-http: cannot publish {eid}.{k} yet: {e}"); } }
+                let meta = json!({"class": "About", "parents": ["About"], "properties": ["doc", "text"], "getters": [], "setters": []});
+                if let Err(e) = self.peer.publish(&meta_id, "meta", &meta) { eprintln!("graphlink-http: cannot publish {meta_id} yet: {e}"); }
+            }
+            seen.insert(eid, props);
+        }
         self.seen = seen;
         for gone in self.peer.nodes().into_iter().filter(|n| !live.contains(n)) { if let Err(e) = self.peer.retire(&gone) { eprintln!("graphlink-http: cannot retire {gone}: {e}"); } }
     }
@@ -106,3 +120,9 @@ impl Bridge {
 
 /// `<ns>::#meta:Fetch:<name>` for `<ns>::Fetch:<name>`: the names of a node as the seat reads them.
 fn meta_id(ns: &str, eid: &str) -> String { format!("{ns}::#meta:{}", eid.strip_prefix(&format!("{ns}::")).unwrap_or(eid)) }
+
+const ABOUT_DOC: &str = "web requests: create a Fetch, read its response";
+/// What the peer says about itself on `<ns>::About:main`: how a mind uses it.
+fn about_text(ns: &str) -> String {
+    "This peer makes web requests. Create <ns>::Fetch:<name> with url to make the request. Optional: method (default GET), headers, body, timeout_s, stream, bearer_env. A request is made once: a new name for each. Read finished on the entity, then status (ok or error), http_status, head, headers, body and ms; error says why a request failed. With stream, the pieces so far are chunks. Delete the entity to forget the request.".replace("<ns>", ns)
+}

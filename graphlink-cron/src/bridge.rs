@@ -79,6 +79,20 @@ impl Bridge {
             }
             seen.insert(eid, props);
         }
+        // the peer says what it is: one entity, its doc and its help text
+        {
+            let eid = format!("{}::About:main", self.ns);
+            let meta_id = meta_id(&self.ns, &eid);
+            let props: Vec<(String, J)> = vec![("doc".into(), json!(ABOUT_DOC)), ("text".into(), json!(about_text(&self.ns)))];
+            live.insert(eid.clone());
+            live.insert(meta_id.clone());
+            if self.seen.get(&eid) != Some(&props) {
+                for (k, v) in &props { if let Err(e) = self.peer.publish(&eid, k, v) { eprintln!("graphlink-cron: cannot publish {eid}.{k} yet: {e}"); } }
+                let meta = json!({"class": "About", "parents": ["About"], "properties": ["doc", "text"], "getters": [], "setters": []});
+                if let Err(e) = self.peer.publish(&meta_id, "meta", &meta) { eprintln!("graphlink-cron: cannot publish {meta_id} yet: {e}"); }
+            }
+            seen.insert(eid, props);
+        }
         self.seen = seen;
         for gone in self.peer.nodes().into_iter().filter(|n| !live.contains(n)) { if let Err(e) = self.peer.retire(&gone) { eprintln!("graphlink-cron: cannot retire {gone}: {e}"); } }
     }
@@ -86,3 +100,9 @@ impl Bridge {
 
 /// `<ns>::#meta:Cron:<name>` for `<ns>::Cron:<name>`: the names of a node as the seat reads them.
 fn meta_id(ns: &str, eid: &str) -> String { format!("{ns}::#meta:{}", eid.strip_prefix(&format!("{ns}::")).unwrap_or(eid)) }
+
+const ABOUT_DOC: &str = "one-shot timers: an entity fires once at an epoch second";
+/// What the peer says about itself on `<ns>::About:main`: how a mind uses it.
+fn about_text(ns: &str) -> String {
+    "This peer is a clock of one-shot timers. A timer is <ns>::Cron:<name>. Create it with at (an epoch second) to arm it, or without at to describe it; write at to arm it again (null disarms); delete it to disarm. Read armed on the entity and, once it has fired, status (ok), rc (0) and fired (the epoch second it fired). A timer fires once.".replace("<ns>", ns)
+}

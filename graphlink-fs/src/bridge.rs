@@ -112,13 +112,15 @@ impl Bridge {
         for (key, (ok, result)) in &self.acts {
             nodes.push((format!("{}::File:{key}", self.ns), vec![("result".into(), json!(result)), ("delivered".into(), json!(ok))]));
         }
+        nodes.push((format!("{}::About:main", self.ns), vec![("doc".into(), json!(ABOUT_DOC)), ("text".into(), json!(about_text(&self.ns)))]));
         for (eid, props) in &nodes {
             live.insert(eid.clone());
             let meta_id = meta_id(&self.ns, eid);
             live.insert(meta_id.clone());
             if self.seen.get(eid) != Some(props) {
                 for (name, v) in props { if let Err(e) = self.peer.publish(eid, name, v) { eprintln!("graphlink-fs: cannot publish {eid}.{name} yet: {e}"); } }
-                let meta = json!({"class": if eid.contains(":append:") { "Append" } else { "File" }, "parents": [if eid.contains(":append:") { "Append" } else { "File" }], "properties": props.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), "getters": [], "setters": if eid.contains(":append:") { json!([]) } else { json!([{"name": "content", "prop": "content"}]) }});
+                let class = if eid.ends_with("::About:main") { "About" } else if eid.contains(":append:") { "Append" } else { "File" };
+                let meta = json!({"class": class, "parents": [class], "properties": props.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), "getters": [], "setters": if class == "File" { json!([{"name": "content", "prop": "content"}]) } else { json!([]) }});
                 if let Err(e) = self.peer.publish(&meta_id, "meta", &meta) { eprintln!("graphlink-fs: cannot publish {meta_id} yet: {e}"); }
             }
             seen.insert(eid.clone(), props.clone());
@@ -130,3 +132,9 @@ impl Bridge {
 
 /// `<ns>::#meta:File:<path>` for `<ns>::File:<path>`: the names of a node as the seat reads them.
 fn meta_id(ns: &str, eid: &str) -> String { format!("{ns}::#meta:{}", eid.strip_prefix(&format!("{ns}::")).unwrap_or(eid)) }
+
+const ABOUT_DOC: &str = "the files under the seat's folder: read, write and append";
+/// What the peer says about itself on `<ns>::About:main`: how a mind uses it.
+fn about_text(ns: &str) -> String {
+    "This peer is a folder. A file under its root is <ns>::File:<path>, a path relative to the root (an absolute path or one with .. is refused). Create it with content to write the file, or without content to attach a file that exists; write content to replace it; delete the entity to delete the file. Read exists, size, mtime and content on the entity (error says \"not text\" for a file that is not text). To append, create <ns>::File:<path>:append:<n> with text; it says delivered and result on itself.".replace("<ns>", ns)
+}
