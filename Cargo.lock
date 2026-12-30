@@ -1189,6 +1189,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "graphlink-audio"
+version = "0.4.1"
+dependencies = [
+ "graphlink-core",
+ "graphlink-shm",
+ "serde_json",
+]
+
+[[package]]
 name = "graphlink-auth"
 version = "0.4.1"
 dependencies = [
