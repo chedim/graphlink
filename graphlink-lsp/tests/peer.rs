@@ -89,3 +89,15 @@ fn a_server_made_by_two_separate_writes_exists_once_it_has_both_exts_and_argv() 
     let refusals: Vec<Option<String>> = seat.events.iter().filter_map(|e| match e { graphlink_core::link::Event::Op(graphlink_core::frame::Op::Res { refused, .. }) => Some(refused.clone()), _ => None }).collect();
     assert!(refusals.iter().all(Option::is_none), "neither write was refused: {refusals:?}");
 }
+
+/// The seat's door makes an entity by writing its props one by one (`entity_create`): a Server is made when both `exts` and `argv` are in.
+#[test]
+fn a_server_made_by_writing_its_props_one_by_one_is_the_one_made_by_a_create() {
+    let (mut seat, mut b, _d) = rig("server-props", 4);
+    seat.write("w1", "lsp::Server:py", "exts", json!(["py"]));
+    seat.write("w2", "lsp::Server:py", "argv", json!(["pyright-langserver", "--stdio"]));
+    run(&mut seat, &mut b, 15);
+    assert_eq!(seat.cell("lsp::Server:py", "state"), Some(json!("idle")));
+    assert_eq!(seat.cell("lsp::Server:py", "command"), Some(json!("pyright-langserver --stdio")));
+    assert_eq!(seat.cell("lsp::Server:py", "exts"), Some(json!(["py"])));
+}

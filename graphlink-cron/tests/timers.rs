@@ -99,3 +99,14 @@ fn the_peer_writes_its_own_doc_and_help_on_its_about_entity() {
     let t = text.as_str().unwrap_or("");
     for want in ["cron::Cron:<name>", "at", "armed", "status", "rc", "fired", "disarm"] { assert!(t.contains(want), "the help names {want:?}: {t}"); }
 }
+
+/// The seat's door makes an entity by writing its props one by one (`entity_create`): `at` written alone makes the timer and arms it.
+#[test]
+fn a_cron_made_by_writing_its_at_arms_it_as_a_create_with_at_does() {
+    let (mut seat, mut b) = rig("cron-props");
+    seat.write("w1", "cron::Cron:t", "at", json!(150.0));
+    turns(&mut seat, &mut b, 120.0);
+    assert_eq!(seat.cell("cron::Cron:t", "armed"), Some(json!(true)));
+    turns(&mut seat, &mut b, 151.0);
+    assert_eq!(seat.cell("cron::Cron:t", "status"), Some(json!("ok")));
+}

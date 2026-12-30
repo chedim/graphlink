@@ -121,3 +121,12 @@ fn the_peer_writes_its_own_doc_and_help_on_its_about_entity() {
     let t = text.as_str().unwrap_or("");
     for want in ["fs::File:<path>", "relative to the root", "content", "exists", "size", "mtime", "not text", "fs::File:<path>:append:<n>", "delivered", "result"] { assert!(t.contains(want), "the help names {want:?}: {t}"); }
 }
+
+#[test]
+fn a_file_made_by_writing_its_content_is_the_one_a_create_with_content_makes() {
+    let root = dir("create-prop");
+    let (mut seat, mut b) = rig("fs-create-prop", &root);
+    seat.write("w1", "fs::File:a/c.txt", "content", json!("hi"));
+    wait(&mut seat, &mut b, "fs::File:a/c.txt", "content", json!("hi"));
+    assert_eq!(std::fs::read_to_string(root.join("a/c.txt")).unwrap(), "hi");
+}

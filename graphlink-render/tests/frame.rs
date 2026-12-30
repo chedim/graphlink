@@ -147,3 +147,19 @@ fn deleting_the_surface_takes_its_frame_with_it() {
     assert_eq!(seat.cell("render::Surface:s", "status"), None);
     assert_eq!(seat.cell("render::Frame:s", "png"), None);
 }
+
+/// The seat's door makes an entity by writing its props one by one (`entity_create`: one write per prop, no `{props}` create): the same scene is drawn.
+#[test]
+fn a_scene_made_by_writing_every_prop_one_by_one_is_drawn_as_the_one_made_by_creates() {
+    let (mut seat, mut b) = rig("r-flat-props");
+    let mut n = 0;
+    let mut each = |seat: &mut FakeSeat, id: &str, props: J| for (k, v) in props.as_object().unwrap() { n += 1; seat.write(&format!("p{n}"), &format!("render::{id}"), k, v.clone()); };
+    each(&mut seat, "Camera:c", json!({"mode": "flat", "near": 0, "far": 10, "tx": 100, "ty": 50, "zoom": 1}));
+    each(&mut seat, "Node:r", json!({"parent": null, "pos": [0, 0, 0]}));
+    each(&mut seat, "Node:q", json!({"parent": "render::Node:r", "kind": "quad", "pos": [100, 50, 1], "size": [40, 20, 0], "colour": "#ff0000"}));
+    each(&mut seat, "Surface:s", json!({"width": 200, "height": 100, "background": "#000000", "camera": "render::Camera:c", "root": "render::Node:r", "output": "png"}));
+    turns(&mut seat, &mut b);
+    assert_eq!(seat.cell("render::Surface:s", "status"), Some(json!("ok")));
+    let f = frame(&seat, "s");
+    assert!(near(px(&f, 100, 50), [255, 0, 0]) && near(px(&f, 10, 10), [0, 0, 0]));
+}

@@ -77,3 +77,14 @@ fn deleting_the_page_closes_its_tab() {
     r.seat.write("d", "browser::Page:a", "", serde_json::Value::Null);
     r.until("one tab", |r| r.b.tabs() == 1);
 }
+
+/// The seat's door makes an entity by writing its props one by one (`entity_create`): a Page made by writing its `url` is the one a create makes.
+#[test]
+fn a_page_made_by_writing_its_url_is_opened_as_by_a_create() {
+    let Some(c) = chrome() else { return };
+    let base = site::serve();
+    let mut r = Rig::new("open-prop", Some(c));
+    r.seat.write("w1", "browser::Page:a", "url", json!(format!("{base}/one")));
+    r.until("the page is ok", |r| r.cell("Page:a", "status") == Some(json!("ok")));
+    assert_eq!(r.cell("Page:a", "title"), Some(json!("Page One")));
+}

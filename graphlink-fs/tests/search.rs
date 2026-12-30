@@ -94,3 +94,17 @@ fn a_search_skips_ignored_and_binary_files_and_says_how_many_it_skipped() {
     let end = Instant::now() + Duration::from_secs(10);
     while !seat.cell("fs::Search:bad", "error").and_then(|v| v.as_str().map(|s| !s.is_empty())).unwrap_or(false) { b.tick(1.0).unwrap(); seat.pump(); assert!(Instant::now() < end, "a bad regex says why"); std::thread::sleep(Duration::from_millis(15)); }
 }
+
+/// The seat's door makes an entity by writing its props one by one (`entity_create`): a Glob and a Search are the ones a create makes.
+#[test]
+fn a_glob_and_a_search_made_by_writing_their_props_one_by_one_answer_as_when_created() {
+    let root = dir("props");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/a.rs"), "Needle here\nnothing\n").unwrap();
+    let (mut seat, mut b) = rig("fs-search-props", &root);
+    seat.write("w1", "fs::Glob:g", "pattern", json!("**/*.rs"));
+    until(&mut seat, &mut b, "fs::Glob:g", "paths", json!([f("src/a.rs")]));
+    seat.write("w2", "fs::Search:s", "pattern", json!("needle"));
+    seat.write("w3", "fs::Search:s", "ignore_case", json!(true));
+    until(&mut seat, &mut b, "fs::Search:s", "count", json!(1));
+}
