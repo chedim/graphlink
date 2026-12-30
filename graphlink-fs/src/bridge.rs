@@ -1,6 +1,7 @@
 //! The turn of the bridge: the seat's edits of the graph are applied to the disk, then every attached file is read and what changed is published.
 use crate::git::Git;
 use crate::peer::Peer;
+use graphlink_core::draft::Drafts;
 use graphlink_core::frame::Op;
 use graphlink_core::link::Event;
 use serde_json::{json, Value as J};
@@ -31,10 +32,12 @@ pub struct Bridge {
     /// the files as the watcher spells their paths
     cpaths: HashMap<String, PathBuf>,
     changed: HashSet<String>,
+    /// the edit and read acts the seat is making prop by prop (its door writes `old`, then `new`, ...): done when a turn passes with no write to them
+    drafts: Drafts,
 }
 
 impl Bridge {
-    pub fn new(peer: Peer, ns: &str, root: PathBuf) -> Bridge { let canon = root.canonicalize().unwrap_or_else(|_| root.clone()); Bridge { canon,  peer, ns: ns.to_string(), git: Git::new(ns, root.clone()), queries: crate::search::Queries::new(ns, root.clone()), root, files: BTreeMap::new(), acts: BTreeMap::new(), diffs: BTreeMap::new(), acts2: BTreeMap::new(), seen: HashMap::new(), read: HashMap::new(), watch: Watch::new(), cpaths: HashMap::new(), changed: HashSet::new() } }
+    pub fn new(peer: Peer, ns: &str, root: PathBuf) -> Bridge { let canon = root.canonicalize().unwrap_or_else(|_| root.clone()); Bridge { canon,  peer, ns: ns.to_string(), git: Git::new(ns, root.clone()), queries: crate::search::Queries::new(ns, root.clone()), root, files: BTreeMap::new(), acts: BTreeMap::new(), diffs: BTreeMap::new(), acts2: BTreeMap::new(), seen: HashMap::new(), read: HashMap::new(), watch: Watch::new(), cpaths: HashMap::new(), changed: HashSet::new(), drafts: Drafts::new() } }
 
     /// How many times the peer ran git (tests read it: a quiet repository is not read).
     pub fn git_runs(&self) -> usize { self.git.runs() }
@@ -47,6 +50,7 @@ impl Bridge {
                 self.peer.reply(wid, refused)?;
             }
         }
+        self.make_drafts();
         if self.peer.is_open() { self.sync(); }
         if let Err(e) = self.peer.drive() { eprintln!("graphlink-fs: {e}"); }
         Ok(())
@@ -70,7 +74,7 @@ impl Bridge {
     fn apply_one(&mut self, id: &str, prop: &str, value: &J) -> Option<String> {
         if self.git.parse(id).is_some() { return self.git.apply(id, prop, value); }
         if self.queries.parse(id).is_some() { return self.queries.apply(id, prop, value); }
-        for kind in ["edit", "read"] { if let Some((rel, n)) = id.strip_prefix(&format!("{}::File:", self.ns)).and_then(|r| r.split_once(&format!(":{kind}:"))) { return self.act2(kind, rel, n, prop, value); } }
+        if let Some((kind, rel, n)) = self.act2_of(id) { return self.act2(kind, rel, n, prop, value); }
         if let Some((rel, n)) = id.strip_prefix(&format!("{}::File:", self.ns)).and_then(|r| r.split_once(":append:")) { return self.act(rel, n, prop, value); }
         if let Some(key) = id.strip_prefix(&format!("{}::Diff:", self.ns)) { return self.diff_edit(key, prop, value); }
         let (rel, path) = match self.path_of(id) { Ok(x) => x, Err(why) => return Some(why) };
@@ -89,6 +93,20 @@ impl Bridge {
             ("content", J::String(text)) => match write(&path, text) { Ok(()) => { self.files.insert(rel, ()); None } Err(why) => Some(why) },
             ("content", _) => Some(format!("refused: {rel}.content is text")),
             _ => Some(format!("{id}.{prop} is not writable: only `content` is, and removing the entity removes the file")),
+        }
+    }
+
+    /// `(kind, path, n)` when `id` is an edit or a read act of a file.
+    fn act2_of<'a>(&self, id: &'a str) -> Option<(&'static str, &'a str, &'a str)> {
+        let r = id.strip_prefix(&format!("{}::File:", self.ns))?;
+        ["edit", "read"].into_iter().find_map(|kind| r.split_once(&format!(":{kind}:")).map(|(rel, n)| (kind, rel, n)))
+    }
+
+    /// The acts written prop by prop in an earlier turn and not since are done now, once, with what was written.
+    fn make_drafts(&mut self) {
+        for (id, props) in self.drafts.ready() {
+            let Some((kind, rel, n)) = self.act2_of(&id).map(|(k, r, n)| (k, r.to_string(), n.to_string())) else { continue };
+            self.act2(kind, &rel, &n, "", &json!({"props": props}));
         }
     }
 
@@ -139,7 +157,10 @@ impl Bridge {
     fn act2(&mut self, kind: &str, rel: &str, n: &str, prop: &str, value: &J) -> Option<String> {
         let key = format!("{rel}:{kind}:{n}");
         let (_, path) = match self.path_of(&format!("{}::File:{rel}", self.ns)) { Ok(x) => x, Err(why) => return Some(why) };
-        if prop.is_empty() && value.is_null() { self.acts2.remove(&key); return None; }
+        let id = format!("{}::File:{key}", self.ns);
+        if prop.is_empty() && value.is_null() { self.acts2.remove(&key); self.drafts.forget(&id); return None; }
+        // written prop by prop (the seat's door makes an entity so): kept, the act is done when the writes are over
+        if !prop.is_empty() && !self.acts2.contains_key(&key) && (if kind == "edit" { &["old", "new", "all"][..] } else { &["from", "to"][..] }).contains(&prop) { self.drafts.write(&id, prop, value); return None; }
         if !prop.is_empty() { return Some(format!("{}::File:{key}.{prop} is not writable: an act is created once, with its props", self.ns)); }
         if self.acts2.contains_key(&key) { return None; }
         let props = value.get("props").cloned().unwrap_or(json!({}));

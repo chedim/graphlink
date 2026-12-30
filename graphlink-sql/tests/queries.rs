@@ -124,3 +124,25 @@ fn a_long_query_does_not_hold_the_turn_and_the_next_one_waits_its_turn_on_the_co
     assert!(!fast_before_slow, "queries run in the order they were created");
     wait(&mut seat, &mut b, "sql::Query:fast", "rows", json!([{"one": 1}]));
 }
+
+/// The seat's door makes an entity by writing its props one by one (`entity_create`: one write per prop, no `{props}` create): the statement runs once, after the last write.
+#[test]
+fn a_query_made_by_writing_its_props_one_by_one_runs_once_after_the_last_write() {
+    let f = db("props");
+    let (mut seat, mut b) = rig("sql-props", &f, "ro");
+    seat.write("w1", "sql::Query:pp", "sql", json!("SELECT a FROM t WHERE a > ? ORDER BY a"));
+    seat.write("w2", "sql::Query:pp", "params", json!([1]));
+    seat.write("w3", "sql::Query:pp", "max_rows", json!(1));
+    wait(&mut seat, &mut b, "sql::Query:pp", "status", json!("ok"));
+    wait(&mut seat, &mut b, "sql::Query:pp", "rows", json!([{"a": 2}]));
+    let refused = |w: &str| seat.events.iter().any(|e| matches!(e, graphlink_core::link::Event::Op(graphlink_core::frame::Op::Res { wid, refused: Some(_) }) if wid == w));
+    assert!(!refused("w1") && !refused("w2") && !refused("w3"));
+}
+
+#[test]
+fn a_query_written_without_sql_is_made_as_an_error_not_silence() {
+    let f = db("nosql");
+    let (mut seat, mut b) = rig("sql-nosql", &f, "ro");
+    seat.write("w1", "sql::Query:ns", "params", json!([1]));
+    wait(&mut seat, &mut b, "sql::Query:ns", "status", json!("error"));
+}

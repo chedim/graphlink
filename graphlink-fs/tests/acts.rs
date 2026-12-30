@@ -71,3 +71,29 @@ fn a_read_publishes_the_window_of_lines_and_the_line_count() {
     seat.write("r5", "fs::File:f.txt:read:5", "", json!({"props": {"from": 9}}));
     wait(&mut seat, &mut b, "fs::File:f.txt:read:5", "text", json!(""));
 }
+
+fn refused_w(seat: &FakeSeat, w: &str) -> bool { seat.events.iter().any(|e| matches!(e, graphlink_core::link::Event::Op(graphlink_core::frame::Op::Res { wid, refused: Some(_) }) if wid == w)) }
+
+/// The seat's door makes an entity by writing its props one by one (`entity_create`: one write per prop, no `{props}` create): the act is done once, after the last write.
+#[test]
+fn an_edit_made_by_writing_its_props_one_by_one_is_done_once_after_the_last_write() {
+    let (mut seat, mut b, root) = rig("edit-props", "alpha beta\ngamma\n");
+    for (w, p, v) in [("w1", "old", "beta"), ("w2", "new", "BETA")] { seat.write(w, "fs::File:f.txt:edit:1", p, json!(v)); }
+    wait(&mut seat, &mut b, "fs::File:f.txt:edit:1", "ok", json!(true));
+    assert!(!refused_w(&seat, "w1") && !refused_w(&seat, "w2"));
+    assert_eq!(seat.cell("fs::File:f.txt:edit:1", "replacements"), Some(json!(1)));
+    assert_eq!(std::fs::read_to_string(root.join("f.txt")).unwrap(), "alpha BETA\ngamma\n");
+    seat.write("w3", "fs::File:f.txt:edit:1", "old", json!("x"));   // done: its props are not writable
+    for _ in 0..10 { b.tick(1_000.0).unwrap(); seat.pump(); }
+    assert!(refused_w(&seat, "w3"));
+}
+
+#[test]
+fn a_read_made_by_writing_its_props_one_by_one_reads_the_window_after_the_last_write() {
+    let (mut seat, mut b, _root) = rig("read-props", "one\ntwo\nthree\nfour\n");
+    seat.write("w1", "fs::File:f.txt:read:1", "from", json!(2));
+    seat.write("w2", "fs::File:f.txt:read:1", "to", json!(3));
+    wait(&mut seat, &mut b, "fs::File:f.txt:read:1", "ok", json!(true));
+    assert_eq!(seat.cell("fs::File:f.txt:read:1", "text"), Some(json!("two\nthree\n")));
+    assert!(!refused_w(&seat, "w1") && !refused_w(&seat, "w2"));
+}

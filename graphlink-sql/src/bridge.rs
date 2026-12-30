@@ -1,5 +1,6 @@
 //! The turn of the bridge: a query entity the seat creates is run against the file, and its result is published as props of the same entity.
 use crate::peer::Peer;
+use graphlink_core::draft::Drafts;
 use graphlink_core::frame::Op;
 use graphlink_core::link::Event;
 use rusqlite::{Connection, OpenFlags};
@@ -21,6 +22,8 @@ pub struct Bridge {
     /// the queries of the graph (name -> the props shown: the statement and, once it has run, its result)
     queries: BTreeMap<String, Vec<(String, J)>>,
     seen: HashMap<String, Vec<(String, J)>>,
+    /// the queries the seat is making prop by prop (its door writes `sql`, then `params`, ...): run when a turn passes with no write to them
+    drafts: Drafts,
 }
 
 /// The connection of the worker with its statement cache, and the counters of parses and reuses (the engine's `prepared` and `reused`).
@@ -61,7 +64,7 @@ fn cell(v: rusqlite::types::ValueRef<'_>) -> J {
 }
 
 impl Bridge {
-    pub fn new(peer: Peer, ns: &str, db: PathBuf, mode: &str) -> Bridge { Bridge { peer, ns: ns.to_string(), db, mode: mode.to_string(), busy_timeout_ms: None, cache_statements: None, worker: None, queries: BTreeMap::new(), seen: HashMap::new() } }
+    pub fn new(peer: Peer, ns: &str, db: PathBuf, mode: &str) -> Bridge { Bridge { peer, ns: ns.to_string(), db, mode: mode.to_string(), busy_timeout_ms: None, cache_statements: None, worker: None, queries: BTreeMap::new(), seen: HashMap::new(), drafts: Drafts::new() } }
 
     /// How long SQLite waits on a lock before a run fails (the owner's opt-in; left out it waits until the lock is free). Set before the first query.
     pub fn busy_timeout_ms(mut self, ms: Option<u64>) -> Bridge { self.busy_timeout_ms = ms; self }
@@ -94,6 +97,7 @@ impl Bridge {
                 self.peer.reply(wid, refused)?;
             }
         }
+        self.make_drafts();
         if self.peer.is_open() { self.sync(); }
         if let Err(e) = self.peer.drive() { eprintln!("graphlink-sql: {e}"); }
         Ok(())
@@ -104,18 +108,29 @@ impl Bridge {
         let Some(name) = id.strip_prefix(&format!("{}::Query:", self.ns)).filter(|r| !r.is_empty()) else { return Some(format!("{id}: only {}::Query:<name> can be edited", self.ns)) };
         match (prop, value) {
             // the entity is removed from the graph: nothing in the database changes
-            ("", J::Null) => { self.queries.remove(name); None }
+            ("", J::Null) => { self.queries.remove(name); self.drafts.forget(name); None }
             // the entity is created: the statement runs
             ("", v) => {
                 if self.queries.contains_key(name) { return Some(format!("refused: {id} exists: delete it and create it again to run it again")); }
-                let p = v.get("props").cloned().unwrap_or(J::Null);
-                let get = |k: &str| p.get(k).cloned().unwrap_or(J::Null);
-                self.queries.insert(name.to_string(), vec![("sql".into(), get("sql")), ("params".into(), get("params")), ("max_rows".into(), get("max_rows"))]);
-                let _ = self.worker().send((name.to_string(), get("sql"), get("params"), get("max_rows")));
+                self.run(name, v.get("props").cloned().unwrap_or(J::Null));
                 None
             }
+            // written prop by prop (the seat's door makes an entity so): kept, the statement runs when the writes are over
+            (p @ ("sql" | "params" | "max_rows"), v) if !self.queries.contains_key(name) => { self.drafts.write(name, p, v); None }
             _ => Some(format!("{id}.{prop} is not writable: create the entity to run a statement, delete it to remove it")),
         }
+    }
+
+    /// The statement of a query entity runs (on the worker); its props are shown as they are.
+    fn run(&mut self, name: &str, p: J) {
+        let get = |k: &str| p.get(k).cloned().unwrap_or(J::Null);
+        self.queries.insert(name.to_string(), vec![("sql".into(), get("sql")), ("params".into(), get("params")), ("max_rows".into(), get("max_rows"))]);
+        let _ = self.worker().send((name.to_string(), get("sql"), get("params"), get("max_rows")));
+    }
+
+    /// The queries written prop by prop in an earlier turn and not since run now, once, with what was written (a missing `sql` is the entity's `error`, as a refusal cannot be said any more).
+    fn make_drafts(&mut self) {
+        for (name, props) in self.drafts.ready() { self.run(&name, J::Object(props)); }
     }
 
     fn sync(&mut self) {
