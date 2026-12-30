@@ -53,14 +53,14 @@ impl Bridge {
         Ok(())
     }
 
-    fn target<'a>(&self, id: &'a str) -> Option<Target<'a>> {
-        let rest = id.strip_prefix(&format!("{}::Meeting:", self.ns)).filter(|r| !r.is_empty())?;
     /// A meeting or an act of this id is there (a refused batch takes back only what it began).
     fn made(&self, id: &str) -> bool { match self.target(id) { Some(Target::Meeting(k)) => self.meetings.contains_key(k), Some(Target::Act(r, _)) => self.acts.contains_key(r), None => true } }
 
     /// A refused batch takes back what it began: a meeting it joined is left, an act it began is forgotten.
     fn discard(&mut self, id: &str) { self.apply(id, "", &J::Null); }
 
+    fn target<'a>(&self, id: &'a str) -> Option<Target<'a>> {
+        let rest = id.strip_prefix(&format!("{}::Meeting:", self.ns)).filter(|r| !r.is_empty())?;
         for k in ACTS { if let Some((key, n)) = rest.rsplit_once(&format!(":{k}:")) { if !key.is_empty() && !n.is_empty() { return Some(Target::Act(rest, k)); } } }
         Some(Target::Meeting(rest))
     }

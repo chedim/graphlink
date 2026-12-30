@@ -53,17 +53,17 @@ impl Bridge {
         Ok(())
     }
 
-    fn target<'a>(&self, id: &'a str) -> Option<Target<'a>> {
-        let rest = id.strip_prefix(&format!("{}::Page:", self.ns)).filter(|r| !r.is_empty())?;
-        for k in ACTS { if let Some((key, n)) = rest.rsplit_once(&format!(":{k}:")) { if !key.is_empty() && !n.is_empty() { return Some(Target::Act(rest, k)); } } }
-        Some(Target::Page(rest))
-    }
     /// A page or an act of this id is there (a refused batch takes back only what it began).
     fn made(&self, id: &str) -> bool { match self.target(id) { Some(Target::Page(k)) => self.pages.contains_key(k), Some(Target::Act(r, _)) => self.acts.contains_key(r), None => true } }
 
     /// A refused batch takes back what it began: a page it opened is closed, an act it began is forgotten.
     fn discard(&mut self, id: &str) { self.apply(id, "", &J::Null); }
 
+    fn target<'a>(&self, id: &'a str) -> Option<Target<'a>> {
+        let rest = id.strip_prefix(&format!("{}::Page:", self.ns)).filter(|r| !r.is_empty())?;
+        for k in ACTS { if let Some((key, n)) = rest.rsplit_once(&format!(":{k}:")) { if !key.is_empty() && !n.is_empty() { return Some(Target::Act(rest, k)); } } }
+        Some(Target::Page(rest))
+    }
 
     /// One edit of the graph, made true in the browser. `None` accepted; `Some(why)` is the refusal.
     fn apply(&mut self, id: &str, prop: &str, value: &J) -> Option<String> {
