@@ -25,11 +25,17 @@ pub struct Bridge {
 
 /// A name the sound server takes in a module argument without quoting.
 fn valid_name(n: &str) -> bool { !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c)) }
+/// What every module this peer loads carries in its arguments, and what the start of a peer unloads (docs/audio-router.md, "Leaving").
+pub fn marker(ns: &str) -> String { format!("graphlink.audio={ns}") }
 /// A property list as a module argument: the value has its own quotes inside the argument's (a description with spaces survives only so; checked against PulseAudio 17)
-fn description_arg(key: &str, desc: &str) -> String { format!("{key}=\"device.description='{desc}'\"") }
+fn description_arg(key: &str, desc: &str, ns: &str) -> String { format!("{key}=\"device.description='{desc}' {}\"", marker(ns)) }
 
 impl Bridge {
     pub fn new(peer: Peer, ns: &str, mut sound: Box<dyn Sound>) -> Result<Bridge, String> {
+        // an earlier run killed (kill -9) left its modules in the server: they are unloaded, the seat makes its entities again
+        let mut left = sound.marked(&marker(ns))?;
+        left.sort_unstable_by(|a, b| b.cmp(a));
+        for m in left { if let Err(e) = sound.unload(m) { eprintln!("graphlink-audio: cannot unload the leftover module {m}: {e}"); } }
         let devs = sound.devices()?;
         Ok(Bridge { peer, ns: ns.to_string(), sound, devs, virtuals: BTreeMap::new(), routes: BTreeMap::new(), drafts: BTreeMap::new(), seen: HashMap::new() })
     }
@@ -79,14 +85,42 @@ impl Bridge {
     fn start_route(&mut self, key: &str) {
         let Some(r) = self.routes.get(key) else { return };
         let (Some(from), Some(to)) = (r.from.clone(), r.to.clone()) else { return };
-        let find = |name: &str, kind: Kind| match self.devs.iter().find(|d| d.name == name) {
+        let find = |name: &str, kind: Kind| { let real = self.resolve(name); match self.devs.iter().find(|d| d.name == real) {
             None => Err(format!("no {} named {name} (yet)", kind.word())),
             Some(d) if d.kind != kind => Err(format!("{name} is a {}: a route plays from a source to a sink", d.kind.word())),
-            Some(_) => Ok(()),
-        };
-        let outcome = find(&from, Kind::Source).and_then(|_| find(&to, Kind::Sink)).and_then(|_| self.sound.load("module-loopback", &[format!("source={from}"), format!("sink={to}")]));
+            Some(_) => Ok(real),
+        } };
+        let outcome = find(&from, Kind::Source).and_then(|from| find(&to, Kind::Sink).map(|to| (from, to))).and_then(|(from, to)| self.sound.load("module-loopback", &[format!("source={from}"), format!("sink={to}"), format!("sink_input_properties=\"{}\"", marker(&self.ns))]));
         let r = self.routes.get_mut(key).expect("the route is still there");
         match outcome { Ok(m) => { r.module = Some(m); r.error = None; } Err(why) => { r.module = None; r.error = Some(why); } }
+    }
+
+    /// The device a route's name means: a device of exactly that name, else the plain name given to a `Virtual` (`n`, `n-feed`, `n.monitor`) as the server really named it.
+    fn resolve(&self, name: &str) -> String {
+        if self.devs.iter().any(|d| d.name == name) { return name.to_string(); }
+        for (n, v) in &self.virtuals {
+            let (sink, source) = self.real_names(n, v);
+            let monitor_of = |s: &Option<String>| s.as_ref().and_then(|s| self.devs.iter().find(|d| d.monitor_of.as_deref() == Some(s)).map(|d| d.name.clone()));
+            let found = if v.mic { match name { x if x == format!("{n}-feed") => sink.clone(), x if x == format!("{n}-feed.monitor") => monitor_of(&sink), x if x == n => source.clone(), _ => None } }
+                else { match name { x if x == n => sink.clone(), x if x == format!("{n}.monitor") => monitor_of(&sink), _ => None } };
+            if let Some(f) = found { return f; }
+        }
+        name.to_string()
+    }
+
+    /// The names the server really gave a virtual device's sink and source (None while it has announced no such device): the device made by the module this peer loaded, else (a server that does not say) the name asked for.
+    fn real_names(&self, n: &str, v: &Virt) -> (Option<String>, Option<String>) {
+        let Some(first) = v.modules.first() else { return (None, None) };
+        let by_module = |kind: Kind, m: Option<&u32>, asked: &str| {
+            let owned = m.and_then(|m| self.devs.iter().find(|d| d.kind == kind && d.owner_module == Some(*m) && (kind == Kind::Sink || d.monitor_of.is_none())));
+            owned.or_else(|| self.devs.iter().find(|d| d.name == asked && d.owner_module.is_none())).map(|d| d.name.clone())
+        };
+        if v.mic { (by_module(Kind::Sink, Some(first), &format!("{n}-feed")), by_module(Kind::Source, v.modules.get(1), n)) }
+        else {
+            let sink = by_module(Kind::Sink, Some(first), n);
+            let monitor = sink.as_ref().and_then(|s| self.devs.iter().find(|d| d.monitor_of.as_deref() == Some(s)).map(|d| d.name.clone()));
+            (sink, monitor)
+        }
     }
 
     fn stop_route(&mut self, key: &str) {
@@ -137,8 +171,8 @@ impl Bridge {
         let mut v = Virt { mic, desc: desc.clone(), modules: vec![], error: None };
         let sink = if mic { format!("{name}-feed") } else { name.to_string() };
         let sink_desc = if mic { format!("{desc} feed") } else { desc.clone() };
-        let steps: Vec<(&str, Vec<String>)> = std::iter::once(("module-null-sink", vec![format!("sink_name={sink}"), description_arg("sink_properties", &sink_desc)]))
-            .chain(mic.then(|| ("module-virtual-source", vec![format!("source_name={name}"), format!("master={sink}.monitor"), description_arg("source_properties", &desc)]))).collect();
+        let steps: Vec<(&str, Vec<String>)> = std::iter::once(("module-null-sink", vec![format!("sink_name={sink}"), description_arg("sink_properties", &sink_desc, &self.ns)]))
+            .chain(mic.then(|| ("module-virtual-source", vec![format!("source_name={name}"), format!("master={sink}.monitor"), description_arg("source_properties", &desc, &self.ns)]))).collect();
         for (module, args) in steps {
             match self.sound.load(module, &args) {
                 Ok(m) => v.modules.push(m),
@@ -196,9 +230,10 @@ impl Bridge {
             self.put(&mut live, &mut seen, format!("{ns}::Device:{}", d.name), "Device", props, &[]);
         }
         let virtuals: Vec<(String, J, J, J, J, J)> = self.virtuals.iter().map(|(n, v)| {
-            let (sink, source) = if v.mic { (format!("{n}-feed"), n.clone()) } else { (n.clone(), format!("{n}.monitor")) };
+            let (sink, source) = self.real_names(n, v);
+            let (sink, source) = (opt(&sink), opt(&source));
             let desc = if v.desc.is_empty() { n.clone() } else { v.desc.clone() };
-            (n.clone(), json!(if v.mic { "microphone" } else { "speaker" }), json!(desc), json!(sink), json!(source), json!(!v.modules.is_empty() && v.error.is_none()))
+            (n.clone(), json!(if v.mic { "microphone" } else { "speaker" }), json!(desc), sink.clone(), source.clone(), json!(!v.modules.is_empty() && v.error.is_none() && !sink.is_null() && !source.is_null()))
         }).collect();
         for (n, kind, desc, sink, source, active) in virtuals {
             let error = opt(&self.virtuals[&n].error);

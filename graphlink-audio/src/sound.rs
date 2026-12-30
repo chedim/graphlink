@@ -11,13 +11,15 @@ impl Kind { pub fn word(self) -> &'static str { match self { Kind::Source => "so
 
 /// One source or sink of the server.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Dev { pub name: String, pub kind: Kind, pub description: String, pub state: String, pub volume: Option<f64>, pub muted: bool, pub monitor_of: Option<String> }
+pub struct Dev { pub name: String, pub kind: Kind, pub description: String, pub state: String, pub volume: Option<f64>, pub muted: bool, pub monitor_of: Option<String>, pub owner_module: Option<u32> }
 
 pub trait Sound {
     /// Every source and sink the server has now.
     fn devices(&mut self) -> Result<Vec<Dev>, String>;
     /// The indexes of the modules loaded in the server now.
     fn modules(&mut self) -> Result<Vec<u32>, String>;
+    /// The indexes of the loaded modules whose arguments contain `marker`.
+    fn marked(&mut self, marker: &str) -> Result<Vec<u32>, String>;
     /// Loads a module (`key=value` arguments); its index, or the server's words.
     fn load(&mut self, module: &str, args: &[String]) -> Result<u32, String>;
     fn unload(&mut self, idx: u32) -> Result<(), String>;
@@ -61,6 +63,7 @@ impl Sound for Pactl {
         parse_devices(&sinks, &sources)
     }
     fn modules(&mut self) -> Result<Vec<u32>, String> { Ok(parse_modules(&self.run(&["list", "short", "modules"])?)) }
+    fn marked(&mut self, marker: &str) -> Result<Vec<u32>, String> { Ok(parse_marked(&self.run(&["list", "short", "modules"])?, marker)) }
     fn load(&mut self, module: &str, args: &[String]) -> Result<u32, String> {
         let mut a: Vec<&str> = vec!["load-module", module];
         a.extend(args.iter().map(String::as_str));
@@ -86,11 +89,12 @@ pub fn parse_devices(sinks: &str, sources: &str) -> Result<Vec<Dev>, String> {
         match serde_json::from_str::<J>(t) { Ok(J::Array(a)) => Ok(a), Ok(_) => Err(format!("pactl list {what}: not a list")), Err(e) => Err(format!("pactl list {what}: not JSON (pactl 16 or newer is needed): {e}")) }
     };
     let sinks = list(sinks, "sinks")?;
-    let monitors: HashMap<String, String> = sinks.iter().filter_map(|s| Some((s.get("monitor_source_name")?.as_str()?.to_string(), s.get("name")?.as_str()?.to_string()))).collect();
+    let monitors: HashMap<String, String> = sinks.iter().filter_map(|s| Some((s.get("monitor_source").or_else(|| s.get("monitor_source_name"))?.as_str()?.to_string(), s.get("name")?.as_str()?.to_string()))).collect();
     let one = |v: &J, kind: Kind| -> Option<Dev> {
         let name = v.get("name")?.as_str()?.to_string();
         let volume = v.get("volume").and_then(|v| v.as_object()).and_then(|o| o.values().next()).and_then(|c| c.get("value_percent")).and_then(|p| p.as_str()).and_then(|p| p.trim_end_matches('%').trim().parse::<f64>().ok());
         Some(Dev {
+            owner_module: v.get("owner_module").and_then(|m| m.as_u64()).map(|m| m as u32),
             monitor_of: if kind == Kind::Source { monitors.get(&name).cloned() } else { None },
             description: v.get("description").and_then(|d| d.as_str()).unwrap_or("").to_string(),
             state: v.get("state").and_then(|d| d.as_str()).unwrap_or("").to_lowercase(),
@@ -106,6 +110,9 @@ pub fn parse_devices(sinks: &str, sources: &str) -> Result<Vec<Dev>, String> {
 /// The module indexes from `pactl list short modules` (one per line, tab separated, the index first).
 pub fn parse_modules(text: &str) -> Vec<u32> { text.lines().filter_map(|l| l.split_whitespace().next()?.parse().ok()).collect() }
 
+/// The module indexes from `pactl list short modules` whose line (index, name, arguments) contains `marker`.
+pub fn parse_marked(text: &str, marker: &str) -> Vec<u32> { text.lines().filter(|l| l.contains(marker)).filter_map(|l| l.split_whitespace().next()?.parse().ok()).collect() }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,6 +125,17 @@ mod tests {
         assert_eq!((d[0].name.as_str(), d[0].kind, d[0].volume, d[0].state.as_str()), ("alsa_out.x", Kind::Sink, Some(75.0), "running"));
         assert_eq!((d[1].monitor_of.as_deref(), d[1].muted, d[1].volume), (Some("alsa_out.x"), true, None));
         assert_eq!((d[2].monitor_of.clone(), d[2].volume), (None, Some(100.0)));
+    }
+    #[test]
+    fn the_device_names_the_module_that_made_it_and_the_marked_modules_are_found_by_their_arguments() {
+        let sinks = r#"[{"index":1,"name":"s","owner_module":12,"description":"","state":"IDLE","mute":false,"monitor_source_name":"s.monitor","volume":{}}]"#;
+        let sources = r#"[{"index":2,"name":"output.v","owner_module":13,"description":"","state":"IDLE","mute":false,"volume":{}},{"index":3,"name":"x","owner_module":null,"description":"","state":"IDLE","mute":false,"volume":{}}]"#;
+        let d = parse_devices(sinks, sources).unwrap();
+        assert_eq!((d[0].owner_module, d[1].owner_module, d[2].owner_module), (Some(12), Some(13), None));
+        let pa17 = r#"[{"index":1,"name":"s","owner_module":12,"description":"","state":"IDLE","mute":false,"monitor_source":"s.monitor","volume":{}}]"#;
+        let d = parse_devices(pa17, r#"[{"index":2,"name":"s.monitor","description":"","state":"IDLE","mute":false,"volume":{}}]"#).unwrap();
+        assert_eq!(d[1].monitor_of.as_deref(), Some("s"), "PulseAudio 17 names the key monitor_source");
+        assert_eq!(parse_marked("0\tmodule-x\t\n12\tmodule-null-sink\tsink_name=s sink_properties=graphlink.audio=audio\n14\tmodule-null-sink\tsink_name=t\n", "graphlink.audio=audio"), vec![12]);
     }
     #[test]
     fn a_pactl_that_prints_no_json_is_named_as_too_old() {
