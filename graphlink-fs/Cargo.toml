@@ -20,3 +20,4 @@ path = "src/main.rs"
 graphlink-core = { workspace = true }
 graphlink-shm = { workspace = true }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+similar = "2"
