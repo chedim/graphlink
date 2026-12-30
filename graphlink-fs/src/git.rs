@@ -7,10 +7,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
+use crate::watch::Watch;
 
 pub type Props = Vec<(String, J)>;
 pub type Nodes = Vec<(String, Props)>;
-type Tracker = Arc<Mutex<HashSet<u32>>>;
+/// The pids of the running git, and how many gits were run (a count the tests read: a quiet repository is not read).
+#[derive(Default)]
+pub struct Track { pids: Mutex<HashSet<u32>>, runs: std::sync::atomic::AtomicUsize }
+type Tracker = Arc<Track>;
 type Cache = Arc<Mutex<HashMap<String, Props>>>;
 
 /// The classes of git; the bridge hands every write to them here.
@@ -29,9 +33,10 @@ fn run3(t: &Tracker, cwd: &Path, args: &[&str]) -> (bool, Vec<u8>, String) {
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
     let child = match child { Ok(c) => c, Err(e) => return (false, vec![], format!("cannot run git: {e}")) };
     let pid = child.id();
-    t.lock().unwrap_or_else(|e| e.into_inner()).insert(pid);
+    t.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    t.pids.lock().unwrap_or_else(|e| e.into_inner()).insert(pid);
     let out = child.wait_with_output();
-    t.lock().unwrap_or_else(|e| e.into_inner()).remove(&pid);
+    t.pids.lock().unwrap_or_else(|e| e.into_inner()).remove(&pid);
     match out {
         Ok(o) => {
             let mut said = String::from_utf8_lossy(&o.stdout).trim().to_string();
@@ -63,6 +68,12 @@ enum Done { Refreshed { repo: String, gen: u64, result: Result<(Props, Nodes), S
 struct Repo {
     rel: String,
     abs: PathBuf,
+    /// where the watcher says the repository is (the root as the disk spells it) and the git dirs that are not inside it
+    cabs: PathBuf,
+    gitdirs: Vec<PathBuf>,
+    /// something changed on the disk (or was asked) since the last reading: the repository is read once more
+    dirty: bool,
+    watch_error: String,
     url_asked: String,
     state: String,
     error: String,
@@ -83,6 +94,7 @@ struct Repo {
 pub struct Git {
     ns: String,
     root: PathBuf,
+    canon: PathBuf,
     repos: BTreeMap<String, Repo>,
     tx: Sender<Done>,
     rx: Receiver<Done>,
@@ -91,12 +103,15 @@ pub struct Git {
 
 impl Drop for Git {
     /// A peer exits gracefully: the git it started is stopped.
-    fn drop(&mut self) { for pid in self.pids.lock().unwrap_or_else(|e| e.into_inner()).iter() { unsafe { libc_kill(*pid as i32) }; } }
+    fn drop(&mut self) { for pid in self.pids.pids.lock().unwrap_or_else(|e| e.into_inner()).iter() { unsafe { libc_kill(*pid as i32) }; } }
 }
 unsafe fn libc_kill(pid: i32) { extern "C" { fn kill(pid: i32, sig: i32) -> i32; } kill(pid, 15); }
 
 impl Git {
-    pub fn new(ns: &str, root: PathBuf) -> Git { let (tx, rx) = channel(); Git { ns: ns.to_string(), root, repos: BTreeMap::new(), tx, rx, pids: Arc::new(Mutex::new(HashSet::new())) } }
+    pub fn new(ns: &str, root: PathBuf) -> Git { let (tx, rx) = channel(); Git { ns: ns.to_string(), canon: root.canonicalize().unwrap_or_else(|_| root.clone()), root, repos: BTreeMap::new(), tx, rx, pids: Arc::new(Track::default()) } }
+
+    /// How many times git was run by this peer.
+    pub fn runs(&self) -> usize { self.pids.runs.load(std::sync::atomic::Ordering::SeqCst) }
 
     fn id(&self, class: &str, rest: &str) -> String { format!("{}::{class}:{rest}", self.ns) }
 
@@ -184,7 +199,7 @@ impl Git {
                             let Some(v) = value.as_str() else { return Some(format!("{id}.{prop} is a time")) };
                             let rp = self.repos.get_mut(r).unwrap();
                             let e = rp.asked.entry(format!("History:{rest}")).or_default();
-                            set(e, prop, json!(v)); return None;
+                            set(e, prop, json!(v)); rp.dirty = true; return None;
                         }
                         self.ask(r, class, rest, prop, value)
                     }
@@ -199,11 +214,12 @@ impl Git {
         let id = self.id(class, &format!("{r}:{rest}"));
         let rp = self.repos.get_mut(r).unwrap();
         let k = format!("{class}:{rest}");
-        if prop.is_empty() && value.is_null() { rp.asked.remove(&k); rp.cache.lock().unwrap_or_else(|e| e.into_inner()).remove(&k); return None; }
+        if prop.is_empty() && value.is_null() { rp.asked.remove(&k); rp.dirty = true; rp.cache.lock().unwrap_or_else(|e| e.into_inner()).remove(&k); return None; }
         if !prop.is_empty() && !(class == "History") { return Some(format!("{id}.{prop} is not writable: it is read; create the entity to read it")); }
         let mut p: Props = vec![];
         if let Some(o) = value.get("props").and_then(J::as_object) { for (a, b) in o { p.push((a.clone(), b.clone())); } }
         rp.asked.entry(k).or_insert(p);
+        rp.dirty = true;
         None
     }
 
@@ -227,7 +243,8 @@ impl Git {
             if k == "path" {
                 let abs = if s == "." { self.root.clone() } else { self.root.join(&s) };
                 let same = self.repos.get(r).map_or(false, |x| x.rel == s);
-                if !same { self.repos.insert(r.to_string(), Repo { rel: s, abs, url_asked: String::new(), state: String::new(), error: String::new(), clone_error: String::new(), cloning: false, gen: 0, refreshing: false, busy: false, queue: VecDeque::new(), extra: vec![], snap: vec![], receipts: BTreeMap::new(), asked: BTreeMap::new(), cache: Arc::new(Mutex::new(HashMap::new())) }); }
+                let cabs = if s == "." { self.canon.clone() } else { self.canon.join(&s) };
+                if !same { self.repos.insert(r.to_string(), Repo { rel: s, cabs, abs, gitdirs: vec![], dirty: true, watch_error: String::new(), url_asked: String::new(), state: String::new(), error: String::new(), clone_error: String::new(), cloning: false, gen: 0, refreshing: false, busy: false, queue: VecDeque::new(), extra: vec![], snap: vec![], receipts: BTreeMap::new(), asked: BTreeMap::new(), cache: Arc::new(Mutex::new(HashMap::new())) }); }
             } else {
                 let rp = self.repos.get_mut(r).unwrap();
                 rp.url_asked = s.clone(); rp.cloning = true; rp.clone_error.clear();
@@ -240,7 +257,8 @@ impl Git {
     fn push(&mut self, r: &str, j: Job) { if let Some(rp) = self.repos.get_mut(r) { rp.queue.push_back(j); } }
 
     /// One turn: take what the threads finished, start what is due (the next job of each repository, a reading of it), and say what the repositories are now.
-    pub fn nodes(&mut self) -> Nodes {
+    pub fn nodes(&mut self, watch: &mut Watch, events: &[PathBuf]) -> Nodes {
+        for ev in events { for rp in self.repos.values_mut() { if ev.starts_with(&rp.cabs) || rp.gitdirs.iter().any(|g| ev.starts_with(g)) { rp.dirty = true; } } }
         while let Ok(d) = self.rx.try_recv() {
             match d {
                 Done::Refreshed { repo, gen, result } => if let Some(rp) = self.repos.get_mut(&repo) {
@@ -252,7 +270,7 @@ impl Git {
                     }
                 },
                 Done::Job { repo, out } => if let Some(rp) = self.repos.get_mut(&repo) {
-                    rp.busy = false; rp.gen += 1;
+                    rp.busy = false; rp.gen += 1; rp.dirty = true;
                     for (eid, p) in out.receipts { let e = rp.receipts.entry(eid).or_default(); for (k, v) in p { set(e, &k, v); } }
                     for eid in out.drop { rp.receipts.remove(&eid); }
                     for k in out.ask { rp.asked.entry(k).or_default(); }
@@ -268,7 +286,9 @@ impl Git {
                 let (tx, t, abs, root, ns, r) = (self.tx.clone(), self.pids.clone(), rp.abs.clone(), self.root.clone(), ns.clone(), r.clone());
                 std::thread::spawn(move || { let out = do_job(&t, &ns, &r, &abs, &root, job); let _ = tx.send(Done::Job { repo: r, out }); });
             } }
-            if !rp.refreshing && !rp.cloning {
+            if rp.dirty && !rp.refreshing && !rp.cloning {
+                rp.dirty = false;
+                rp.watch_error = rp.watch(watch);
                 rp.refreshing = true;
                 let (tx, t, abs, ns, r, asked, cache, gen) = (self.tx.clone(), self.pids.clone(), rp.abs.clone(), ns.clone(), r.clone(), rp.asked.clone(), rp.cache.clone(), rp.gen);
                 std::thread::spawn(move || { let result = refresh(&t, &ns, &r, &abs, &asked, &cache); let _ = tx.send(Done::Refreshed { repo: r, gen, result }); });
@@ -281,7 +301,7 @@ impl Git {
             let mut add = |m: &mut BTreeMap<String, Props>, eid: String, p: Props| { if !m.contains_key(&eid) { order.push(eid.clone()); } m.insert(eid, p); };
             let state = if rp.cloning { "cloning".to_string() } else { rp.state.clone() };
             let mut rprops: Props = vec![("path".into(), json!(rp.rel))];
-            if !state.is_empty() { rprops.push(("state".into(), json!(state))); let err = if rp.state == "absent" && !rp.clone_error.is_empty() { rp.clone_error.clone() } else if state == "cloning" { String::new() } else { rp.error.clone() }; rprops.push(("error".into(), json!(err))); }
+            if !state.is_empty() { rprops.push(("state".into(), json!(state))); let err = if rp.state == "absent" && !rp.clone_error.is_empty() { rp.clone_error.clone() } else if state == "cloning" { String::new() } else { rp.error.clone() }; let err = if err.is_empty() { rp.watch_error.clone() } else { err }; rprops.push(("error".into(), json!(err))); }
             for (k, v) in &rp.extra { set(&mut rprops, k, v.clone()); }
             if !rp.extra.iter().any(|(k, _)| k == "url") && !rp.url_asked.is_empty() { set(&mut rprops, "url", json!(rp.url_asked)); }
             add(&mut m, format!("{ns}::Repo:{r}"), rprops);
@@ -290,6 +310,27 @@ impl Git {
             for eid in order { let p = m.remove(&eid).unwrap(); out.push((eid, p)); }
         }
         out
+    }
+}
+
+impl Repo {
+    /// Watches the working tree and the git dir (when it is elsewhere: a linked worktree, a submodule); what could not be watched is the answer.
+    fn watch(&mut self, w: &mut Watch) -> String {
+        if let Ok(c) = self.abs.canonicalize() { self.cabs = c; }
+        let mut errs: Vec<String> = vec![];
+        let mut dirs: Vec<PathBuf> = vec![];
+        let dotgit = self.abs.join(".git");
+        if dotgit.is_file() {
+            if let Some(g) = std::fs::read_to_string(&dotgit).ok().and_then(|t| t.trim().strip_prefix("gitdir:").map(|g| g.trim().to_string())) {
+                let g = self.abs.join(g);
+                let common = std::fs::read_to_string(g.join("commondir")).ok().map(|c| g.join(c.trim()));
+                for d in std::iter::once(g).chain(common) { dirs.push(d.canonicalize().unwrap_or(d)); }
+            }
+        }
+        if let Err(e) = w.ensure(&self.cabs, true) { errs.push(e); }
+        for d in &dirs { if !d.starts_with(&self.cabs) { if let Err(e) = w.ensure(d, true) { errs.push(e); } } }
+        self.gitdirs = dirs;
+        errs.join("; ")
     }
 }
 

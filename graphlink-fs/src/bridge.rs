@@ -6,6 +6,7 @@ use graphlink_core::link::Event;
 use serde_json::{json, Value as J};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use crate::watch::Watch;
 
 pub struct Bridge {
     pub peer: Peer,
@@ -22,11 +23,20 @@ pub struct Bridge {
     /// the edit and read acts (`<path>:edit:<n>`, `<path>:read:<n>`) -> what they say about themselves
     acts2: BTreeMap<String, Vec<(String, J)>>,
     /// what a file read as, by path, with the size and mtime it had: a file whose size and mtime did not move is not read again (a large file is read once per change)
-    read: HashMap<String, ((u64, std::time::SystemTime), Vec<(String, J)>)>,
+    read: HashMap<String, (Option<(u64, std::time::SystemTime)>, Vec<(String, J)>)>,
+    /// the disk, watched: a file is read when the watcher said it changed (or the peer wrote it), and not before
+    watch: Watch,
+    canon: PathBuf,
+    /// the files as the watcher spells their paths
+    cpaths: HashMap<String, PathBuf>,
+    changed: HashSet<String>,
 }
 
 impl Bridge {
-    pub fn new(peer: Peer, ns: &str, root: PathBuf) -> Bridge { Bridge { peer, ns: ns.to_string(), git: Git::new(ns, root.clone()), root, files: BTreeMap::new(), acts: BTreeMap::new(), diffs: BTreeMap::new(), acts2: BTreeMap::new(), seen: HashMap::new(), read: HashMap::new() } }
+    pub fn new(peer: Peer, ns: &str, root: PathBuf) -> Bridge { let canon = root.canonicalize().unwrap_or_else(|_| root.clone()); Bridge { canon,  peer, ns: ns.to_string(), git: Git::new(ns, root.clone()), root, files: BTreeMap::new(), acts: BTreeMap::new(), diffs: BTreeMap::new(), acts2: BTreeMap::new(), seen: HashMap::new(), read: HashMap::new(), watch: Watch::new(), cpaths: HashMap::new(), changed: HashSet::new() } }
+
+    /// How many times the peer ran git (tests read it: a quiet repository is not read).
+    pub fn git_runs(&self) -> usize { self.git.runs() }
 
     pub fn tick(&mut self, _now: f64) -> Result<(), String> {
         let events = self.peer.poll()?;
@@ -51,6 +61,12 @@ impl Bridge {
 
     /// One edit of the graph, made true on the disk. `None` accepted; `Some(why)` is the refusal.
     fn apply(&mut self, id: &str, prop: &str, value: &J) -> Option<String> {
+        let ns = format!("{}::File:", self.ns);
+        if let Some(r) = id.strip_prefix(&ns) { for k in self.files.keys() { if r == k || r.starts_with(&format!("{k}:")) { self.changed.insert(k.clone()); } } }
+        self.apply_one(id, prop, value)
+    }
+
+    fn apply_one(&mut self, id: &str, prop: &str, value: &J) -> Option<String> {
         if self.git.parse(id).is_some() { return self.git.apply(id, prop, value); }
         for kind in ["edit", "read"] { if let Some((rel, n)) = id.strip_prefix(&format!("{}::File:", self.ns)).and_then(|r| r.split_once(&format!(":{kind}:"))) { return self.act2(kind, rel, n, prop, value); } }
         if let Some((rel, n)) = id.strip_prefix(&format!("{}::File:", self.ns)).and_then(|r| r.split_once(":append:")) { return self.act(rel, n, prop, value); }
@@ -165,27 +181,41 @@ impl Bridge {
         let mut live: HashSet<String> = HashSet::new();
         let mut seen: HashMap<String, Vec<(String, J)>> = HashMap::new();
         let mut nodes: Vec<(String, Vec<(String, J)>)> = vec![];
-        for rel in self.files.keys() {
+        let events = self.watch.drain();
+        let rels: Vec<String> = self.files.keys().cloned().collect();
+        for rel in &rels {
+            // the watcher spells a path as the disk does: the folder of the file, resolved
+            if !self.cpaths.contains_key(rel) || self.changed.contains(rel) {
+                let path = self.root.join(rel);
+                let cp = match (path.parent().and_then(|p| p.canonicalize().ok()), path.file_name()) { (Some(p), Some(n)) => p.join(n), _ => self.canon.join(rel) };
+                self.cpaths.insert(rel.clone(), cp);
+            }
+        }
+        for ev in &events { for rel in &rels { if self.cpaths[rel].starts_with(ev) { self.changed.insert(rel.clone()); } } }
+        for rel in &rels {
             let path = self.root.join(rel);
             let mut props: Vec<(String, J)> = vec![];
-            match std::fs::metadata(&path) {
+            let watched = match self.cpaths[rel].parent() { Some(dir) => self.watch.ensure(dir, false), None => Ok(()) };
+            let again = self.changed.remove(rel) || !self.read.contains_key(rel);
+            if !again { props = self.read[rel].1.clone(); } else { match std::fs::metadata(&path) {
                 Ok(m) => {
                     let stamp = (m.len(), m.modified().unwrap_or(std::time::UNIX_EPOCH));
-                    if let Some((_, p)) = self.read.get(rel).filter(|(was, _)| *was == stamp) { props = p.clone(); } else {
+                    if let Some((_, p)) = self.read.get(rel).filter(|(was, _)| *was == Some(stamp)) { props = p.clone(); } else {
                         props.push(("exists".into(), json!(true)));
                         props.push(("size".into(), json!(m.len())));
                         let mtime = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs_f64()).unwrap_or(0.0);
                         props.push(("mtime".into(), json!(mtime)));
                         match std::fs::read(&path).map(String::from_utf8) { Ok(Ok(text)) => props.push(("content".into(), json!(text))), Ok(Err(_)) => props.push(("error".into(), json!("not text"))), Err(e) => props.push(("error".into(), json!(e.to_string()))) }
-                        self.read.insert(rel.clone(), (stamp, props.clone()));
+                        self.read.insert(rel.clone(), (Some(stamp), props.clone()));
                     }
                 }
-                Err(_) => { self.read.remove(rel); props.push(("exists".into(), json!(false))); }
-            }
+                Err(_) => { props.push(("exists".into(), json!(false))); self.read.insert(rel.clone(), (None, props.clone())); }
+            } }
+            if let Err(why) = watched { if !props.iter().any(|(k, _)| k == "error") { props.push(("error".into(), json!(why))); } }
             nodes.push((format!("{}::File:{rel}", self.ns), props));
         }
         for (key, props) in &self.acts2 { nodes.push((format!("{}::File:{key}", self.ns), props.clone())); }
-        nodes.extend(self.git.nodes());
+        nodes.extend(self.git.nodes(&mut self.watch, &events));
         let mut diff_nodes: Vec<(String, Vec<(String, J)>)> = vec![];
         for (key, (ok, result)) in &self.acts {
             nodes.push((format!("{}::File:{key}", self.ns), vec![("result".into(), json!(result)), ("delivered".into(), json!(ok))]));
@@ -251,6 +281,8 @@ FILES. <ns>::File:<path> is a file, <path> relative to the root (an absolute pat
 - read (<ns>::File:<path>:read:<n>), with from and to (1-based lines, to included, either may be left out): says text, just those lines, and lines, how many lines the file has. ok is false when the file is not text.
 
 DIFF. Create <ns>::Diff:<key> and write left and right, the ids of two <ns>::File:<path> entities; read diff, a list of hunks {left_line, right_line, removed, added} (lines 1-based; removed and added are lists of lines; [] means the files are the same) and error (empty, or why there is no diff: a file is absent or not text). It follows the files as they change. Delete the entity to forget it.
+
+FOLLOWING THE DISK. Files, diffs and git entities follow the disk by watching it (the host's native file watcher), not by polling: a change made on the disk by anything changes the entities, and a repository or file that nothing touches is not read. If the watcher cannot start or cannot watch a path, error says so on the entity (Repo, File).
 
 GIT. The repositories under the root, by the host's own git (its credentials; this peer holds no token). <r> is a name you choose for a repository (no colon).
 - <ns>::Repo:<r>: create it with path (relative to the root) to open the repository there. If path holds no repository, state says absent and error says why; write url to clone it there (state is cloning, then ready; the peer goes on meanwhile). Read path, url, head (the id of the Ref HEAD is on), bare, state, error. Delete the entity to forget the repository (nothing on the disk is removed).

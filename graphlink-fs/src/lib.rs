@@ -6,3 +6,4 @@ pub mod cli;
 pub mod git;
 pub mod peer;
 pub mod serve;
+pub mod watch;

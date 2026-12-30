@@ -12,7 +12,7 @@ Status: `Diff` is built (the fs peer). `Git` and `Remotes` are built (the fs pee
 | `diff` | read | a list of hunks: `{left_line, right_line, removed: [text], added: [text]}`; an empty list is "the same" |
 | `error` | read | why there is no `diff` (a file is absent, a file is binary) |
 
-The diff is made again when either file changes (the file entities are already reactive). `left_line` and `right_line` are 1-based; for a pure insert `removed` is empty and `left_line` is the line the text comes before, and the reverse for a pure delete. With no `error`, `error` reads `""`; with an `error`, `diff` reads null.
+The diff is made again when either file changes (the file entities follow the disk by watching). `left_line` and `right_line` are 1-based; for a pure insert `removed` is empty and `left_line` is the line the text comes before, and the reverse for a pure delete. With no `error`, `error` reads `""`; with an `error`, `diff` reads null.
 
 ## `Git` (the fs peer: it owns the folder, so the repositories in it)
 
@@ -49,6 +49,8 @@ Time is an entity, not a verb. These too are made by creating them; the key says
 | `Change` | `<r>:<from>:<to>` | between two commits (shas or ref names): `files` (`{path, state}`, state `added`, `modified`, `deleted`) and `diff`: a list of `{path, binary, hunks}` (the hunks are made by the same code as `Diff`, from the two versions of the file; a file that is not text has `binary: true` and no hunks), each hunk as in `Diff`: `{left_line, right_line, removed: [text], added: [text]}`; `error` |
 
 `At`, `History` and `Change` follow the repository: a ref that moves moves their answer.
+
+**The entities follow the disk by watching, not by polling.** The peer watches (with the host's native file watcher: FSEvents, inotify, kqueue, through the `notify` crate) each open repository's working tree and its git dir (`HEAD`, the refs, `packed-refs`, the index, `FETCH_HEAD`), and the folders of the attached `File` entities. A change on the disk (a commit, a branch switch, a fetch, an edit made by anything, not only by the seat) marks the repository dirty, and one reading of it is made: `Repo`, `Ref`, `Remote`, `Work` and the asked `Commit`, `Tree`, `Blob`, `At`, `History` and `Change` are read again. A quiet repository is not read: no event, no `git`. After a job of the peer's own (stage, commit, push, a ref write, ...) the repository is read once more. If the platform's watcher cannot start or cannot watch a path, that is said on the entity (`error` of the `Repo`, of the `File`), and the peer does not fall back to polling.
 
 ## Remotes (push and fetch are in)
 

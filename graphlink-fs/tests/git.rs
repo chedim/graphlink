@@ -352,3 +352,37 @@ fn the_peer_says_what_the_git_classes_are_on_its_about_entity() {
     let t = seat.cell("fs::About:main", "text").and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
     for want in ["fs::Repo:", "path", "url", "fs::Ref:", "fs::Commit:", "fs::Tree:", "fs::Blob:", "fs::Work:", "stage", "commit", "fs::At:", "fs::History:", "fs::Change:", "fs::Remote:", "push", "fetch", "force", ":edit:", ":read:", "replacements", "lines"] { assert!(t.contains(want), "the help names {want:?}: {t}"); }
 }
+
+#[test]
+fn a_commit_a_branch_switch_and_an_edit_made_on_the_disk_change_the_entities_without_a_write_from_the_seat() {
+    let d = Dir::new(); let p = repo(&d, "f"); let c1 = sha(&p, "HEAD");
+    let (mut seat, mut b) = rig("git-follow", &d);
+    open(&mut seat, &mut b, "r", "f");
+    create(&mut seat, "at", "fs::At:r:HEAD", json!({}));
+    until(&mut seat, &mut b, "fs::At:r:HEAD", "commit", is(cid("r", &c1)));
+    // an edit on the disk
+    std::fs::write(p.join("a.txt"), "one\nTWO\n").unwrap();
+    until(&mut seat, &mut b, "fs::Work:r", "changes", is(json!([{"path": "a.txt", "state": "modified"}])));
+    // a commit on the disk
+    git(&p, &["commit", "-q", "-a", "-m", "second"]);
+    let c2 = sha(&p, "HEAD");
+    until(&mut seat, &mut b, "fs::Ref:r:heads/main", "target", is(cid("r", &c2)));
+    until(&mut seat, &mut b, "fs::Work:r", "changes", is(json!([])));
+    until(&mut seat, &mut b, "fs::At:r:HEAD", "commit", is(cid("r", &c2)));
+    // a branch switch on the disk
+    git(&p, &["switch", "-q", "-c", "other"]);
+    until(&mut seat, &mut b, "fs::Repo:r", "head", is(json!("fs::Ref:r:heads/other")));
+    until(&mut seat, &mut b, "fs::Ref:r:heads/other", "target", is(cid("r", &c2)));
+}
+
+#[test]
+fn a_quiet_repository_causes_no_git_runs() {
+    let d = Dir::new(); let _p = repo(&d, "q");
+    let (mut seat, mut b) = rig("git-quiet", &d);
+    open(&mut seat, &mut b, "r", "q");
+    spin(&mut seat, &mut b, 100);
+    let before = b.git_runs();
+    assert!(before > 0, "the repository was read once");
+    spin(&mut seat, &mut b, 100);
+    assert_eq!(b.git_runs(), before, "no event on the disk, no git");
+}
