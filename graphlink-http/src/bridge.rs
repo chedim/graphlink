@@ -1,4 +1,6 @@
 //! The turn of the bridge: a Fetch entity the seat creates is a request made (a Query, a web search); its response is published as props of the same entity; removing the entity forgets it.
+use graphlink_vault::{Native, Store};
+use std::sync::Arc;
 use crate::{client, search};
 use crate::peer::Peer;
 use graphlink_core::frame::Op;
@@ -22,10 +24,15 @@ pub struct Bridge {
     seen: HashMap<String, Vec<(String, J)>>,
     /// entities the seat is making prop by prop (its door writes `url`, then `as`, ...): id -> (props so far, written in this turn); made when a turn passes with no write to it
     drafts: BTreeMap<String, (serde_json::Map<String, J>, bool)>,
+    /// where the search key (the secret `tavily`) is read from, by name, when a request is built
+    store: Arc<dyn Store>,
 }
 
 impl Bridge {
-    pub fn new(peer: Peer, ns: &str) -> Bridge { Bridge { peer, ns: ns.to_string(), fetches: BTreeMap::new(), queries: BTreeMap::new(), seen: HashMap::new(), drafts: BTreeMap::new() } }
+    /// the peer on the machine's own secret store
+    pub fn new(peer: Peer, ns: &str) -> Bridge { Bridge::with_store(peer, ns, Arc::new(Native)) }
+    /// the peer on a given store (a test's `Memory`)
+    pub fn with_store(peer: Peer, ns: &str, store: Arc<dyn Store>) -> Bridge { Bridge { peer, ns: ns.to_string(), fetches: BTreeMap::new(), queries: BTreeMap::new(), seen: HashMap::new(), drafts: BTreeMap::new(), store } }
 
     pub fn tick(&mut self, _now: f64) -> Result<(), String> {
         let events = self.peer.poll()?;
@@ -112,7 +119,8 @@ impl Bridge {
                 let props = v.get("props").cloned().unwrap_or_else(|| json!({}));
                 if let Err(why) = search::check(&props) { return Some(why); }
                 let (tx, rx) = channel();
-                std::thread::spawn(move || { let _ = tx.send(search::search(&props)); });
+                let store = self.store.clone();
+                std::thread::spawn(move || { let _ = tx.send(search::search(&props, store.as_ref())); });
                 let started = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
                 self.queries.insert(id.to_string(), Query { rx, started, t0: Instant::now(), end: None });
                 None
@@ -217,5 +225,5 @@ fn meta_id(ns: &str, eid: &str) -> String { format!("{ns}::#meta:{}", eid.strip_
 const ABOUT_DOC: &str = "web requests and web search: create a Fetch or a Query, read its response";
 /// What the peer says about itself on `<ns>::About:main`: how a mind uses it.
 fn about_text(ns: &str) -> String {
-    "This peer makes web requests. Create <ns>::Fetch:<name> with url to make the request. Optional: method (default GET), headers, body, timeout_s, stream, bearer_env, as. With as text the body is the web page as readable text (no tags, scripts or styles; paragraphs, headings, list items and table rows stay on their own lines); with as markdown it is the page as markdown (headings, lists, links, code; inline link targets as the page wrote them); with as raw, the default, it is the response exactly as it came. A body that is not HTML (JSON, plain text) is left as it is in every mode. With as text or markdown on an HTML page, links is a list of {text, url} for the page's links, urls made absolute. A request is made once: a new name for each. Read finished on the entity, then status (ok or error), http_status, head, headers, body, links, final_url and ms; error says why a request failed. With stream, the pieces so far are chunks. Redirects are not followed: a 3xx is the response, its location header says where to go (make a new request there), and final_url is the url that answered, which is the url asked. Delete the entity to forget the request. To search the web create <ns>::Query:<name> with text, the question. Optional: site (a domain, or a list of domains: only results from them), recent (whole days: only results from the last n days), count (how many results). What is not written is not sent. The key of the search service is the peer's own (the environment variable TAVILY_API_KEY of its process, on no entity); GRAPHLINK_SEARCH_URL in that environment names another endpoint. A Query is made once, like a Fetch: a new name for each, and deleting it forgets it. Read finished on the entity, then status (ok or error), results (a list of {title, url, snippet}, best first) and error (why it failed, in plain words: the key is not set, the service refused, no network). A result is a page to read: its url is for a Fetch with as text.".replace("<ns>", ns)
+    "This peer makes web requests. Create <ns>::Fetch:<name> with url to make the request. Optional: method (default GET), headers, body, timeout_s, stream, bearer_env, as. With as text the body is the web page as readable text (no tags, scripts or styles; paragraphs, headings, list items and table rows stay on their own lines); with as markdown it is the page as markdown (headings, lists, links, code; inline link targets as the page wrote them); with as raw, the default, it is the response exactly as it came. A body that is not HTML (JSON, plain text) is left as it is in every mode. With as text or markdown on an HTML page, links is a list of {text, url} for the page's links, urls made absolute. A request is made once: a new name for each. Read finished on the entity, then status (ok or error), http_status, head, headers, body, links, final_url and ms; error says why a request failed. With stream, the pieces so far are chunks. Redirects are not followed: a 3xx is the response, its location header says where to go (make a new request there), and final_url is the url that answered, which is the url asked. Delete the entity to forget the request. To search the web create <ns>::Query:<name> with text, the question. Optional: site (a domain, or a list of domains: only results from them), recent (whole days: only results from the last n days), count (how many results). What is not written is not sent. The key of the search service is the secret named tavily in the vault: write it once as vault::Secret:tavily (create it with a value); it is on no entity, and without it a Query is an error that says so. GRAPHLINK_SEARCH_URL in the peer's environment names another endpoint. A Query is made once, like a Fetch: a new name for each, and deleting it forgets it. Read finished on the entity, then status (ok or error), results (a list of {title, url, snippet}, best first) and error (why it failed, in plain words: the secret tavily is not written, the service refused, no network). A result is a page to read: its url is for a Fetch with as text.".replace("<ns>", ns)
 }

@@ -122,7 +122,10 @@ fn release(held: &mut String, secrets: &[String], all: bool) -> String {
 }
 
 /// Makes the request `req` ({url, method?, headers?, body?, stream?, lines?, keep?, bearer_env?, timeout_s?}). With `stream` each piece of text goes to `on_chunk` as it is read. Err is the reason of a failure.
-pub fn request(req: &J, on_chunk: &mut dyn FnMut(&str)) -> Result<Response, String> {
+pub fn request(req: &J, on_chunk: &mut dyn FnMut(&str)) -> Result<Response, String> { request_with(req, None, on_chunk) }
+
+/// `request`, with a bearer value the caller already holds (a secret read from the vault at this moment): sent as `Authorization: Bearer`, masked in everything read back; `bearer_env` is not used then.
+pub fn request_with(req: &J, bearer_value: Option<String>, on_chunk: &mut dyn FnMut(&str)) -> Result<Response, String> {
     let url = req.get("url").and_then(J::as_str).unwrap_or("");
     let (tls, host, port, path) = parse(url)?;
     let mode = match req.get("as") { None | Some(J::Null) => As::Raw, Some(J::String(m)) if m == "raw" => As::Raw, Some(J::String(m)) if m == "text" => As::Text, Some(J::String(m)) if m == "markdown" => As::Markdown, Some(_) => return Err("as must be text, markdown or raw".into()) };
@@ -137,6 +140,7 @@ pub fn request(req: &J, on_chunk: &mut dyn FnMut(&str)) -> Result<Response, Stri
     let keep = stream && req.get("keep").and_then(J::as_bool).unwrap_or(false);
     let mut secrets: Vec<String> = Vec::new();
     let bearer: Option<String> = match req.get("bearer_env") {
+        _ if bearer_value.is_some() => { secrets.extend(bearer_value.clone()); bearer_value }
         None | Some(J::Null) => None,
         Some(J::String(var)) => match std::env::var(var) {
             Ok(v) if !v.is_empty() => { secrets.push(v.clone()); Some(v) }

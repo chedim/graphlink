@@ -1279,6 +1279,7 @@ version = "0.4.1"
 dependencies = [
  "graphlink-core",
  "graphlink-shm",
+ "graphlink-vault",
  "htmd",
  "html2text",
  "rcgen",

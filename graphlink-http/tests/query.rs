@@ -1,7 +1,9 @@
-//! A Query entity is a web search (README.md): created with `text` and optional `site`, `recent`, `count`, answered on its props. The search service is a local fake that checks what the peer sends and answers like Tavily; no real network, no real key.
+//! A Query entity is a web search (README.md): created with `text` and optional `site`, `recent`, `count`, answered on its props. The search service is a local fake that checks what the peer sends and answers like Tavily; no real network, no real key. The key is the vault secret `tavily`, read from a `Memory` store the peer is given (never the machine's).
 mod common;
 use common::*;
 use graphlink_http::bridge::Bridge;
+use graphlink_vault::{Memory, Store};
+use std::sync::Arc;
 use serde_json::{json, Value as J};
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -12,10 +14,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 static ENV: Mutex<()> = Mutex::new(());
 const KEY: &str = "tvly-fake-key-0123456789";
 
-fn rig(tag: &str) -> (FakeSeat, Bridge) {
+fn rig(tag: &str) -> (FakeSeat, Bridge) { rig_with(tag, Some(KEY)) }
+/// a peer whose store holds the secret `tavily` = `key` (or nothing)
+fn rig_with(tag: &str, key: Option<&str>) -> (FakeSeat, Bridge) {
     let mut seat = FakeSeat::start(tag);
     let peer = seat.peer();
-    let mut b = Bridge::new(peer, NS);
+    let store = Arc::new(Memory::default());
+    if let Some(k) = key { store.set("tavily", k).unwrap(); }
+    let mut b = Bridge::with_store(peer, NS, store);
     for _ in 0..30 { b.tick(1_000.0).unwrap(); seat.pump(); }
     (seat, b)
 }
@@ -68,7 +74,7 @@ const ANSWER: &str = r#"{"query":"q","results":[{"title":"A page","url":"https:/
 fn a_query_sends_what_is_written_and_publishes_title_url_snippet() {
     let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let (url, srv) = server(json_reply("200 OK", ANSWER));
-    std::env::set_var("GRAPHLINK_SEARCH_URL", &url); std::env::set_var("TAVILY_API_KEY", KEY);
+    std::env::set_var("GRAPHLINK_SEARCH_URL", &url);
     let (mut seat, mut b) = rig("hq-ok");
     seat.write("w1", "http::Query:a", "", json!({"cls": "Query", "props": {"text": "rust news", "site": ["a.test", "b.test"], "recent": 3, "count": 2}}));
     wait(&mut seat, &mut b, "http::Query:a", "finished", json!(true));
@@ -85,7 +91,7 @@ fn a_query_sends_what_is_written_and_publishes_title_url_snippet() {
 fn what_is_not_written_is_not_sent_and_a_single_site_is_a_list_of_one() {
     let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let (url, srv) = server(json_reply("200 OK", r#"{"results":[]}"#));
-    std::env::set_var("GRAPHLINK_SEARCH_URL", &url); std::env::set_var("TAVILY_API_KEY", KEY);
+    std::env::set_var("GRAPHLINK_SEARCH_URL", &url);
     let (mut seat, mut b) = rig("hq-bare");
     seat.write("w1", "http::Query:b", "", json!({"cls": "Query", "props": {"text": "only text"}}));
     wait(&mut seat, &mut b, "http::Query:b", "finished", json!(true));
@@ -102,13 +108,26 @@ fn what_is_not_written_is_not_sent_and_a_single_site_is_a_list_of_one() {
 fn a_key_that_is_not_set_is_an_error_in_plain_words_and_nothing_is_sent() {
     let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let l = TcpListener::bind("127.0.0.1:0").unwrap(); l.set_nonblocking(true).unwrap();
-    std::env::set_var("GRAPHLINK_SEARCH_URL", format!("http://{}/search", l.local_addr().unwrap())); std::env::remove_var("TAVILY_API_KEY");
-    let (mut seat, mut b) = rig("hq-nokey");
+    std::env::set_var("GRAPHLINK_SEARCH_URL", format!("http://{}/search", l.local_addr().unwrap()));
+    let (mut seat, mut b) = rig_with("hq-nokey", None);
     seat.write("w1", "http::Query:n", "", json!({"cls": "Query", "props": {"text": "t"}}));
     wait(&mut seat, &mut b, "http::Query:n", "status", json!("error"));
     assert_eq!(seat.cell("http::Query:n", "finished"), Some(json!(true)));
     let why = seat.cell("http::Query:n", "error").unwrap().to_string();
-    assert!(why.contains("TAVILY_API_KEY") && why.contains("not set"), "{why}");
+    assert!(why.contains("tavily") && why.contains("vault::Secret:tavily") && !why.contains(KEY), "{why}");
+    assert!(l.accept().is_err(), "no request was made");
+}
+
+#[test]
+fn the_environment_is_no_key_only_the_vault_secret_is() {
+    let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let l = TcpListener::bind("127.0.0.1:0").unwrap(); l.set_nonblocking(true).unwrap();
+    std::env::set_var("GRAPHLINK_SEARCH_URL", format!("http://{}/search", l.local_addr().unwrap()));
+    std::env::set_var("TAVILY_API_KEY", KEY);
+    let (mut seat, mut b) = rig_with("hq-envkey", None);
+    seat.write("w1", "http::Query:e", "", json!({"cls": "Query", "props": {"text": "t"}}));
+    wait(&mut seat, &mut b, "http::Query:e", "status", json!("error"));
+    std::env::remove_var("TAVILY_API_KEY");
     assert!(l.accept().is_err(), "no request was made");
 }
 
@@ -116,7 +135,7 @@ fn a_key_that_is_not_set_is_an_error_in_plain_words_and_nothing_is_sent() {
 fn a_refusal_of_the_service_is_an_error_that_does_not_carry_the_key() {
     let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let (url, _srv) = server(json_reply("401 Unauthorized", &format!(r#"{{"detail":{{"error":"Unauthorized: invalid API key {KEY}"}}}}"#)));
-    std::env::set_var("GRAPHLINK_SEARCH_URL", &url); std::env::set_var("TAVILY_API_KEY", KEY);
+    std::env::set_var("GRAPHLINK_SEARCH_URL", &url);
     let (mut seat, mut b) = rig("hq-refused");
     seat.write("w1", "http::Query:r", "", json!({"cls": "Query", "props": {"text": "t"}}));
     wait(&mut seat, &mut b, "http::Query:r", "status", json!("error"));
@@ -130,7 +149,7 @@ fn a_refusal_of_the_service_is_an_error_that_does_not_carry_the_key() {
 fn no_network_is_an_error_and_a_query_is_made_once_and_forgotten_on_removal() {
     let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let dead = { let l = TcpListener::bind("127.0.0.1:0").unwrap(); l.local_addr().unwrap() };
-    std::env::set_var("GRAPHLINK_SEARCH_URL", format!("http://{dead}/search")); std::env::set_var("TAVILY_API_KEY", KEY);
+    std::env::set_var("GRAPHLINK_SEARCH_URL", format!("http://{dead}/search"));
     let (mut seat, mut b) = rig("hq-down");
     seat.write("w1", "http::Query:d", "", json!({"cls": "Query", "props": {"text": "t"}}));
     wait(&mut seat, &mut b, "http::Query:d", "status", json!("error"));
@@ -151,7 +170,7 @@ fn no_network_is_an_error_and_a_query_is_made_once_and_forgotten_on_removal() {
 fn a_query_in_flight_at_shutdown_is_answered_with_an_error() {
     let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let l = TcpListener::bind("127.0.0.1:0").unwrap();   // accepts nothing, answers nothing
-    std::env::set_var("GRAPHLINK_SEARCH_URL", format!("http://{}/search", l.local_addr().unwrap())); std::env::set_var("TAVILY_API_KEY", KEY);
+    std::env::set_var("GRAPHLINK_SEARCH_URL", format!("http://{}/search", l.local_addr().unwrap()));
     let (mut seat, mut b) = rig("hq-bye");
     seat.write("w1", "http::Query:s", "", json!({"cls": "Query", "props": {"text": "t"}}));
     for _ in 0..10 { b.tick(1_000.0).unwrap(); seat.pump(); }
@@ -167,14 +186,14 @@ fn a_query_in_flight_at_shutdown_is_answered_with_an_error() {
 fn the_help_names_query_its_properties_the_key_and_fetch_as_text() {
     let (seat, _b) = rig("hq-about");
     let t = seat.cell("http::About:main", "text").unwrap(); let t = t.as_str().unwrap();
-    for want in ["http::Query:<name>", "text", "site", "recent", "count", "results", "snippet", "TAVILY_API_KEY", "GRAPHLINK_SEARCH_URL", "as text"] { assert!(t.contains(want), "the help names {want:?}: {t}"); }
+    for want in ["http::Query:<name>", "text", "site", "recent", "count", "results", "snippet", "vault::Secret:tavily", "GRAPHLINK_SEARCH_URL", "as text"] { assert!(t.contains(want), "the help names {want:?}: {t}"); }
 }
 
 #[test]
 fn a_query_made_by_writing_its_props_one_by_one_is_one_search_after_the_last_write() {
     let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let (url, srv) = server(json_reply("200 OK", ANSWER));
-    std::env::set_var("GRAPHLINK_SEARCH_URL", &url); std::env::set_var("TAVILY_API_KEY", KEY);
+    std::env::set_var("GRAPHLINK_SEARCH_URL", &url);
     let (mut seat, mut b) = rig("hq-props");
     seat.write("w1", "http::Query:pp", "text", json!("rust news"));
     seat.write("w2", "http::Query:pp", "count", json!(2));

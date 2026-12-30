@@ -1,11 +1,13 @@
-//! The web search behind a `Query` entity: one function, today Tavily's search API (`POST /search`, `Authorization: Bearer <key>`). Another service replaces this module and nothing else. The key is read from the environment variable `TAVILY_API_KEY` of the peer's process; it is on no entity and in no message. Only what the seat wrote is sent: the service's own defaults answer for the rest.
+//! The web search behind a `Query` entity: one function, today Tavily's search API (`POST /search`, `Authorization: Bearer <key>`). Another service replaces this module and nothing else. The key is the vault secret `tavily`, read from the store by name when the request is built; it is on no entity, in no log and in no message, and there is no environment fallback. Only what the seat wrote is sent: the service's own defaults answer for the rest.
 use crate::client;
+use graphlink_vault::Store;
 use serde_json::{json, Map, Value as J};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The endpoint of the service; the environment variable `GRAPHLINK_SEARCH_URL` of the peer overrides it.
 pub const ENDPOINT: &str = "https://api.tavily.com/search";
-const KEY_ENV: &str = "TAVILY_API_KEY";
+/// the name of the secret in the vault
+pub const SECRET: &str = "tavily";
 
 /// What the seat wrote on a Query, checked: the refusal says which prop is wrong.
 pub fn check(props: &J) -> Result<(), String> {
@@ -23,8 +25,13 @@ pub fn check(props: &J) -> Result<(), String> {
 }
 
 /// The results of the question in `props` (`text`, `site`, `recent`, `count`): a list of `{title, url, snippet}`, or why not, in plain words.
-pub fn search(props: &J) -> Result<Vec<J>, String> {
-    if std::env::var(KEY_ENV).map_or(true, |k| k.is_empty()) { return Err(format!("the search key is not set: the environment variable {KEY_ENV} of the peer's process is empty or missing")); }
+pub fn search(props: &J, store: &dyn Store) -> Result<Vec<J>, String> {
+    let how = format!("write it as vault::Secret:{SECRET} (create it with a value)");
+    let key = match store.get(SECRET) {
+        Ok(Some(k)) if !k.is_empty() => k,
+        Ok(_) => return Err(format!("the search key is not set: the secret {SECRET} is not in the vault; {how}")),
+        Err(e) => return Err(format!("the search key cannot be read: the secret {SECRET} is needed and the vault's store failed ({e}); {how} once the machine has a secret store")),
+    };
     let mut body = Map::new();
     body.insert("query".into(), props["text"].clone());
     match props.get("site") {
@@ -35,8 +42,8 @@ pub fn search(props: &J) -> Result<Vec<J>, String> {
     if let Some(n) = props.get("recent").and_then(J::as_u64) { body.insert("start_date".into(), json!(days_ago(n))); }
     if let Some(n) = props.get("count").and_then(J::as_u64) { body.insert("max_results".into(), json!(n)); }
     let url = std::env::var("GRAPHLINK_SEARCH_URL").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| ENDPOINT.to_string());
-    let req = json!({"url": url, "method": "POST", "headers": {"Content-Type": "application/json"}, "body": J::Object(body).to_string(), "bearer_env": KEY_ENV});
-    let r = client::request(&req, &mut |_| {}).map_err(|e| format!("no network, or the search service cannot be reached: {e}"))?;
+    let req = json!({"url": url, "method": "POST", "headers": {"Content-Type": "application/json"}, "body": J::Object(body).to_string()});
+    let r = client::request_with(&req, Some(key), &mut |_| {}).map_err(|e| format!("no network, or the search service cannot be reached: {e}"))?;
     let text = r.body.unwrap_or_default();
     if !(200..300).contains(&r.http_status) { return Err(format!("the search service refused the request ({}){}", r.head, if text.is_empty() { String::new() } else { format!(": {text}") })); }
     let v: J = serde_json::from_str(&text).map_err(|e| format!("the search service answered something that is not JSON: {e}"))?;
