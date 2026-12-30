@@ -1223,6 +1223,7 @@ dependencies = [
  "graphlink-core",
  "graphlink-shm",
  "headless_chrome",
+ "libc",
  "serde_json",
 ]
 

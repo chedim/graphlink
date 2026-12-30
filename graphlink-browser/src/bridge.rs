@@ -27,9 +27,14 @@ pub struct Bridge {
     drafts: Drafts,
 }
 
+impl Drop for Bridge { fn drop(&mut self) { self.shutdown(); } }
+
 impl Bridge {
     /// `chrome`: the browser's path as the owner gave it (`--chrome`); None finds one (CHROME, PATH, the usual places) when the first tab is wanted.
-    pub fn new(peer: Peer, ns: &str, chrome: Option<String>) -> Bridge { Bridge { peer, ns: ns.to_string(), host: Arc::new(Host::new(chrome)), pages: BTreeMap::new(), acts: BTreeMap::new(), seen: HashMap::new(), drafts: Drafts::new() } }
+    pub fn new(peer: Peer, ns: &str, chrome: Option<String>) -> Bridge { Bridge::with_host(peer, ns, Host::new(chrome)) }
+
+    /// A bridge over a browser host the owner configured (a profile, window, arguments).
+    pub fn with_host(peer: Peer, ns: &str, host: Host) -> Bridge { Bridge { peer, ns: ns.to_string(), host: Arc::new(host), pages: BTreeMap::new(), acts: BTreeMap::new(), seen: HashMap::new(), drafts: Drafts::new() } }
 
     /// How many tabs are open (tests read it).
     pub fn tabs(&self) -> usize { self.host.open.load(Ordering::SeqCst) }

@@ -15,7 +15,7 @@ pub fn run(cfg: &Serve) -> Result<(), String> {
     eprintln!("graphlink-meet: serving {} as {}", cfg.peer, cfg.ns);
     loop {
         bridge.tick(0.0)?;
-        if bridge.peer.is_closed() || (parent != 0 && std::os::unix::process::parent_id() != parent) { bridge.shutdown(); return Ok(()); }
+        if bridge.peer.is_closed() || graphlink_browser::serve::term_requested() || (parent != 0 && std::os::unix::process::parent_id() != parent) { bridge.shutdown(); return Ok(()); }
         std::thread::sleep(Duration::from_millis(cfg.nap_ms));
     }
 }

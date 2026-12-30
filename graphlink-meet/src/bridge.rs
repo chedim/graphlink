@@ -27,6 +27,8 @@ pub struct Bridge {
     drafts: BTreeMap<String, (Map<String, J>, bool)>,
 }
 
+impl Drop for Bridge { fn drop(&mut self) { self.shutdown(); } }
+
 impl Bridge {
     pub fn new(peer: Peer, ns: &str, cfg: Config) -> Bridge {
         let host = Arc::new(Host::with(cfg.chrome.clone(), cfg.profile.clone(), cfg.headed).launched_with(cfg.browser_launch().0, cfg.browser_launch().1));

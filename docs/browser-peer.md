@@ -35,3 +35,5 @@ On exit the peer answers every act still in flight with `ok: false` and the reas
 graphlink-browser serve --peer browser --chrome "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 ```
 Options are those of the other peers (`--ns`, `--nap-ms`, `--token-file`, `--die-with-parent`, and the four numbers of protocol v2: docs/events-v2.md).
+
+When the peer ends (the seat's end of the rings gone, `--die-with-parent` and the parent gone, SIGTERM or SIGINT, an error in the loop, or a panic) it closes every tab and ends its Chrome (closed through its protocol, then SIGTERM, then SIGKILL, reaped), so no browser outlives it; a peer killed with SIGKILL cannot, and its Chrome stays until the owner ends it.

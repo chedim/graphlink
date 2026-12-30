@@ -57,3 +57,5 @@ On exit the peer answers every act still in flight with `ok: false` and the reas
 graphlink-meet serve --peer meet --profile ~/.config/memo-meet --headed
 ```
 Options are those of the other peers (`--ns`, `--nap-ms`, `--token-file`, `--die-with-parent`, `--chrome`, and the four numbers of protocol v2: docs/events-v2.md), plus `--profile`, `--headed`, `--keep`, `--mic-source` and `--speaker-sink`.
+
+When the peer ends (the seat's end of the rings gone, `--die-with-parent` and the parent gone, SIGTERM or SIGINT, an error in the loop, or a panic) it closes every tab and ends its Chrome (closed through its protocol, then SIGTERM, then SIGKILL, reaped), so no browser outlives it; a peer killed with SIGKILL cannot, and its Chrome stays until the owner ends it.

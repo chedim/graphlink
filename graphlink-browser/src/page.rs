@@ -63,7 +63,30 @@ impl Host {
     }
 
     /// The peer is stopping: the browser goes (its process with it).
-    pub fn stop(&self) { self.stopped.store(true, Ordering::SeqCst); *self.browser.lock().unwrap() = None; }
+    /// The browser's process is ended here, not left to the last holder of its handle (a tab's thread may still hold one): closed through its protocol, then SIGTERM, then SIGKILL, and reaped. Its helpers go with it.
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        let Some(b) = self.browser.lock().unwrap().take() else { return };
+        let pid = b.get_process_id();
+        drop(b);
+        let Some(pid) = pid else { return };
+        let pid = pid as libc::pid_t;
+        for sig in [libc::SIGTERM, libc::SIGKILL] {
+            if gone(pid) { return; }
+            unsafe { libc::kill(pid, sig); }
+            let end = std::time::Instant::now() + Duration::from_secs(3);
+            while std::time::Instant::now() < end && !gone(pid) { std::thread::sleep(Duration::from_millis(20)); }
+        }
+    }
+}
+
+impl Drop for Host { fn drop(&mut self) { self.stop(); } }
+
+/// The process is not there (reaped here, or already by its owner).
+fn gone(pid: libc::pid_t) -> bool {
+    let mut st = 0;
+    let r = unsafe { libc::waitpid(pid, &mut st, libc::WNOHANG) };
+    r == pid || (r == -1 && unsafe { libc::kill(pid, 0) } == -1)
 }
 
 /// What the bridge and the tab's thread share.
