@@ -20,6 +20,7 @@ pub struct Bridge {
     /// the diffs (`Diff:<key>` -> its `left` and `right` file ids)
     diffs: BTreeMap<String, (String, String)>,
     git: Git,
+    queries: crate::search::Queries,
     /// the edit and read acts (`<path>:edit:<n>`, `<path>:read:<n>`) -> what they say about themselves
     acts2: BTreeMap<String, Vec<(String, J)>>,
     /// what a file read as, by path, with the size and mtime it had: a file whose size and mtime did not move is not read again (a large file is read once per change)
@@ -33,7 +34,7 @@ pub struct Bridge {
 }
 
 impl Bridge {
-    pub fn new(peer: Peer, ns: &str, root: PathBuf) -> Bridge { let canon = root.canonicalize().unwrap_or_else(|_| root.clone()); Bridge { canon,  peer, ns: ns.to_string(), git: Git::new(ns, root.clone()), root, files: BTreeMap::new(), acts: BTreeMap::new(), diffs: BTreeMap::new(), acts2: BTreeMap::new(), seen: HashMap::new(), read: HashMap::new(), watch: Watch::new(), cpaths: HashMap::new(), changed: HashSet::new() } }
+    pub fn new(peer: Peer, ns: &str, root: PathBuf) -> Bridge { let canon = root.canonicalize().unwrap_or_else(|_| root.clone()); Bridge { canon,  peer, ns: ns.to_string(), git: Git::new(ns, root.clone()), queries: crate::search::Queries::new(ns, root.clone()), root, files: BTreeMap::new(), acts: BTreeMap::new(), diffs: BTreeMap::new(), acts2: BTreeMap::new(), seen: HashMap::new(), read: HashMap::new(), watch: Watch::new(), cpaths: HashMap::new(), changed: HashSet::new() } }
 
     /// How many times the peer ran git (tests read it: a quiet repository is not read).
     pub fn git_runs(&self) -> usize { self.git.runs() }
@@ -68,6 +69,7 @@ impl Bridge {
 
     fn apply_one(&mut self, id: &str, prop: &str, value: &J) -> Option<String> {
         if self.git.parse(id).is_some() { return self.git.apply(id, prop, value); }
+        if self.queries.parse(id).is_some() { return self.queries.apply(id, prop, value); }
         for kind in ["edit", "read"] { if let Some((rel, n)) = id.strip_prefix(&format!("{}::File:", self.ns)).and_then(|r| r.split_once(&format!(":{kind}:"))) { return self.act2(kind, rel, n, prop, value); } }
         if let Some((rel, n)) = id.strip_prefix(&format!("{}::File:", self.ns)).and_then(|r| r.split_once(":append:")) { return self.act(rel, n, prop, value); }
         if let Some(key) = id.strip_prefix(&format!("{}::Diff:", self.ns)) { return self.diff_edit(key, prop, value); }
@@ -216,6 +218,7 @@ impl Bridge {
         }
         for (key, props) in &self.acts2 { nodes.push((format!("{}::File:{key}", self.ns), props.clone())); }
         nodes.extend(self.git.nodes(&mut self.watch, &events));
+        nodes.extend(self.queries.nodes(&mut self.watch, &events));
         let mut diff_nodes: Vec<(String, Vec<(String, J)>)> = vec![];
         for (key, (ok, result)) in &self.acts {
             nodes.push((format!("{}::File:{key}", self.ns), vec![("result".into(), json!(result)), ("delivered".into(), json!(ok))]));
@@ -244,8 +247,8 @@ impl Bridge {
             live.insert(meta_id.clone());
             if self.seen.get(eid) != Some(props) {
                 for (name, v) in props { if let Err(e) = self.peer.publish(eid, name, v) { eprintln!("graphlink-fs: cannot publish {eid}.{name} yet: {e}"); } }
-                let class = if eid.ends_with("::About:main") { "About" } else if eid.contains("::Diff:") { "Diff" } else if eid.contains(":append:") { "Append" } else if eid.contains(":edit:") { "Edit" } else if eid.contains(":read:") && eid.contains("::File:") { "Read" } else { eid.strip_prefix(&format!("{}::", self.ns)).and_then(|r| r.split_once(':')).map(|(c, _)| c).filter(|c| crate::git::CLASSES.contains(c)).unwrap_or("File") };
-                let meta = json!({"class": class, "parents": [class], "properties": props.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), "getters": [], "setters": if class == "File" { json!([{"name": "content", "prop": "content"}]) } else if class == "Diff" { json!([{"name": "left", "prop": "left"}, {"name": "right", "prop": "right"}]) } else if let Some(names) = crate::git::setters(class) { json!(names.iter().map(|n| json!({"name": n, "prop": n})).collect::<Vec<_>>()) } else { json!([]) }});
+                let class = if eid.ends_with("::About:main") { "About" } else if eid.contains("::Diff:") { "Diff" } else if eid.contains(":append:") { "Append" } else if eid.contains(":edit:") { "Edit" } else if eid.contains(":read:") && eid.contains("::File:") { "Read" } else { eid.strip_prefix(&format!("{}::", self.ns)).and_then(|r| r.split_once(':')).map(|(c, _)| c).filter(|c| crate::git::CLASSES.contains(c) || crate::search::CLASSES.contains(c)).unwrap_or("File") };
+                let meta = json!({"class": class, "parents": [class], "properties": props.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), "getters": [], "setters": if class == "File" { json!([{"name": "content", "prop": "content"}]) } else if class == "Diff" { json!([{"name": "left", "prop": "left"}, {"name": "right", "prop": "right"}]) } else if let Some(names) = crate::git::setters(class).or_else(|| crate::search::setters(class)) { json!(names.iter().map(|n| json!({"name": n, "prop": n})).collect::<Vec<_>>()) } else { json!([]) }});
                 if let Err(e) = self.peer.publish(&meta_id, "meta", &meta) { eprintln!("graphlink-fs: cannot publish {meta_id} yet: {e}"); }
             }
             seen.insert(eid.clone(), props.clone());
@@ -283,6 +286,8 @@ FILES. <ns>::File:<path> is a file, <path> relative to the root (an absolute pat
 DIFF. Create <ns>::Diff:<key> and write left and right, the ids of two <ns>::File:<path> entities; read diff, a list of hunks {left_line, right_line, removed, added} (lines 1-based; removed and added are lists of lines; [] means the files are the same) and error (empty, or why there is no diff: a file is absent or not text). It follows the files as they change. Delete the entity to forget it.
 
 FOLLOWING THE DISK. Files, diffs and git entities follow the disk by watching it (the host's native file watcher), not by polling: a change made on the disk by anything changes the entities, and a repository or file that nothing touches is not read. If the watcher cannot start or cannot watch a path, error says so on the entity (Repo, File).
+
+GLOB AND SEARCH. Create <ns>::Glob:<key> with pattern (a glob relative to the root: **/*.rs, src/*.c1f) and read paths (the <ns>::File:<path> ids that match, sorted) and error. Create <ns>::Search:<key> (grep) with pattern (a regex, matched per line) and, if you want, in (a glob or a folder; default the whole root), ignore_case (true or false), context (lines around a match) and ignored (true: also search what .gitignore ignores; default false); read matches ([{path, line, text, before, after}], line 1-based), count, skipped (binary files not searched) and error. Both are made again when files appear, disappear or change. Delete the entity to forget it. They give no limit on matches or file size.
 
 GIT. The repositories under the root, by the host's own git (its credentials; this peer holds no token). <r> is a name you choose for a repository (no colon).
 - <ns>::Repo:<r>: create it with path (relative to the root) to open the repository there. If path holds no repository, state says absent and error says why; write url to clone it there (state is cloning, then ready; the peer goes on meanwhile). Read path, url, head (the id of the Ref HEAD is on), bare, state, error. Delete the entity to forget the repository (nothing on the disk is removed).

@@ -22,3 +22,6 @@ graphlink-shm = { workspace = true }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 similar = "2"
 notify = "9"
+ignore = "0.4"
+globset = "0.4"
+regex = "1"

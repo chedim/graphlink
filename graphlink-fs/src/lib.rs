@@ -7,3 +7,4 @@ pub mod git;
 pub mod peer;
 pub mod serve;
 pub mod watch;
+pub mod search;
