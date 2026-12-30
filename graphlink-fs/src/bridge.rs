@@ -70,7 +70,7 @@ impl Bridge {
 
     /// An edit of `Diff:<key>`: `left` and `right` name two files of this peer (they are attached); deleting the entity forgets the diff and leaves the files.
     fn diff_edit(&mut self, key: &str, prop: &str, value: &J) -> Option<String> {
-        let mut set = |this: &mut Bridge, side: &str, v: &J| -> Option<String> {
+        let set = |this: &mut Bridge, side: &str, v: &J| -> Option<String> {
             let Some(id) = v.as_str() else { return Some(format!("refused: {side} is the id of a file entity")) };
             let rel = match this.path_of(id) { Ok((rel, _)) => rel, Err(why) => return Some(why) };
             this.files.insert(rel, ());
