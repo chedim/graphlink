@@ -1180,7 +1180,7 @@ dependencies = [
 
 [[package]]
 name = "graphlink-anthropic"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "graphlink-core",
  "graphlink-shm",
@@ -1190,7 +1190,7 @@ dependencies = [
 
 [[package]]
 name = "graphlink-audio"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "graphlink-core",
  "graphlink-shm",
@@ -1199,14 +1199,14 @@ dependencies = [
 
 [[package]]
 name = "graphlink-auth"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "graphlink-bridge"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "graphlink-auth",
  "graphlink-core",
@@ -1218,7 +1218,7 @@ dependencies = [
 
 [[package]]
 name = "graphlink-browser"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "graphlink-core",
  "graphlink-shm",
@@ -1229,7 +1229,7 @@ dependencies = [
 
 [[package]]
 name = "graphlink-claude"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "graphlink-core",
  "graphlink-shm",
@@ -1239,7 +1239,7 @@ dependencies = [
 
 [[package]]
 name = "graphlink-cli"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "graphlink-auth",
  "graphlink-core",
@@ -1249,14 +1249,14 @@ dependencies = [
 
 [[package]]
 name = "graphlink-core"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "graphlink-cron"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "graphlink-core",
  "graphlink-shm",
@@ -1265,14 +1265,14 @@ dependencies = [
 
 [[package]]
 name = "graphlink-face"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "graphlink-fs"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "globset",
  "graphlink-core",
@@ -1286,7 +1286,7 @@ dependencies = [
 
 [[package]]
 name = "graphlink-http"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "graphlink-core",
  "graphlink-shm",
@@ -1303,7 +1303,7 @@ dependencies = [
 
 [[package]]
 name = "graphlink-jira"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "graphlink-core",
  "graphlink-shm",
@@ -1314,7 +1314,7 @@ dependencies = [
 
 [[package]]
 name = "graphlink-lsp"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "graphlink-core",
  "graphlink-os",
@@ -1336,7 +1336,7 @@ dependencies = [
 
 [[package]]
 name = "graphlink-meet"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "graphlink-browser",
  "graphlink-core",
@@ -1347,7 +1347,7 @@ dependencies = [
 
 [[package]]
 name = "graphlink-meet-api"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "graphlink-core",
  "graphlink-http",
@@ -1359,7 +1359,7 @@ dependencies = [
 
 [[package]]
 name = "graphlink-net"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "graphlink-core",
  "rcgen",
@@ -1369,7 +1369,7 @@ dependencies = [
 
 [[package]]
 name = "graphlink-openai"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "graphlink-core",
  "graphlink-shm",
@@ -1379,7 +1379,7 @@ dependencies = [
 
 [[package]]
 name = "graphlink-os"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "graphlink-core",
  "graphlink-shm",
@@ -1389,7 +1389,7 @@ dependencies = [
 
 [[package]]
 name = "graphlink-react"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "graphlink-core",
  "graphlink-shm",
@@ -1399,7 +1399,7 @@ dependencies = [
 
 [[package]]
 name = "graphlink-render"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "euc",
  "graphlink-core",
@@ -1411,7 +1411,7 @@ dependencies = [
 
 [[package]]
 name = "graphlink-router"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "graphlink-auth",
  "graphlink-core",
@@ -1421,7 +1421,7 @@ dependencies = [
 
 [[package]]
 name = "graphlink-shm"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "graphlink-core",
  "serde_json",
@@ -1429,7 +1429,7 @@ dependencies = [
 
 [[package]]
 name = "graphlink-speech"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "graphlink-core",
  "graphlink-shm",
@@ -1439,7 +1439,7 @@ dependencies = [
 
 [[package]]
 name = "graphlink-sql"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "graphlink-core",
  "graphlink-shm",
@@ -1449,7 +1449,7 @@ dependencies = [
 
 [[package]]
 name = "graphlink-store-bridge"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "graphlink",
  "graphlink-core",
@@ -1460,7 +1460,7 @@ dependencies = [
 
 [[package]]
 name = "graphlink-vault"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "graphlink-core",
  "graphlink-shm",
@@ -1470,7 +1470,7 @@ dependencies = [
 
 [[package]]
 name = "graphlink-voice"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "graphlink-core",
  "graphlink-shm",

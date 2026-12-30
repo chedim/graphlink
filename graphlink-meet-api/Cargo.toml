@@ -19,7 +19,7 @@ path = "src/main.rs"
 [dependencies]
 graphlink-core = { workspace = true }
 graphlink-shm = { workspace = true }
-graphlink-vault = { path = "../graphlink-vault", version = "0.4.1" }
-graphlink-http = { path = "../graphlink-http", version = "0.4.1" }
+graphlink-vault = { path = "../graphlink-vault", version = "0.4.2" }
+graphlink-http = { path = "../graphlink-http", version = "0.4.2" }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 url = "2.5.9"

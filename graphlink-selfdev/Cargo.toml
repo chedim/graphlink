@@ -1,0 +1,23 @@
+[package]
+name = "graphlink-selfdev"
+version.workspace = true
+edition.workspace = true
+description = "graphlink-selfdev: a small entity mailbox through which a seat asks a live developer or Claude/opencode session for help"
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "graphlink-selfdev"
+path = "src/main.rs"
+
+[dependencies]
+graphlink-core = { workspace = true }
+graphlink-shm = { workspace = true }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+libc = "0.2"
