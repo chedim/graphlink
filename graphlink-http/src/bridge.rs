@@ -1,5 +1,5 @@
-//! The turn of the bridge: a Fetch entity the seat creates is a request made; its response is published as props of the same entity; removing the entity forgets it.
-use crate::client;
+//! The turn of the bridge: a Fetch entity the seat creates is a request made (a Query, a web search); its response is published as props of the same entity; removing the entity forgets it.
+use crate::{client, search};
 use crate::peer::Peer;
 use graphlink_core::frame::Op;
 use graphlink_core::link::Event;
@@ -12,15 +12,18 @@ enum Msg { Chunk(String), Done(Result<client::Response, String>) }
 
 struct Fetch { rx: Receiver<Msg>, started: f64, t0: Instant, chunks: Vec<String>, stream: bool, end: Option<Vec<(String, J)>> }
 
+struct Query { rx: Receiver<Result<Vec<J>, String>>, started: f64, t0: Instant, end: Option<Vec<(String, J)>> }
+
 pub struct Bridge {
     pub peer: Peer,
     pub ns: String,
     fetches: BTreeMap<String, Fetch>,
+    queries: BTreeMap<String, Query>,
     seen: HashMap<String, Vec<(String, J)>>,
 }
 
 impl Bridge {
-    pub fn new(peer: Peer, ns: &str) -> Bridge { Bridge { peer, ns: ns.to_string(), fetches: BTreeMap::new(), seen: HashMap::new() } }
+    pub fn new(peer: Peer, ns: &str) -> Bridge { Bridge { peer, ns: ns.to_string(), fetches: BTreeMap::new(), queries: BTreeMap::new(), seen: HashMap::new() } }
 
     pub fn tick(&mut self, _now: f64) -> Result<(), String> {
         let events = self.peer.poll()?;
@@ -37,7 +40,8 @@ impl Bridge {
 
     /// One edit of the graph, made true in the world. `None` accepted; `Some(why)` is the refusal.
     fn apply(&mut self, id: &str, prop: &str, value: &J) -> Option<String> {
-        if !id.strip_prefix(&format!("{}::Fetch:", self.ns)).is_some_and(|k| !k.is_empty()) { return Some(format!("{id}: only {}::Fetch:<name> can be edited", self.ns)); }
+        if id.strip_prefix(&format!("{}::Query:", self.ns)).is_some_and(|k| !k.is_empty()) { return self.apply_query(id, prop, value); }
+        if !id.strip_prefix(&format!("{}::Fetch:", self.ns)).is_some_and(|k| !k.is_empty()) { return Some(format!("{id}: only {0}::Fetch:<name> and {0}::Query:<name> can be edited", self.ns)); }
         match (prop, value) {
             // removed from the graph: the request is forgotten (one in flight is dropped)
             ("", J::Null) => { self.fetches.remove(id); None }
@@ -59,6 +63,32 @@ impl Bridge {
             }
             _ => Some(format!("{id}.{prop} is not writable: the request is the entity's creation, the response is read from it")),
         }
+    }
+
+    /// A Query: created, the search is made on a thread; removed, it is forgotten.
+    fn apply_query(&mut self, id: &str, prop: &str, value: &J) -> Option<String> {
+        match (prop, value) {
+            ("", J::Null) => { self.queries.remove(id); None }
+            ("", v) => {
+                if self.queries.contains_key(id) { return Some(format!("refused: {id} exists (a search is made once; use a new name)")); }
+                let props = v.get("props").cloned().unwrap_or_else(|| json!({}));
+                if let Err(why) = search::check(&props) { return Some(why); }
+                let (tx, rx) = channel();
+                std::thread::spawn(move || { let _ = tx.send(search::search(&props)); });
+                let started = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+                self.queries.insert(id.to_string(), Query { rx, started, t0: Instant::now(), end: None });
+                None
+            }
+            _ => Some(format!("{id}.{prop} is not writable: the question is the entity's creation, the answer is read from it")),
+        }
+    }
+
+    /// The peer is stopping: a search still in flight is answered with an error, and what it published is sent.
+    pub fn shutdown(&mut self) {
+        for q in self.queries.values_mut().filter(|q| q.end.is_none()) {
+            q.end = Some(vec![("status".into(), json!("error")), ("error".into(), json!("the peer is stopping: the search was not finished")), ("ms".into(), json!(q.t0.elapsed().as_millis() as u64))]);
+        }
+        if self.peer.is_open() { self.sync(); let _ = self.peer.drive(); }
     }
 
     fn sync(&mut self) {
@@ -101,6 +131,28 @@ impl Bridge {
             }
             seen.insert(eid.clone(), props);
         }
+        for (eid, q) in self.queries.iter_mut() {
+            while let Ok(r) = q.rx.try_recv() {
+                if q.end.is_some() { continue; }
+                let mut p: Vec<(String, J)> = match r {
+                    Ok(results) => vec![("status".into(), json!("ok")), ("results".into(), J::Array(results))],
+                    Err(why) => vec![("status".into(), json!("error")), ("error".into(), json!(why))],
+                };
+                p.push(("ms".into(), json!(q.t0.elapsed().as_millis() as u64)));
+                q.end = Some(p);
+            }
+            let mut props: Vec<(String, J)> = vec![("started".into(), json!(q.started)), ("finished".into(), json!(q.end.is_some()))];
+            if let Some(end) = &q.end { props.extend(end.iter().cloned()); }
+            live.insert(eid.clone());
+            let meta_id = meta_id(&self.ns, eid);
+            live.insert(meta_id.clone());
+            if self.seen.get(eid) != Some(&props) {
+                for (name, v) in &props { if let Err(e) = self.peer.publish(eid, name, v) { eprintln!("graphlink-http: cannot publish {eid}.{name} yet: {e}"); } }
+                let meta = json!({"class": "Query", "parents": ["Query"], "properties": props.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), "getters": [], "setters": []});
+                if let Err(e) = self.peer.publish(&meta_id, "meta", &meta) { eprintln!("graphlink-http: cannot publish {meta_id} yet: {e}"); }
+            }
+            seen.insert(eid.clone(), props);
+        }
         // the peer says what it is: one entity, its doc and its help text
         {
             let eid = format!("{}::About:main", self.ns);
@@ -123,8 +175,8 @@ impl Bridge {
 /// `<ns>::#meta:Fetch:<name>` for `<ns>::Fetch:<name>`: the names of a node as the seat reads them.
 fn meta_id(ns: &str, eid: &str) -> String { format!("{ns}::#meta:{}", eid.strip_prefix(&format!("{ns}::")).unwrap_or(eid)) }
 
-const ABOUT_DOC: &str = "web requests: create a Fetch, read its response";
+const ABOUT_DOC: &str = "web requests and web search: create a Fetch or a Query, read its response";
 /// What the peer says about itself on `<ns>::About:main`: how a mind uses it.
 fn about_text(ns: &str) -> String {
-    "This peer makes web requests. Create <ns>::Fetch:<name> with url to make the request. Optional: method (default GET), headers, body, timeout_s, stream, bearer_env, as. With as text the body is the web page as readable text (no tags, scripts or styles; paragraphs, headings, list items and table rows stay on their own lines); with as markdown it is the page as markdown (headings, lists, links, code; inline link targets as the page wrote them); with as raw, the default, it is the response exactly as it came. A body that is not HTML (JSON, plain text) is left as it is in every mode. With as text or markdown on an HTML page, links is a list of {text, url} for the page's links, urls made absolute. A request is made once: a new name for each. Read finished on the entity, then status (ok or error), http_status, head, headers, body, links, final_url and ms; error says why a request failed. With stream, the pieces so far are chunks. Redirects are not followed: a 3xx is the response, its location header says where to go (make a new request there), and final_url is the url that answered, which is the url asked. Delete the entity to forget the request.".replace("<ns>", ns)
+    "This peer makes web requests. Create <ns>::Fetch:<name> with url to make the request. Optional: method (default GET), headers, body, timeout_s, stream, bearer_env, as. With as text the body is the web page as readable text (no tags, scripts or styles; paragraphs, headings, list items and table rows stay on their own lines); with as markdown it is the page as markdown (headings, lists, links, code; inline link targets as the page wrote them); with as raw, the default, it is the response exactly as it came. A body that is not HTML (JSON, plain text) is left as it is in every mode. With as text or markdown on an HTML page, links is a list of {text, url} for the page's links, urls made absolute. A request is made once: a new name for each. Read finished on the entity, then status (ok or error), http_status, head, headers, body, links, final_url and ms; error says why a request failed. With stream, the pieces so far are chunks. Redirects are not followed: a 3xx is the response, its location header says where to go (make a new request there), and final_url is the url that answered, which is the url asked. Delete the entity to forget the request. To search the web create <ns>::Query:<name> with text, the question. Optional: site (a domain, or a list of domains: only results from them), recent (whole days: only results from the last n days), count (how many results). What is not written is not sent. The key of the search service is the peer's own (the environment variable TAVILY_API_KEY of its process, on no entity); GRAPHLINK_SEARCH_URL in that environment names another endpoint. A Query is made once, like a Fetch: a new name for each, and deleting it forgets it. Read finished on the entity, then status (ok or error), results (a list of {title, url, snippet}, best first) and error (why it failed, in plain words: the key is not set, the service refused, no network). A result is a page to read: its url is for a Fetch with as text.".replace("<ns>", ns)
 }
