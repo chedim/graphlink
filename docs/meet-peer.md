@@ -1,0 +1,41 @@
+# graphlink-meet: a Google Meet participant as a graph
+
+**Not verified against the real Google Meet.** Meet's page changes without notice and cannot be reached from the tests. Every Meet-specific selector and phrase is in one file, `graphlink-meet/src/dom.js`, as guesses of what Meet's DOM looks like. Everything else (the peer, its entities, joining, waiting, captions, chat, leaving, exiting) is tested against a local fake meeting page that mimics those guesses (`graphlink-meet/tests/common/fake.rs`). Expect to fix `dom.js` against the live site on the first real run.
+
+A peer that lets a mind join a Google Meet meeting as a participant, in the Chrome of the machine, and take part in text: it reads the live captions (what is said) and writes in the meeting chat. Speaking aloud is not built.
+
+It drives Chrome the way [graphlink-browser](browser-peer.md) does (the same library code: the browser lookup `--chrome`/`CHROME`/PATH, the one browser process, the tab on its own thread, `page::eval`), one tab per meeting. The page is read by its DOM; the peer has no timer of its own beyond `--nap-ms` (each turn reads every meeting once and does at most one step of joining).
+
+## Entities (`<ns>::`, `meet` by default)
+
+| entity | who writes | props |
+|---|---|---|
+| `Meeting:<key>` | the seat: `url` (`https://meet.google.com/xxx-xxxx-xxx`), optional `name` (the display name to join as, for a guest) | the peer publishes `status`, `error`, `participants`, `captions`, `messages` |
+| `Meeting:<key>:say:<n>` | the seat creates it with `text` | `ok`, `result` |
+| `Meeting:<key>:leave:<n>` | the seat creates it | `ok`, `result` |
+| `About:main` | the peer | `doc`, `text` |
+
+A Meeting is made once: by one create with its props, or by writing its props one by one (the seat's door, `entity_create`): then it is made on the first turn in which no write to it arrived. Once made, a write to `url` or `name` is refused (join another meeting with another key). Deleting the Meeting closes its tab, which leaves the meeting. A `url` that is not a Meet address (or is missing) is refused at a create, and is `status` `error` with the reason when the props were written one by one.
+
+- `status`: `joining` (the page is loading or the peer is doing the steps to join), `waiting` (the host has not admitted it: it waits until it is admitted, declined or the meeting ends; no timeout of ours), `joined`, `ended` (the meeting is over or the peer left it), `error` (see `error`: a sign-in wall, the host declined, the page could not be reached, no browser). `ended` and `error` are final.
+- `participants`: the names of the people in the meeting, as the page shows them.
+- `captions`: `[{speaker, text, at}]`, oldest first, newest last. The peer turns Meet's live captions on after joining and reads them from the page. A caption block Meet keeps growing is one line (its text is replaced by the longer one); a new line is added when the same speaker says something that is not an extension of their last line. `at` is when the peer first saw the line (seconds since the epoch). Two identical consecutive lines by one speaker are one line.
+- `messages`: `[{from, text, at}]`, the meeting chat, oldest first; the peer opens the chat panel after joining. `at` is when the peer first saw the message.
+- `say` posts `text` in the chat and answers `ok` and `result` (`ok`, or why not, in words: not in the meeting yet, the chat is not on the page). `leave` clicks Leave; `status` then becomes `ended`.
+
+By default every list keeps everything. `--keep <n>` (the owner's option) keeps only the last n lines of `captions` and of `messages`.
+
+## Camera, microphone, sign-in
+
+The peer joins with the microphone and the camera off and never turns them on (if the page has either on, the peer turns it off before and after joining).
+
+The peer never types a password and never touches a sign-in page. Memo's own Google account is the operator's: `--profile <dir>` is a Chrome user-data directory; the operator signs in once with it (run Chrome with `--user-data-dir=<dir>` and sign in), and the peer then joins as that account. `--headed` shows the window (for that first sign-in, or when Meet does not accept a headless browser). Without a profile the peer joins as a guest under `name`. When Meet shows a sign-in wall, `status` is `error` and `error` says so.
+
+## Exit
+
+On exit the peer answers every act still in flight with `ok: false` and the reason, closes the tabs and the browser (which leaves the meetings), publishes what it has, and goes (the seat's end of the rings going, or the parent process).
+
+```
+graphlink-meet serve --peer meet --profile ~/.config/memo-meet --headed
+```
+Options are those of the other peers (`--ns`, `--nap-ms`, `--token-file`, `--die-with-parent`, `--chrome`, and the four numbers of protocol v2: docs/events-v2.md), plus `--profile`, `--headed` and `--keep`.

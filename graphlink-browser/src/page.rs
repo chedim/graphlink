@@ -26,6 +26,10 @@ pub enum Cmd { Navigate(String), Refresh, Act { out: Outcome, kind: String, prop
 /// The browser of the peer: one process, launched when the first tab is wanted, closed with the peer.
 pub struct Host {
     pub chrome: Option<String>,
+    /// a Chrome user-data directory (a sign-in made once in it persists); None: a fresh one per run
+    pub profile: Option<String>,
+    /// show the window (the default is headless)
+    pub headed: bool,
     browser: Mutex<Option<Arc<Browser>>>,
     stopped: AtomicBool,
     /// the tabs open right now
@@ -33,16 +37,18 @@ pub struct Host {
 }
 
 impl Host {
-    pub fn new(chrome: Option<String>) -> Host { Host { chrome, browser: Mutex::new(None), stopped: AtomicBool::new(false), open: AtomicUsize::new(0) } }
+    pub fn new(chrome: Option<String>) -> Host { Host::with(chrome, None, false) }
+    pub fn with(chrome: Option<String>, profile: Option<String>, headed: bool) -> Host { Host { chrome, profile, headed, browser: Mutex::new(None), stopped: AtomicBool::new(false), open: AtomicUsize::new(0) } }
 
-    fn new_tab(&self) -> Result<Arc<Tab>, String> {
+    /// A tab of the browser, which is launched with the first one. Whoever opens it closes it (`open` counts the tabs open).
+    pub fn new_tab(&self) -> Result<Arc<Tab>, String> {
         let mut g = self.browser.lock().unwrap();
         if self.stopped.load(Ordering::SeqCst) { return Err("the peer is stopping".into()); }
         if g.is_none() {
             let path = crate::chrome::find(self.chrome.as_deref())?;
             // no limit of ours: the connection to the browser is not dropped for being idle
             let idle = Duration::from_secs(60 * 60 * 24 * 365 * 10);
-            let opts = LaunchOptions::default_builder().path(Some(path.clone().into())).idle_browser_timeout(idle).build().map_err(|e| e.to_string())?;
+            let opts = LaunchOptions::default_builder().path(Some(path.clone().into())).headless(!self.headed).user_data_dir(self.profile.as_ref().map(std::path::PathBuf::from)).idle_browser_timeout(idle).build().map_err(|e| e.to_string())?;
             *g = Some(Arc::new(Browser::new(opts).map_err(|e| format!("cannot start the browser {path}: {e}"))?));
         }
         let tab = g.as_ref().unwrap().new_tab().map_err(|e| format!("cannot open a tab: {e}"))?;
@@ -71,7 +77,8 @@ pub fn page_props(status: &str, title: &str, final_url: &str, text: &str, elemen
     vec![("status".into(), json!(status)), ("title".into(), json!(title)), ("final_url".into(), json!(final_url)), ("text".into(), json!(text)), ("elements".into(), elements), ("error".into(), json!(error))]
 }
 
-fn eval(tab: &Tab, expr: &str) -> Result<String, String> {
+/// Evaluate an expression in the tab; it must give text.
+pub fn eval(tab: &Tab, expr: &str) -> Result<String, String> {
     let r = tab.call_method(Evaluate {
         expression: expr.to_string(), return_by_value: Some(true), generate_preview: None, silent: Some(true), await_promise: Some(false), include_command_line_api: None, user_gesture: Some(true),
         object_group: None, context_id: None, throw_on_side_effect: None, timeout: None, disable_breaks: None, repl_mode: None, allow_unsafe_eval_blocked_by_csp: None, unique_context_id: None, serialization_options: None,

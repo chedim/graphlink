@@ -1,0 +1,24 @@
+[package]
+name = "graphlink-meet"
+version.workspace = true
+edition.workspace = true
+description = "graphlink-meet: a Google Meet participant as a graph over shared memory; a Meeting entity joins by its url in the host's Chrome, live captions and chat are read from its props, acts say and leave"
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "graphlink-meet"
+path = "src/main.rs"
+
+[dependencies]
+graphlink-core = { workspace = true }
+graphlink-shm = { workspace = true }
+graphlink-browser = { path = "../graphlink-browser", version = "0.4.1" }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+headless_chrome = "1.0.22"

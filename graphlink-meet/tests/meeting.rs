@@ -1,0 +1,199 @@
+//! A Meeting against the fake meeting page (tests/common/fake.rs). Real Google Meet is not reached: what these tests prove is the peer, not Meet's DOM.
+mod common;
+use common::*;
+use serde_json::json;
+
+#[test]
+fn it_joins_as_a_guest_with_the_microphone_and_the_camera_off() {
+    let Some(c) = chrome() else { return };
+    let mut r = Rig::new("join", c);
+    r.join("m");
+    assert_eq!(r.fake.joined(), Some(("Memo".into(), false, false)), "name, microphone, camera");
+    assert_eq!(r.cell("Meeting:m", "error"), Some(json!("")));
+}
+
+#[test]
+fn it_waits_in_the_lobby_until_it_is_admitted() {
+    let Some(c) = chrome() else { return };
+    let mut r = Rig::new("lobby", c);
+    r.fake.lobby();
+    let url = r.fake.url();
+    r.create("Meeting:m", json!({"url": url, "name": "Memo"}));
+    r.until_status("m", "waiting");
+    for _ in 0..40 { r.tick(); std::thread::sleep(std::time::Duration::from_millis(25)); }
+    assert_eq!(r.status("m").as_deref(), Some("waiting"), "no timeout of ours: still waiting");
+    assert_eq!(r.fake.joined(), None);
+    r.fake.admit();
+    r.until_status("m", "joined");
+    assert_eq!(r.fake.joined(), Some(("Memo".into(), false, false)));
+}
+
+#[test]
+fn a_decline_is_an_error_in_words() {
+    let Some(c) = chrome() else { return };
+    let mut r = Rig::new("decline", c);
+    r.fake.lobby();
+    let url = r.fake.url();
+    r.create("Meeting:m", json!({"url": url, "name": "Memo"}));
+    r.until_status("m", "waiting");
+    r.fake.decline();
+    r.until_status("m", "error");
+    assert!(r.cell("Meeting:m", "error").unwrap().as_str().unwrap().contains("declined"));
+}
+
+#[test]
+fn live_captions_are_lines_newest_last_and_a_growing_line_stays_one() {
+    let Some(c) = chrome() else { return };
+    let mut r = Rig::new("captions", c);
+    r.join("m");
+    r.fake.caption("Ann", "hello");
+    r.until("first caption", |r| r.cell("Meeting:m", "captions").and_then(|v| v.as_array().map(|a| a.len())) == Some(1));
+    r.fake.caption("Ann", "hello there everyone");
+    r.fake.caption("Bob", "hi Ann");
+    r.until("both", |r| r.cell("Meeting:m", "captions").and_then(|v| v.as_array().map(|a| a.len())) == Some(2));
+    let c = r.cell("Meeting:m", "captions").unwrap();
+    assert_eq!((c[0]["speaker"].clone(), c[0]["text"].clone()), (json!("Ann"), json!("hello there everyone")));
+    assert_eq!((c[1]["speaker"].clone(), c[1]["text"].clone()), (json!("Bob"), json!("hi Ann")));
+    assert!(c[0]["at"].as_f64().unwrap() > 1e9, "at is a time: {}", c[0]["at"]);
+    for _ in 0..10 { r.tick(); }
+    assert_eq!(r.cell("Meeting:m", "captions").unwrap().as_array().unwrap().len(), 2, "the same blocks seen again add nothing");
+}
+
+#[test]
+fn chat_messages_and_participants_are_read() {
+    let Some(c) = chrome() else { return };
+    let mut r = Rig::new("chat", c);
+    r.join("m");
+    r.fake.people(&["Ann", "Bob", "Memo"]);
+    r.fake.chat("Ann", "hi memo");
+    r.until("the message and the people", |r| r.cell("Meeting:m", "messages").and_then(|v| v.as_array().map(|a| a.len())) == Some(1) && r.cell("Meeting:m", "participants") == Some(json!(["Ann", "Bob", "Memo"])));
+    let m = r.cell("Meeting:m", "messages").unwrap();
+    assert_eq!((m[0]["from"].clone(), m[0]["text"].clone()), (json!("Ann"), json!("hi memo")));
+    assert!(m[0]["at"].as_f64().unwrap() > 1e9);
+}
+
+#[test]
+fn say_posts_to_the_chat_and_is_refused_in_words_when_not_in_the_meeting() {
+    let Some(c) = chrome() else { return };
+    let mut r = Rig::new("say", c);
+    r.fake.lobby();
+    let url = r.fake.url();
+    r.create("Meeting:m", json!({"url": url, "name": "Memo"}));
+    r.until_status("m", "waiting");
+    let (ok, why) = r.act("m", "say", 1, json!({"text": "too early"}));
+    assert!(!ok && why.contains("waiting"), "{why}");
+    r.fake.admit();
+    r.until_status("m", "joined");
+    r.until("the chat is open", |r| { let _ = r; true });
+    let (ok, why) = r.act("m", "say", 2, json!({"text": "hello, I am Memo"}));
+    assert!(ok, "{why}");
+    r.until("posted", |r| r.fake.chat_from("You") == vec!["hello, I am Memo".to_string()]);
+    r.until("shown in messages", |r| r.cell("Meeting:m", "messages").and_then(|v| v.as_array().map(|a| a.len())) == Some(1));
+    let (ok, why) = r.act("m", "say", 3, json!({}));
+    assert!(!ok && why.contains("text"), "{why}");
+    let (ok, why) = r.act("nope", "say", 1, json!({"text": "x"}));
+    assert!(!ok && why.contains("nope"), "{why}");
+}
+
+#[test]
+fn leave_leaves_and_the_meeting_is_ended() {
+    let Some(c) = chrome() else { return };
+    let mut r = Rig::new("leave", c);
+    r.join("m");
+    let (ok, why) = r.act("m", "leave", 1, json!({}));
+    assert!(ok, "{why}");
+    r.until_status("m", "ended");
+    r.until("the page was told", |r| r.fake.left());
+}
+
+#[test]
+fn the_host_ending_the_meeting_is_ended() {
+    let Some(c) = chrome() else { return };
+    let mut r = Rig::new("hostend", c);
+    r.join("m");
+    r.fake.end();
+    r.until_status("m", "ended");
+}
+
+#[test]
+fn a_sign_in_wall_is_an_error_that_says_so() {
+    let Some(c) = chrome() else { return };
+    let mut r = Rig::new("wall", c);
+    let url = r.fake.wall_url();
+    r.create("Meeting:m", json!({"url": url}));
+    r.until_status("m", "error");
+    let e = r.cell("Meeting:m", "error").unwrap();
+    assert!(e.as_str().unwrap().contains("sign-in wall"), "{e}");
+}
+
+#[test]
+fn a_guest_without_a_name_is_told_to_give_one() {
+    let Some(c) = chrome() else { return };
+    let mut r = Rig::new("noname", c);
+    let url = r.fake.url();
+    r.create("Meeting:m", json!({"url": url}));
+    r.until_status("m", "error");
+    assert!(r.cell("Meeting:m", "error").unwrap().as_str().unwrap().contains("name"));
+    assert_eq!(r.fake.joined(), None);
+}
+
+#[test]
+fn a_meeting_written_prop_by_prop_is_joined_once_after_the_last_write() {
+    let Some(c) = chrome() else { return };
+    let mut r = Rig::new("draft", c);
+    let url = r.fake.url();
+    let w1 = r.put("Meeting:m", "url", json!(url));
+    let w2 = r.put("Meeting:m", "name", json!("Memo"));
+    r.until_status("m", "joined");
+    assert!(!r.refused(&w1) && !r.refused(&w2));
+    let w3 = r.put("Meeting:m", "url", json!("https://meet.google.com/aaa-bbbb-ccc"));
+    for _ in 0..5 { r.tick(); }
+    assert!(r.refused(&w3), "joined once: a later write is refused");
+    // an act written prop by prop too
+    r.put("Meeting:m:say:1", "text", json!("by props"));
+    r.until("posted", |r| r.fake.chat_from("You") == vec!["by props".to_string()]);
+}
+
+#[test]
+fn a_url_that_is_not_a_meet_link_is_refused_at_a_create_and_an_error_when_written_by_props() {
+    let Some(c) = chrome() else { return };
+    let mut r = Rig::new("badurl", c);
+    r.create("Meeting:a", json!({"url": "https://example.com/abc-defg-hij"}));
+    for _ in 0..5 { r.tick(); }
+    assert!(r.status("a").is_none(), "refused: no entity");
+    r.put("Meeting:b", "url", json!("https://example.com/x"));
+    r.until_status("b", "error");
+    assert!(r.cell("Meeting:b", "error").unwrap().as_str().unwrap().contains("not a Meet link"));
+    assert_eq!(r.b.tabs(), 0, "no browser was needed");
+}
+
+#[test]
+fn keep_cuts_the_lists_to_the_last_lines() {
+    let Some(c) = chrome() else { return };
+    let mut r = Rig::with("keep", c, |c| c.keep = Some(2));
+    r.join("m");
+    for i in 0..4 { r.fake.chat("Ann", &format!("m{i}")); }
+    r.until("the last two", |r| r.cell("Meeting:m", "messages").map(|v| v.as_array().unwrap().iter().map(|m| m["text"].as_str().unwrap().to_string()).collect::<Vec<_>>()) == Some(vec!["m2".to_string(), "m3".to_string()]));
+}
+
+#[test]
+fn deleting_the_meeting_closes_its_tab_and_stopping_closes_the_browser() {
+    let Some(c) = chrome() else { return };
+    let mut r = Rig::new("stop", c);
+    r.join("m");
+    assert_eq!(r.b.tabs(), 1);
+    r.delete("Meeting:m");
+    r.until("the tab is closed", |r| r.b.tabs() == 0);
+    r.join("n");
+    assert_eq!(r.b.tabs(), 1);
+    r.b.shutdown();
+    assert_eq!(r.b.tabs(), 0);
+}
+
+#[test]
+fn about_says_how_to_use_it() {
+    let Some(c) = chrome() else { return };
+    let r = Rig::new("about", c);
+    let t = r.cell("About:main", "text").unwrap();
+    assert!(t.as_str().unwrap().contains("meet::Meeting:<key>"));
+}

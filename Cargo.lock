@@ -1325,6 +1325,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "graphlink-meet"
+version = "0.4.1"
+dependencies = [
+ "graphlink-browser",
+ "graphlink-core",
+ "graphlink-shm",
+ "headless_chrome",
+ "serde_json",
+]
+
+[[package]]
 name = "graphlink-meet-api"
 version = "0.4.1"
 dependencies = [
