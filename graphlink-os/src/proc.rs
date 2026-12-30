@@ -364,6 +364,17 @@ impl Jobs {
         None
     }
 
+    /// Whether the act `kind` `n` of the Process `key` is made.
+    pub fn has_act(&self, key: &str, kind: &str, n: &str) -> bool { self.map.get(key).is_some_and(|j| j.acts.iter().any(|a| a.kind == kind && a.n == n)) }
+
+    /// An act written prop by prop that cannot be made (the seat's door cannot be answered with a refusal any more): the act exists, not delivered, with the reason. False when there is no such Process.
+    pub fn fail_act(&mut self, key: &str, kind: &'static str, n: &str, why: &str) -> bool {
+        let Some(j) = self.map.get_mut(key) else { return false };
+        let why = why.strip_prefix("refused: ").unwrap_or(why);
+        j.acts.push(Act { kind, n: n.to_string(), props: vec![("delivered".into(), json!(false)), ("result".into(), json!(format!("not delivered: {why}")))] });
+        true
+    }
+
     /// Serve the collections of one Process: the first waiting one, until it ends; then the next.
     fn collect(j: &mut Job) {
         while let Some(c) = j.collects.front_mut() {

@@ -4,6 +4,7 @@
 use crate::observe::{Node, Source};
 use crate::peer::Peer;
 use crate::proc::Jobs;
+use graphlink_core::draft::Drafts;
 use graphlink_core::frame::Op;
 use graphlink_core::link::Event;
 use serde_json::Value as J;
@@ -19,11 +20,13 @@ pub struct Bridge {
     seen: HashMap<String, Vec<(String, J)>>,
     /// the props of a Process written one at a time, kept until its `command` comes
     drafts: HashMap<String, serde_json::Map<String, J>>,
+    /// the acts the seat is making prop by prop (its door writes `text`, then `until`, ...): made when a turn passes with no write to them
+    act_drafts: Drafts,
 }
 
 impl Bridge {
     pub fn new(peer: Peer, ns: &str, sources: Vec<Box<dyn Source>>, jobs: Jobs) -> Bridge {
-        Bridge { peer, ns: ns.to_string(), sources, warned: HashSet::new(), jobs, seen: HashMap::new(), drafts: HashMap::new() }
+        Bridge { peer, ns: ns.to_string(), sources, warned: HashSet::new(), jobs, seen: HashMap::new(), drafts: HashMap::new(), act_drafts: Drafts::new() }
     }
 
     /// One turn: take what the seat sent (an edit of the process graph; anything else is refused), reap/check the processes, and once the link is open make the cells
@@ -36,12 +39,29 @@ impl Bridge {
                 self.peer.reply(wid, refused)?;
             }
         }
+        self.make_acts(now);
         if self.peer.is_open() {
             self.jobs.reap(now);
             self.sync(now);
         }
         self.peer.drive()?;
         Ok(())
+    }
+
+    /// The acts written prop by prop in an earlier turn and not since are made now, once, with what was written; one that cannot be made exists, not delivered, with the reason.
+    fn make_acts(&mut self, now: f64) {
+        for (id, props) in self.act_drafts.ready() {
+            let Some((key, kind, n)) = self.act_of(&id).map(|(k, kind, n)| (k.to_string(), kind, n.to_string())) else { continue };
+            if let Some(why) = self.jobs.act(&key, kind, &n, &J::Object(props), now) {
+                if !self.jobs.fail_act(&key, kind, &n, &why) { self.warn("act", &format!("{id}: {why}")); }
+            }
+        }
+    }
+
+    /// `(key, kind, n)` when `id` is an act of a Process of this peer.
+    fn act_of<'a>(&self, id: &'a str) -> Option<(&'a str, &'static str, &'a str)> {
+        let tail = id.strip_prefix(&format!("{}::Process:", self.ns))?;
+        [(":signal:", "signal"), (":stdin:", "stdin"), (":read:", "read"), (":close:", "close")].into_iter().find_map(|(sep, kind)| tail.split_once(sep).map(|(k, n)| (k, kind, n)))
     }
 
     /// A forwarded write (an edit of the graph): a Process is created or removed, `Processes:running.members` is set (what enters runs, what leaves stops), a signal or an input
@@ -54,11 +74,12 @@ impl Bridge {
         let Some(tail) = id.strip_prefix(&prefix).filter(|k| !k.is_empty()) else {
             return Some(format!("{id} is read-only: only {prefix}<key> (and its :signal:<n>, :stdin:<n>, :read:<n> and :close:<n>) and {}::Processes:running.members can be written", self.ns));
         };
-        let act = [(":signal:", "signal"), (":stdin:", "stdin"), (":read:", "read"), (":close:", "close")].into_iter().find_map(|(sep, kind)| tail.split_once(sep).map(|(k, n)| (k, kind, n)));
+        let act = self.act_of(id);
         match (act, prop) {
             (Some((key, kind, n)), "") if !value.is_null() => self.jobs.act(key, kind, n, value, now),
-            // an act is made by its first prop (`signo` of a signal, `text` of an input)
-            (Some((key, kind, n)), p) if (kind, p) == ("signal", "signo") || (kind, p) == ("stdin", "text") => self.jobs.act(key, kind, n, &serde_json::json!({ p: value }), now),
+            (Some(_), "") if self.act_drafts.has(id) => { self.act_drafts.forget(id); None }
+            // written prop by prop (the seat's door makes an entity so): kept, the act is made when the writes are over
+            (Some((key, kind, n)), p) if !self.jobs.has_act(key, kind, n) => { self.act_drafts.write(id, p, value); None }
             (Some(_), _) => Some(format!("{id}: an act is made by creating it; it is not edited")),
             (None, "") if value.is_null() => self.jobs.delete(tail),
             (None, "") => match value.get("props") { Some(p) => self.make(tail, p, now), None => Some(format!("{id}: give the Process its props {{command, ...}}")) },

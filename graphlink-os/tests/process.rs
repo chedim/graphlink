@@ -196,6 +196,25 @@ fn a_channel_through_the_link_is_input_reads_and_a_close_each_saying_what_the_pr
     wait(&mut seat, &mut b, "os::Process:sh", "status", json!("exited"));
 }
 
+/// The seat's door writes the props of an entity one by one (`entity_create`): an act with more than one prop (an input with `until`, a read with `quiet_ms`) is made once, after the last write.
+#[test]
+fn an_act_made_by_writing_its_props_one_by_one_is_made_once_after_the_last_write() {
+    let (mut seat, mut b) = rig("pr-act-props");
+    seat.write("w1", "os::Process:sh", "", json!({"props": json!({"command":["/bin/sh"]})}));
+    wait(&mut seat, &mut b, "os::Process:sh", "status", json!("running"));
+    seat.write("w3", "os::Process:sh:stdin:1", "text", json!("X=42; echo ready"));
+    seat.write("w4", "os::Process:sh:stdin:1", "until", json!("ready"));
+    wait(&mut seat, &mut b, "os::Process:sh:stdin:1", "stdout", json!("ready\n"));
+    seat.write("w5", "os::Process:sh:read:1", "quiet_ms", json!(50));
+    wait(&mut seat, &mut b, "os::Process:sh:read:1", "stdout", json!(""));
+    for w in ["w3", "w4", "w5"] { assert_eq!(refusal(&seat, w), Some(None), "{w} was accepted"); }
+    seat.write("w6", "os::Process:sh:stdin:1", "text", json!("again"));
+    for _ in 0..10 { b.tick(1_000.0).unwrap(); seat.pump(); }
+    assert!(matches!(refusal(&seat, "w6"), Some(Some(_))), "a made act is not edited");
+    seat.write("w7", "os::Process:sh:signal:1", "signo", json!(9));
+    wait(&mut seat, &mut b, "os::Process:sh:signal:1", "delivered", json!(true));
+}
+
 /// An observer whose processes the test sets: `pid@start` keys, as the host backends publish them.
 struct Fake(Arc<Mutex<Vec<String>>>);
 impl Source for Fake {
