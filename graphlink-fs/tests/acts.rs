@@ -97,3 +97,31 @@ fn a_read_made_by_writing_its_props_one_by_one_reads_the_window_after_the_last_w
     assert_eq!(seat.cell("fs::File:f.txt:read:1", "text"), Some(json!("two\nthree\n")));
     assert!(!refused_w(&seat, "w1") && !refused_w(&seat, "w2"));
 }
+
+/// The seat sends the writes of one setter run as ONE batch (`Op::WrBatch`): the act is made once, with all its props, and the batch has ONE receipt.
+#[test]
+fn an_edit_sent_as_one_batch_is_done_once_with_one_receipt() {
+    let (mut seat, mut b, root) = rig("edit-batch", "alpha beta\ngamma\n");
+    seat.write_batch("b1", &[("fs::File:f.txt:edit:1", "old", json!("beta")), ("fs::File:f.txt:edit:1", "new", json!("BETA"))]);
+    wait(&mut seat, &mut b, "fs::File:f.txt:edit:1", "ok", json!(true));
+    assert_eq!(seat.receipts("b1"), vec![None], "one receipt, accepted");
+    assert_eq!(std::fs::read_to_string(root.join("f.txt")).unwrap(), "alpha BETA\ngamma\n");
+}
+
+#[test]
+fn a_refused_batch_is_one_refusal_and_makes_nothing() {
+    let (mut seat, mut b, _root) = rig("ebr", "alpha beta\n");
+    seat.write_batch("b1", &[("fs::File:f.txt:edit:2", "old", json!("beta")), ("fs::File:f.txt:edit:2", "new", json!("B")), ("fs::Nothing:x", "a", json!(1))]);
+    for _ in 0..12 { b.tick(1_000.0).unwrap(); seat.pump(); }
+    let r = seat.receipts("b1");
+    assert!(r.len() == 1 && r[0].is_some(), "one receipt, refused: {r:?}");
+    assert_eq!(seat.cell("fs::File:f.txt:edit:2", "ok"), None, "the act was not made");
+}
+
+#[test]
+fn a_create_of_one_write_stays_a_plain_wr_and_is_taken() {
+    let (mut seat, mut b, _root) = rig("one-write", "x\n");
+    seat.write_batch("b1", &[("fs::File:g.txt", "content", json!("hi"))]);
+    wait(&mut seat, &mut b, "fs::File:g.txt", "content", json!("hi"));
+    assert_eq!(seat.receipts("b1"), vec![None]);
+}

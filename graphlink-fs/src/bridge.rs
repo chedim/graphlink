@@ -2,8 +2,7 @@
 use crate::git::Git;
 use crate::peer::Peer;
 use graphlink_core::draft::Drafts;
-use graphlink_core::frame::Op;
-use graphlink_core::link::Event;
+use graphlink_core::batch;
 use serde_json::{json, Value as J};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -45,9 +44,9 @@ impl Bridge {
     pub fn tick(&mut self, _now: f64) -> Result<(), String> {
         let events = self.peer.poll()?;
         for e in &events {
-            if let Event::Op(Op::Wr { wid, id, prop, value }) = e {
-                let refused = self.apply(id, prop, value);
-                self.peer.reply(wid, refused)?;
+            if let Some(w) = batch::writes(e) {
+                let refused = w.run(self, Bridge::made, Bridge::apply, Bridge::discard);
+                self.peer.reply(w.wid(), refused)?;
             }
         }
         self.make_drafts();
@@ -55,6 +54,12 @@ impl Bridge {
         if let Err(e) = self.peer.drive() { eprintln!("graphlink-fs: {e}"); }
         Ok(())
     }
+
+    /// Nothing is "already made" for the batch: a File written to disk, a diff or a git change cannot be taken back, so a refused batch takes back only the drafts of acts.
+    fn made(&self, _id: &str) -> bool { false }
+
+    /// A refused batch takes back the act it began (its draft: it is not done).
+    fn discard(&mut self, id: &str) { self.drafts.forget(id); }
 
     /// The path an id names under the root, or why it is refused (`..`, an absolute path, an empty one).
     fn path_of(&self, id: &str) -> Result<(String, PathBuf), String> {

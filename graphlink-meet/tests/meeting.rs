@@ -349,3 +349,18 @@ fn without_the_options_chrome_is_started_as_before() {
     assert!(got.contains("SOURCE=\n") && got.contains("SINK=\n"), "{got}");
     assert!(!got.contains("use-fake-ui-for-media-stream"), "{got}");
 }
+
+#[test]
+fn a_meeting_sent_as_one_batch_is_joined_once_with_one_receipt() {
+    let Some(c) = chrome() else { return };
+    let mut r = Rig::new("batch", c);
+    let url = r.fake.url();
+    r.seat.write_batch("b1", &[(&format!("{NS}::Meeting:m"), "url", json!(url)), (&format!("{NS}::Meeting:m"), "name", json!("Memo"))]);
+    r.until_status("m", "joined");
+    assert_eq!(r.seat.receipts("b1"), vec![None]);
+    r.seat.write_batch("b2", &[(&format!("{NS}::Meeting:z"), "url", json!(url)), (&format!("{NS}::Nothing:x"), "a", json!(1))]);
+    for _ in 0..8 { r.tick(); }
+    let rc = r.seat.receipts("b2");
+    assert!(rc.len() == 1 && rc[0].is_some(), "one receipt, refused: {rc:?}");
+    assert!(r.status("z").is_none(), "the meeting the refused batch began is not joined");
+}

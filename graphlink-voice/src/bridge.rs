@@ -1,6 +1,5 @@
 //! The entities of the peer (docs/voice-peer.md): `Mic:main` (the state and the hard mute the seat writes) and the last utterances.
-use graphlink_core::frame::Op;
-use graphlink_core::link::Event;
+use graphlink_core::batch;
 use crate::peer::Peer;
 use serde_json::{json, Value as J};
 use std::collections::VecDeque;
@@ -56,10 +55,12 @@ impl Bridge {
 
     /// Takes what the seat wrote. The only write accepted is `muted`, a boolean; the verdict goes back to the writer.
     pub fn tick(&mut self) -> Result<(), String> {
-        for e in self.owner.poll()? {
-            if let Event::Op(Op::Wr { wid, id, prop, value }) = e {
-                let refused = self.apply(&id, &prop, &value);
-                self.owner.reply(&wid, refused)?;
+        let events = self.owner.poll()?;
+        for e in &events {
+            if let Some(w) = batch::writes(e) {
+                // nothing here is made by a write (only `muted` is writable, and the mic is always there): there is nothing to take back
+                let refused = w.run(self, |_, _| true, Bridge::apply, |_, _| {});
+                self.owner.reply(w.wid(), refused)?;
             }
         }
         if let Err(e) = self.owner.drive() { eprintln!("graphlink-voice: {e}"); }

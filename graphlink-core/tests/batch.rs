@@ -5,7 +5,8 @@ use graphlink_core::link::Event;
 use serde_json::{json, Value as J};
 
 #[derive(Default)]
-struct Peer { seen: Vec<(String, String, J)>, discarded: Vec<String>, refuse_prop: Option<&'static str> }
+struct Peer { seen: Vec<(String, String, J)>, discarded: Vec<String>, refuse_prop: Option<&'static str>, made: Vec<&'static str> }
+fn made(p: &Peer, id: &str) -> bool { p.made.contains(&id) }
 fn apply(p: &mut Peer, id: &str, prop: &str, v: &J) -> Option<String> {
     if p.refuse_prop == Some(prop) { return Some(format!("refused: {id}.{prop} is not allowed")); }
     p.seen.push((id.into(), prop.into(), v.clone()));
@@ -22,19 +23,19 @@ fn a_batch_is_applied_in_order_and_answered_once() {
     let w = writes(&e).expect("a write");
     assert_eq!(w.wid(), "7");
     let mut p = Peer::default();
-    assert_eq!(w.run(&mut p, apply, discard), None);
+    assert_eq!(w.run(&mut p, made, apply, discard), None);
     assert_eq!(p.seen.iter().map(|(i, k, _)| format!("{i}.{k}")).collect::<Vec<_>>(), ["ns::A:x.a", "ns::A:x.b", "ns::B:y.c"]);
     assert!(p.discarded.is_empty());
 }
 
 #[test]
-fn a_refused_write_refuses_the_batch_stops_it_and_discards_what_it_started() {
+fn a_refused_write_refuses_the_batch_stops_it_and_discards_what_it_started_not_what_was_made() {
     let e = batch("8", &[("ns::A:x", "a", json!(1)), ("ns::B:y", "c", json!(3)), ("ns::A:x", "bad", json!(2)), ("ns::C:z", "d", json!(4))]);
-    let mut p = Peer { refuse_prop: Some("bad"), ..Default::default() };
-    let why = writes(&e).unwrap().run(&mut p, apply, discard);
+    let mut p = Peer { refuse_prop: Some("bad"), made: vec!["ns::B:y"], ..Default::default() };
+    let why = writes(&e).unwrap().run(&mut p, made, apply, discard);
     assert_eq!(why.as_deref(), Some("refused: ns::A:x.bad is not allowed"));
     assert_eq!(p.seen.len(), 2, "the write after the refused one is not applied");
-    assert_eq!(p.discarded, ["ns::A:x", "ns::B:y"], "each entity it wrote to, once, in order");
+    assert_eq!(p.discarded, ["ns::A:x"], "an entity it started, once; ns::B:y was made before and stays; ns::C:z was not reached");
 }
 
 #[test]
@@ -44,10 +45,10 @@ fn a_one_write_create_is_a_plain_wr_and_runs_apply_alone() {
     let w = writes(&e).unwrap();
     assert_eq!(w.len(), 1);
     let mut p = Peer::default();
-    assert_eq!(w.run(&mut p, apply, discard), None);
+    assert_eq!(w.run(&mut p, made, apply, discard), None);
     assert_eq!(p.seen.len(), 1);
     let mut p = Peer { refuse_prop: Some(""), ..Default::default() };
-    assert!(writes(&e).unwrap().run(&mut p, apply, discard).is_some());
+    assert!(writes(&e).unwrap().run(&mut p, made, apply, discard).is_some());
     assert!(p.discarded.is_empty(), "a plain write has nothing to take back");
 }
 
@@ -63,6 +64,6 @@ fn last_moves_the_picked_writes_to_the_end_keeping_the_order() {
     let mut w: Writes = writes(&e).unwrap();
     w.last(|_, prop| prop == "command");
     let mut p = Peer::default();
-    w.run(&mut p, apply, discard);
+    w.run(&mut p, made, apply, discard);
     assert_eq!(p.seen.iter().map(|(_, k, _)| k.as_str()).collect::<Vec<_>>(), ["cwd", "timeout_s", "command"]);
 }

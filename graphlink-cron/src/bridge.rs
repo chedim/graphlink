@@ -1,7 +1,6 @@
 //! The turn of the bridge: the seat's edits of the graph arm, disarm and remove timers, the timers due at `now` fire, and what changed is published.
 use crate::peer::Peer;
-use graphlink_core::frame::Op;
-use graphlink_core::link::Event;
+use graphlink_core::batch;
 use serde_json::{json, Value as J};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -24,9 +23,9 @@ impl Bridge {
     pub fn tick(&mut self, now: f64) -> Result<(), String> {
         let events = self.peer.poll()?;
         for e in &events {
-            if let Event::Op(Op::Wr { wid, id, prop, value }) = e {
-                let refused = self.apply(id, prop, value);
-                self.peer.reply(wid, refused)?;
+            if let Some(w) = batch::writes(e) {
+                let refused = w.run(self, Bridge::made, Bridge::apply, Bridge::discard);
+                self.peer.reply(w.wid(), refused)?;
             }
         }
         for t in self.timers.values_mut() {
@@ -36,6 +35,12 @@ impl Bridge {
         if let Err(e) = self.peer.drive() { eprintln!("graphlink-cron: {e}"); }
         Ok(())
     }
+
+    /// A timer of this name is there (a refused batch takes back only the ones it began).
+    fn made(&self, id: &str) -> bool { self.name_of(id).is_ok_and(|n| self.timers.contains_key(&n)) }
+
+    /// A refused batch takes back the timer it began.
+    fn discard(&mut self, id: &str) { if let Ok(n) = self.name_of(id) { self.timers.remove(&n); } }
 
     fn name_of(&self, id: &str) -> Result<String, String> {
         id.strip_prefix(&format!("{}::Cron:", self.ns)).filter(|r| !r.is_empty()).map(String::from).ok_or_else(|| format!("{id}: only {}::Cron:<name> can be edited", self.ns))

@@ -185,6 +185,9 @@ impl Jobs {
         }
     }
 
+    /// A refused batch takes back the Process it started: killed if it runs, and forgotten.
+    pub fn discard(&mut self, key: &str) { self.kill(key); self.map.remove(key); }
+
     /// Whether a Process may be attached now: Ok(true) it will start, Ok(false) it runs already, Err the refusal.
     fn can_attach(&self, key: &str) -> Result<bool, String> {
         match self.map.get(key) {

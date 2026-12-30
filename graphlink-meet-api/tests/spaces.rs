@@ -138,3 +138,19 @@ fn a_refused_refresh_says_googles_reason_and_never_a_secret() {
     let all = everything(&seat);
     for s in [CLIENT_ID, CLIENT_SECRET, REFRESH] { assert!(!all.contains(s), "{s} leaked"); }
 }
+
+#[test]
+fn a_space_sent_as_one_batch_is_made_once_with_one_receipt_and_a_refused_batch_makes_none() {
+    let g = google();
+    let (mut seat, mut b) = rig("ma-batch", &g, full_store());
+    seat.write_batch("b1", &[("meetapi::Space:one", "access", json!("RESTRICTED")), ("meetapi::Space:two", "access", json!("OPEN"))]);
+    wait(&mut seat, &mut b, "meetapi::Space:one", "finished", json!(true));
+    wait(&mut seat, &mut b, "meetapi::Space:two", "finished", json!(true));
+    assert_eq!(seat.receipts("b1"), vec![None]);
+    seat.write_batch("b2", &[("meetapi::Space:three", "access", json!("OPEN")), ("meetapi::Nothing:x", "a", json!(1))]);
+    for _ in 0..10 { b.tick(1_000.0).unwrap(); seat.pump(); }
+    let r = seat.receipts("b2");
+    assert!(r.len() == 1 && r[0].is_some(), "one receipt, refused: {r:?}");
+    assert_eq!(seat.cell("meetapi::Space:three", "finished"), None, "not made");
+    assert_eq!(g.api_requests().len(), 2);
+}

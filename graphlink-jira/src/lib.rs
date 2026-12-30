@@ -4,9 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
+use graphlink_core::batch;
 use graphlink_core::draft::Drafts;
-use graphlink_core::frame::Op;
-use graphlink_core::link::Event;
 use graphlink_shm::peer::Peer;
 use graphlink_shm::v2::V2Params;
 use graphlink_vault::Vault;
@@ -123,7 +122,8 @@ pub fn serve_with(
         asked: 0,
         send_found,
         found,
-        writing: BTreeSet::new(),
+        writing: BTreeMap::new(),
+        now_wid: String::new(),
         send_wrote,
         wrote,
         acts: BTreeMap::new(),
@@ -135,18 +135,17 @@ pub fn serve_with(
         let events = peer.poll()?;
         let mut receipts = Vec::new();
         for event in &events {
-            if let Event::Op(Op::Wr {
-                wid,
-                id,
-                prop,
-                value,
-            }) = event
-            {
-                let refused = state.write(wid, id, prop, value).err();
-                if refused.is_none() && state.writing.contains(wid) {
-                    continue; // the receipt waits for Jira
+            if let Some(w) = batch::writes(event) {
+                state.now_wid = w.wid().to_string();
+                let refused = w.run(&mut state, |_, _| false, State::write_now, State::discard);
+                if refused.is_some() {
+                    // the batch is refused as a whole: what Jira answers for a write of it that already went is not a receipt any more
+                    state.writing.remove(w.wid());
                 }
-                receipts.push((wid.clone(), refused));
+                if refused.is_none() && state.writing.contains_key(w.wid()) {
+                    continue; // the one receipt of the batch waits for Jira
+                }
+                receipts.push((w.wid().to_string(), refused));
             }
         }
         state.make_drafts();
@@ -239,8 +238,10 @@ struct State {
     asked: u64,
     send_found: Sender<(u64, Fetched)>,
     found: Receiver<(u64, Fetched)>,
-    /// The wids of the writes Jira has not answered yet.
-    writing: BTreeSet<String>,
+    /// The wids of the writes Jira has not answered yet: how many of its writes are out, and the first refusal Jira gave.
+    writing: BTreeMap<String, (usize, Option<String>)>,
+    /// The wid of the write (or the batch) being applied.
+    now_wid: String,
     send_wrote: Sender<Wrote>,
     wrote: Receiver<Wrote>,
     /// The Comments and Transitions, by entity id.
@@ -270,6 +271,17 @@ struct Act {
 type Acted = (String, Result<Option<String>, String>);
 
 impl State {
+    /// One write of the batch (or the plain write) being applied: its refusal, if any.
+    fn write_now(&mut self, id: &str, prop: &str, value: &J) -> Option<String> {
+        let wid = self.now_wid.clone();
+        self.write(&wid, id, prop, value).err()
+    }
+
+    /// A refused batch takes back the entities it began prop by prop: their drafts (a write already sent to Jira cannot be taken back).
+    fn discard(&mut self, id: &str) {
+        self.drafts.forget(id);
+    }
+
     /// One write of the graph. The error is the receipt's reason: it never repeats what was written.
     fn write(&mut self, wid: &str, id: &str, prop: &str, value: &J) -> Result<(), String> {
         let (class, name) = id
@@ -784,13 +796,21 @@ impl State {
     fn collect(&mut self) -> Vec<(String, Option<String>)> {
         let mut receipts = Vec::new();
         while let Ok((wid, id, answer)) = self.wrote.try_recv() {
-            self.writing.remove(&wid);
             if let Some(watch) = self.watches.get_mut(&id) {
                 // A read on its way may be from before the write.
                 watch.flying = None;
                 watch.due = Instant::now();
             }
-            receipts.push((wid, answer.err()));
+            // a batch has one receipt, when every write of it that went to Jira is answered (the first refusal is its reason); one already refused as a whole has been answered
+            let Some(slot) = self.writing.get_mut(&wid) else { continue };
+            if let (Err(why), None) = (&answer, &slot.1) {
+                slot.1 = Some(why.clone());
+            }
+            slot.0 -= 1;
+            if slot.0 == 0 {
+                let (_, refused) = self.writing.remove(&wid).unwrap_or_default();
+                receipts.push((wid, refused));
+            }
         }
         while let Ok((id, answer)) = self.acted.try_recv() {
             // An act deleted meanwhile has no one to tell.
@@ -875,7 +895,7 @@ impl State {
                 let _ = send.send((asked, id, answer));
             })
             .map_err(|_| NO_THREAD.to_string())?;
-        self.writing.insert(wid.to_string());
+        self.writing.entry(wid.to_string()).or_default().0 += 1;
         Ok(())
     }
 

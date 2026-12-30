@@ -50,3 +50,16 @@ fn the_utterances_list_names_the_kept_ids_and_follows_the_retiring_of_the_old_on
     assert_eq!(seat.cell(&ids[0], "text"), None, "the retired utterance is gone");
     assert_eq!(seat.cell(&ids[2], "lang"), Some(json!("en")));
 }
+
+#[test]
+fn a_batch_is_one_receipt_and_a_refused_write_in_it_refuses_the_batch() {
+    let (mut seat, mut b) = rig("mic-batch", 3);
+    seat.write_batch("b1", &[("voice::Mic:main", "muted", json!(false)), ("voice::Mic:main", "state", json!("x"))]);
+    turn(&mut seat, &mut b);
+    let r = seat.receipts("b1");
+    assert!(r.len() == 1 && r[0].is_some(), "one receipt, refused: {r:?}");
+    seat.write_batch("b2", &[("voice::Mic:main", "muted", json!(false)), ("voice::Mic:main", "muted", json!(true))]);
+    turn(&mut seat, &mut b);
+    assert_eq!(seat.receipts("b2"), vec![None]);
+    assert!(b.muted(), "applied in order: the last one stands");
+}

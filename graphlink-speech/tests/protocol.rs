@@ -29,6 +29,7 @@ impl Rig {
         Rig { speech, link, speaker, made, n: 0 }
     }
     fn write(&mut self, id: &str, prop: &str, value: J) -> String { self.n += 1; let wid = format!("w{}", self.n); self.link.lock().unwrap().incoming.push(Event::Op(Op::Wr { wid: wid.clone(), id: id.into(), prop: prop.into(), value })); wid }
+    fn batch(&mut self, writes: &[(&str, &str, J)]) -> String { self.n += 1; let wid = format!("w{}", self.n); self.link.lock().unwrap().incoming.push(Event::Op(Op::WrBatch { wid: wid.clone(), writes: writes.iter().map(|(i, p, v)| (i.to_string(), p.to_string(), v.clone())).collect() })); wid }
     fn create(&mut self, key: &str, props: J) -> String { self.write(&format!("speech::Say:{key}"), "", json!({"props": props})) }
     fn delete(&mut self, key: &str) -> String { self.write(&format!("speech::Say:{key}"), "", J::Null) }
     fn tick(&mut self, now: f64) { self.speech.tick(now).unwrap(); }
@@ -214,4 +215,26 @@ fn a_say_written_without_a_voice_is_made_as_failed_not_silence() {
     r.tick(100.0);
     assert_eq!(r.state("nv"), "failed");
     assert!(r.prop("nv", "reason").unwrap().to_string().contains("voice"));
+}
+
+/// The seat sends the writes of one setter run as ONE batch: the Say is made with all its props, one verdict.
+#[test]
+fn a_say_sent_as_one_batch_speaks_with_one_verdict() {
+    let mut r = Rig::new(20, None);
+    let w = r.batch(&[("speech::Say:bb", "text", json!("hello")), ("speech::Say:bb", "voice", json!("alpha")), ("speech::Say:bb", "rate", json!(1.5))]);
+    r.tick(100.0);
+    r.tick(100.0);
+    assert_eq!(r.verdict(&w), None);
+    assert_eq!(r.state("bb"), "speaking");
+    assert_eq!((r.prop("bb", "text"), r.prop("bb", "voice"), r.prop("bb", "rate")), (Some(json!("hello")), Some(json!("alpha")), Some(json!(1.5))));
+}
+
+#[test]
+fn a_refused_batch_makes_no_say() {
+    let mut r = Rig::new(20, None);
+    let w = r.batch(&[("speech::Say:rr", "text", json!("hello")), ("speech::Say:rr", "voice", json!("alpha")), ("speech::Nothing:x", "a", json!(1))]);
+    r.tick(100.0);
+    r.tick(100.0);
+    assert!(r.verdict(&w).is_some());
+    assert_eq!(r.state("rr"), "(none)", "the Say the refused batch began is not made");
 }

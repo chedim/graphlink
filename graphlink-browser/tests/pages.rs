@@ -88,3 +88,17 @@ fn a_page_made_by_writing_its_url_is_opened_as_by_a_create() {
     r.until("the page is ok", |r| r.cell("Page:a", "status") == Some(json!("ok")));
     assert_eq!(r.cell("Page:a", "title"), Some(json!("Page One")));
 }
+
+#[test]
+fn a_page_sent_as_one_batch_is_opened_once_with_one_receipt() {
+    let Some(c) = chrome() else { return };
+    let base = site::serve();
+    let mut r = Rig::new("open-batch", Some(c));
+    r.seat.write_batch("b1", &[("browser::Page:a", "url", json!(format!("{base}/one")))]);
+    r.until("the page is ok", |r| r.cell("Page:a", "status") == Some(json!("ok")));
+    r.seat.write_batch("b2", &[("browser::Page:bb", "url", json!(format!("{base}/one"))), ("browser::Nothing:x", "a", json!(1))]);
+    for _ in 0..8 { r.tick(); }
+    let rc = r.seat.receipts("b2");
+    assert!(rc.len() == 1 && rc[0].is_some(), "one receipt, refused: {rc:?}");
+    assert_eq!(r.cell("Page:bb", "status"), None, "the page the refused batch began is not opened");
+}

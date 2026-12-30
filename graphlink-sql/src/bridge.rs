@@ -1,8 +1,7 @@
 //! The turn of the bridge: a query entity the seat creates is run against the file, and its result is published as props of the same entity.
 use crate::peer::Peer;
 use graphlink_core::draft::Drafts;
-use graphlink_core::frame::Op;
-use graphlink_core::link::Event;
+use graphlink_core::batch;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Map, Value as J};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -92,9 +91,9 @@ impl Bridge {
     pub fn tick(&mut self, _now: f64) -> Result<(), String> {
         let events = self.peer.poll()?;
         for e in &events {
-            if let Event::Op(Op::Wr { wid, id, prop, value }) = e {
-                let refused = self.apply(id, prop, value);
-                self.peer.reply(wid, refused)?;
+            if let Some(w) = batch::writes(e) {
+                let refused = w.run(self, Bridge::made, Bridge::apply, Bridge::discard);
+                self.peer.reply(w.wid(), refused)?;
             }
         }
         self.make_drafts();
@@ -102,6 +101,12 @@ impl Bridge {
         if let Err(e) = self.peer.drive() { eprintln!("graphlink-sql: {e}"); }
         Ok(())
     }
+
+    /// A statement of this query entity has run (a refused batch takes back only what it began).
+    fn made(&self, id: &str) -> bool { id.strip_prefix(&format!("{}::Query:", self.ns)).is_some_and(|n| self.queries.contains_key(n)) }
+
+    /// A refused batch takes back the statement it began: it does not run.
+    fn discard(&mut self, id: &str) { if let Some(n) = id.strip_prefix(&format!("{}::Query:", self.ns)) { self.queries.remove(n); self.drafts.forget(n); } }
 
     /// One edit of the graph, made true in the world. `None` accepted; `Some(why)` is the refusal.
     fn apply(&mut self, id: &str, prop: &str, value: &J) -> Option<String> {

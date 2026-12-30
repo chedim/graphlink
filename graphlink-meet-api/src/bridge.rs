@@ -1,8 +1,7 @@
 //! The turn of the bridge: an entity the seat creates (`Space`, `Search`, `Conference`, `Transcript`) is a job made on its own thread; what Google answers is published as props of the same entity; removing the entity forgets it.
 use crate::google::{self, Endpoints, Google, Props};
 use crate::peer::Peer;
-use graphlink_core::frame::Op;
-use graphlink_core::link::Event;
+use graphlink_core::batch;
 use graphlink_vault::{Native, Store};
 use serde_json::{json, Map, Value as J};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -48,9 +47,9 @@ impl Bridge {
     pub fn tick(&mut self, _now: f64) -> Result<(), String> {
         let events = self.peer.poll()?;
         for e in &events {
-            if let Event::Op(Op::Wr { wid, id, prop, value }) = e {
-                let refused = self.apply(id, prop, value);
-                self.peer.reply(wid, refused)?;
+            if let Some(w) = batch::writes(e) {
+                let refused = w.run(self, Bridge::made, Bridge::apply, Bridge::discard);
+                self.peer.reply(w.wid(), refused)?;
             }
         }
         self.make_drafts();
@@ -58,6 +57,11 @@ impl Bridge {
         if let Err(e) = self.peer.drive() { eprintln!("graphlink-meet-api: {e}"); }
         Ok(())
     }
+
+    fn made(&self, id: &str) -> bool { self.ents.contains_key(id) }
+
+    /// A refused batch takes back the entity it began: its draft, and what it asked of the world is not asked.
+    fn discard(&mut self, id: &str) { self.ents.remove(id); self.drafts.remove(id); }
 
     /// `(class, key)` of `<ns>::<Class>:<key>`
     fn split(&self, id: &str) -> Option<(&'static str, String)> {

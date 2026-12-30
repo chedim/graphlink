@@ -101,3 +101,25 @@ fn a_server_made_by_writing_its_props_one_by_one_is_the_one_made_by_a_create() {
     assert_eq!(seat.cell("lsp::Server:py", "command"), Some(json!("pyright-langserver --stdio")));
     assert_eq!(seat.cell("lsp::Server:py", "exts"), Some(json!(["py"])));
 }
+
+/// The seat sends the writes of one setter run as ONE batch: the Server is made, one receipt.
+#[test]
+fn a_server_sent_as_one_batch_is_made_with_one_receipt() {
+    let (mut seat, mut b, _d) = rig("server-batch", 4);
+    seat.write_batch("b1", &[("lsp::Server:py", "exts", json!(["py"])), ("lsp::Server:py", "argv", json!(["pyright-langserver", "--stdio"]))]);
+    run(&mut seat, &mut b, 15);
+    assert_eq!(seat.receipts("b1"), vec![None]);
+    assert_eq!(seat.cell("lsp::Server:py", "state"), Some(json!("idle")));
+}
+
+#[test]
+fn a_refused_batch_makes_no_server() {
+    let (mut seat, mut b, _d) = rig("srv-bref", 4);
+    seat.write_batch("b1", &[("lsp::Server:rr", "exts", json!(["py"])), ("lsp::Server:rr", "argv", json!("not a list"))]);
+    run(&mut seat, &mut b, 15);
+    let r = seat.receipts("b1");
+    assert!(r.len() == 1 && r[0].is_some(), "one receipt, refused: {r:?}");
+    seat.write_batch("b2", &[("lsp::Server:rr", "argv", json!(["x"])), ("lsp::Server:rr", "retire", json!(false))]);
+    run(&mut seat, &mut b, 15);
+    assert_eq!(seat.cell("lsp::Server:rr", "state"), None, "the first batch left no half-written exts to complete it");
+}

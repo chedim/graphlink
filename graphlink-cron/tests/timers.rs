@@ -110,3 +110,26 @@ fn a_cron_made_by_writing_its_at_arms_it_as_a_create_with_at_does() {
     turns(&mut seat, &mut b, 151.0);
     assert_eq!(seat.cell("cron::Cron:t", "status"), Some(json!("ok")));
 }
+
+/// The seat sends the writes of one setter run as ONE batch: one receipt, the timer is armed.
+#[test]
+fn a_cron_sent_as_one_batch_is_armed_with_one_receipt() {
+    let (mut seat, mut b) = rig("cron-batch");
+    seat.write_batch("b1", &[("cron::Cron:t", "", json!({"cls": "Cron", "props": {}})), ("cron::Cron:t", "at", json!(150.0))]);
+    turns(&mut seat, &mut b, 120.0);
+    assert_eq!(seat.receipts("b1"), vec![None]);
+    assert_eq!(seat.cell("cron::Cron:t", "armed"), Some(json!(true)));
+    turns(&mut seat, &mut b, 151.0);
+    assert_eq!(seat.cell("cron::Cron:t", "status"), Some(json!("ok")));
+}
+
+#[test]
+fn a_refused_batch_arms_nothing_it_made_here() {
+    let (mut seat, mut b) = rig("cron-bref");
+    seat.write_batch("b1", &[("cron::Cron:r", "at", json!(150.0)), ("cron::Nothing:x", "a", json!(1))]);
+    turns(&mut seat, &mut b, 120.0);
+    let r = seat.receipts("b1");
+    assert!(r.len() == 1 && r[0].is_some(), "one receipt, refused: {r:?}");
+    turns(&mut seat, &mut b, 151.0);
+    assert_eq!(seat.cell("cron::Cron:r", "status"), None, "the timer it armed is taken back");
+}

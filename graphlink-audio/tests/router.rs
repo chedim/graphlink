@@ -269,6 +269,20 @@ fn the_peer_writes_its_own_doc_and_help_on_its_about_entity() {
     for want in ["audio::Device:", "audio::Virtual:", "audio::Route:", "from", "to", "sink", "source", "PULSE_SOURCE", "PULSE_SINK"] { assert!(t.as_str().unwrap().contains(want), "the help names {want:?}"); }
 }
 
+#[test]
+fn a_route_sent_as_one_batch_is_made_once_with_one_receipt_and_a_refused_one_makes_none() {
+    let (mut seat, mut b, fake) = rig("au-batch");
+    seat.write_batch("b1", &[("audio::Route:r", "from", json!("mic0")), ("audio::Route:r", "to", json!("spk0"))]);
+    turns(&mut seat, &mut b);
+    assert_eq!(seat.receipts("b1"), vec![None]);
+    assert_eq!(fake.modules_named("module-loopback").len(), 1, "one loopback");
+    seat.write_batch("b2", &[("audio::Route:q", "from", json!("mic0")), ("audio::Route:q", "to", json!("spk0")), ("audio::Nothing:x", "a", json!(1))]);
+    turns(&mut seat, &mut b);
+    let r = seat.receipts("b2");
+    assert!(r.len() == 1 && r[0].is_some(), "one receipt, refused: {r:?}");
+    assert_eq!(fake.modules_named("module-loopback").len(), 1, "the refused batch made no second loopback");
+}
+
 /// a server that names a virtual source with a prefix, as PipeWire's pulse layer does
 fn prefixed(tag: &str) -> (FakeSeat, Bridge, Fake) {
     let fake = Fake::default();

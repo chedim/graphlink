@@ -3,8 +3,7 @@ use crate::engine::{Engine, Inline};
 use crate::play::Player;
 use crate::synth::Synth;
 use graphlink_core::draft::Drafts;
-use graphlink_core::frame::Op;
-use graphlink_core::link::Event;
+use graphlink_core::batch;
 use crate::owner::Owner;
 use serde_json::{json, Value as J};
 use std::collections::{BTreeMap, VecDeque};
@@ -54,10 +53,11 @@ impl Speech {
 
     /// One turn at the clock `now` (epoch seconds): the writes the seat forwarded, then what is speaking is looked at and the next one starts.
     pub fn tick(&mut self, now: f64) -> Result<(), String> {
-        for e in self.owner.poll()? {
-            if let Event::Op(Op::Wr { wid, id, prop, value }) = e {
-                let refused = self.apply(&id, &prop, &value);
-                self.owner.reply(&wid, refused)?;
+        let events = self.owner.poll()?;
+        for e in &events {
+            if let Some(w) = batch::writes(e) {
+                let refused = w.run(self, Speech::made, Speech::apply, Speech::discard);
+                self.owner.reply(w.wid(), refused)?;
             }
         }
         self.make_drafts();
@@ -89,6 +89,12 @@ A Say is one-shot: to say something else create a new key.", self.voices.join(",
         for (k, v) in &props { self.put(&id, k, v); }
         self.put(&meta_id, "meta", &json!({"class": "Say", "parents": ["Say"], "properties": props.iter().map(|(k, _)| *k).collect::<Vec<_>>(), "getters": [], "setters": []}));
     }
+
+    /// A Say of this id is there (a refused batch takes back only what it began).
+    fn made(&self, id: &str) -> bool { id.strip_prefix(&format!("{}::Say:", self.cfg.ns)).is_none_or(|k| self.says.contains_key(k)) }
+
+    /// A refused batch takes back the Say it began: it is not made, and it does not speak.
+    fn discard(&mut self, id: &str) { self.apply(id, "", &J::Null); }
 
     /// One edit of the graph. `None` accepted; `Some(why)` is the refusal.
     fn apply(&mut self, id: &str, prop: &str, value: &J) -> Option<String> {

@@ -146,3 +146,24 @@ fn a_query_written_without_sql_is_made_as_an_error_not_silence() {
     seat.write("w1", "sql::Query:ns", "params", json!([1]));
     wait(&mut seat, &mut b, "sql::Query:ns", "status", json!("error"));
 }
+
+/// The seat sends the writes of one setter run as ONE batch: the statement runs once, one receipt.
+#[test]
+fn a_query_sent_as_one_batch_runs_once_with_one_receipt() {
+    let f = db("batch");
+    let (mut seat, mut b) = rig("sql-batch", &f, "ro");
+    seat.write_batch("b1", &[("sql::Query:bb", "sql", json!("SELECT a FROM t WHERE a > ? ORDER BY a")), ("sql::Query:bb", "params", json!([1])), ("sql::Query:bb", "max_rows", json!(1))]);
+    wait(&mut seat, &mut b, "sql::Query:bb", "rows", json!([{"a": 2}]));
+    assert_eq!(seat.receipts("b1"), vec![None]);
+}
+
+#[test]
+fn a_refused_batch_runs_no_statement() {
+    let f = db("batch-refused");
+    let (mut seat, mut b) = rig("sql-bref", &f, "ro");
+    seat.write_batch("b1", &[("sql::Query:rr", "sql", json!("SELECT 1")), ("sql::Query:rr", "nope", json!(1))]);
+    for _ in 0..15 { b.tick(1_000.0).unwrap(); seat.pump(); }
+    let r = seat.receipts("b1");
+    assert!(r.len() == 1 && r[0].is_some(), "one receipt, refused: {r:?}");
+    assert_eq!(seat.cell("sql::Query:rr", "status"), None, "the statement did not run");
+}

@@ -178,6 +178,14 @@ fn serve(args: &[String]) {
                             Some(n) => { n.props.insert(prop, value); n.r += 1.0; changed.push(id); out.push(Op::Res { wid, refused: None }); }
                             None => out.push(Op::Res { wid, refused: Some(format!("no such node: {id}")) }),
                         },
+                        // the batch of one setter run: all or nothing, one receipt
+                        Op::WrBatch { wid, writes } => match writes.iter().find(|(id, _, _)| !world.0.contains_key(id)) {
+                            Some((id, _, _)) => out.push(Op::Res { wid, refused: Some(format!("no such node: {id}")) }),
+                            None => {
+                                for (id, prop, value) in writes { if let Some(n) = world.0.get_mut(&id) { n.props.insert(prop, value); n.r += 1.0; changed.push(id); } }
+                                out.push(Op::Res { wid, refused: None });
+                            }
+                        },
                         Op::Query { qid, by, after, limit } => {
                             let mut ids: Vec<&String> = world.0.keys().filter(|id| match &by { QueryBy::Prefix(p) => id.starts_with(p.as_str()), QueryBy::Class(c) => id.split("::").nth(1).and_then(|rest| rest.split(':').next()) == Some(c.as_str()) }).collect();
                             if let Some(a) = &after { ids.retain(|id| id.as_str() > a.as_str()); }

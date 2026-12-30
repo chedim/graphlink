@@ -242,8 +242,11 @@ impl Handler {
             }
             // THE INBOX (docs/field-as-derivation.md): the seat forwards a write to our own `<ns>::Unprocessed.add` (the graph appends
             // work through the foreign-write path). Accumulate it in Rust; the batch is drained on our cadence.
-            if let Event::Op(Op::Wr { id, prop, value, .. }) = e {
-                if prop == "add" && id == &format!("{}::Unprocessed", self.cfg.ns) { self.inbox.push(value.clone()); }
+            // (a write, or the batch of one setter run: each write of it is taken, in order)
+            if let Some(w) = graphlink_core::batch::writes(e) {
+                for (id, prop, value) in w.iter() {
+                    if prop == "add" && id == format!("{}::Unprocessed", self.cfg.ns) { self.inbox.push(value.clone()); }
+                }
             }
         }
         if self.call.is_some() { self.drain(peer)?; }

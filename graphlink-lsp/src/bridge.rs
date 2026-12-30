@@ -1,8 +1,7 @@
 //! The turn of the bridge (docs/lsp.md): what the seat wrote (create, edit and delete of Server and Doc entities) is taken or refused in the receipt of the write, the servers are turned, and the nodes
 //! that say how things stand are written into the peer's cells (only what changed; a node that is gone is retired). The peer plumbing is graphlink-os's.
 use crate::docs::Lsp;
-use graphlink_core::frame::Op;
-use graphlink_core::link::Event;
+use graphlink_core::batch;
 use graphlink_os::observe::Node;
 use graphlink_os::peer::Peer;
 use serde_json::{json, Value as J};
@@ -27,15 +26,21 @@ impl LspBridge {
     pub fn tick(&mut self, now: f64) -> Result<(), String> {
         let events = self.peer.poll()?;
         for e in &events {
-            if let Event::Op(Op::Wr { wid, id, prop, value }) = e {
-                let refused = self.exec(id, prop, value);
-                self.peer.reply(wid, refused)?;
+            if let Some(w) = batch::writes(e) {
+                let refused = w.run(self, LspBridge::made, LspBridge::exec, LspBridge::discard);
+                self.peer.reply(w.wid(), refused)?;
             }
         }
         if self.peer.is_open() { self.sync(now); }
         if let Err(e) = self.peer.drive() { eprintln!("graphlink-lsp: {e}"); }
         Ok(())
     }
+
+    /// A Server of this id is there (a refused batch takes back only a Server it began; a watched Doc stays).
+    fn made(&self, id: &str) -> bool { id.strip_prefix(&format!("{}::Server:", self.ns)).is_none_or(|n| self.lsp.server_cfg(n).is_some()) }
+
+    /// A refused batch takes back the Server it began: its draft, and the connection if it was made.
+    fn discard(&mut self, id: &str) { if let Some(n) = id.strip_prefix(&format!("{}::Server:", self.ns)) { self.drafts.remove(n); self.lsp.disconnect(n); } }
 
     /// A forwarded write: the entities are managed as any entity is (create: a write of `props`, edit: a write of a prop, delete: `retire = true`). The refusal is the reason.
     fn exec(&mut self, id: &str, prop: &str, value: &J) -> Option<String> {

@@ -783,3 +783,26 @@ fn a_site_written_prop_by_prop_with_a_bad_url_is_made_as_an_error_not_silence() 
     wait_eq(&mut seat, SITE, "state", json!("error"));
     wait_has(&mut seat, SITE, "error", "https");
 }
+
+#[test]
+fn a_site_and_a_search_sent_as_one_batch_are_made_with_one_receipt() {
+    let mut seat = start("pp4");
+    let jira = fake::Fake::start();
+    seat.write_batch("bb1", &[(SECRET, "value", json!(fake::KEY)), (SECRET, "value", json!(fake::KEY))]);
+    let r = receipt(&mut seat, "bb1");
+    assert!(!r.contains("refused: Some"), "{r}");
+    wait_eq(&mut seat, SECRET, "set", json!(true));
+    seat.write_batch("bb2", &[(SITE, "site", json!(jira.url)), (SITE, "email", json!(fake::EMAIL)), (SITE, "key_from", json!(SECRET))]);
+    let r = receipt(&mut seat, "bb2");
+    assert!(!r.contains("refused: Some"), "{r}");
+    wait_eq(&mut seat, SITE, "state", json!("ok"));
+    seat.write_batch("bb3", &[(SEARCH, "jql", json!("project = ABC")), (SEARCH, "jql", json!("project = ABC"))]);
+    wait_eq(&mut seat, SEARCH, "keys", json!(["ABC-1"]));
+    assert_eq!(seat.receipts("bb3").len(), 1, "one receipt for the batch");
+    seat.write_batch("bb4", &[(COMMENT, "body", json!("hi")), ("jira::Nothing:x", "a", json!(1))]);
+    let r = receipt(&mut seat, "bb4");
+    assert!(r.contains("refused: Some"), "the batch is refused: {r}");
+    seat.pump();
+    assert_eq!(get(&mut seat, COMMENT, "delivered"), None, "the comment it began is not made");
+    assert_all_clean(&mut seat);
+}

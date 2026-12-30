@@ -287,3 +287,45 @@ fn an_observed_process_names_its_parent_as_an_entity() {
     assert!(seat.cell("os::Process:60@7", "parent").is_none(), "its parent is not observed: no reference");
     assert!(seat.cell("os::Process:1@5", "parent").is_none());
 }
+
+/// The seat sends the writes of one setter run as ONE batch: a Process made by `command`, `cwd` and `timeout_s` in one batch starts WITH its cwd and its timeout (written one by one, a prop after `command` is refused: the program has started).
+#[test]
+fn a_process_sent_as_one_batch_starts_with_its_cwd_and_timeout_whatever_the_order() {
+    let (mut seat, mut b) = rig("pr-batch");
+    seat.write_batch("b1", &[("os::Process:bp", "command", json!(["/bin/sh", "-c", "pwd"])), ("os::Process:bp", "cwd", json!("/tmp")), ("os::Process:bp", "timeout_s", json!(5))]);
+    wait(&mut seat, &mut b, "os::Process:bp", "status", json!("exited"));
+    assert_eq!(seat.receipts("b1"), vec![None], "one receipt, accepted");
+    let out = seat.cell("os::Process:bp", "output").and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
+    assert!(out.contains("tmp"), "it ran in /tmp: {out:?}");
+    seat.write_batch("b2", &[("os::Process:bt", "timeout_s", json!(1)), ("os::Process:bt", "command", json!(["/bin/sh", "-c", "sleep 30"]))]);
+    let end = Instant::now() + Duration::from_secs(12);
+    loop {
+        b.tick(1_000.0).unwrap(); seat.pump();
+        if matches!(seat.cell("os::Process:bt", "status"), Some(s) if s != json!("running") && s != json!("created")) { break; }
+        assert!(Instant::now() < end, "the timeout stops it: {:?}", seat.cell("os::Process:bt", "status"));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(seat.receipts("b2"), vec![None]);
+}
+
+#[test]
+fn the_acts_of_a_process_sent_as_one_batch_are_made_once() {
+    let (mut seat, mut b) = rig("pr-batch-act");
+    seat.write("w1", "os::Process:sh", "", json!({"props": {"command": ["/bin/sh"]}}));
+    wait(&mut seat, &mut b, "os::Process:sh", "status", json!("running"));
+    seat.write_batch("b1", &[("os::Process:sh:stdin:1", "text", json!("echo ready")), ("os::Process:sh:stdin:1", "until", json!("ready"))]);
+    wait(&mut seat, &mut b, "os::Process:sh:stdin:1", "stdout", json!("ready\n"));
+    assert_eq!(seat.receipts("b1"), vec![None]);
+}
+
+#[test]
+fn a_refused_batch_starts_no_process() {
+    let (mut seat, mut b) = rig("pr-batch-refused");
+    seat.write_batch("b1", &[("os::Process:rb", "cwd", json!("/tmp")), ("os::Process:rb", "parent", json!("x"))]);
+    for _ in 0..10 { b.tick(1_000.0).unwrap(); seat.pump(); }
+    let r = seat.receipts("b1");
+    assert!(r.len() == 1 && r[0].is_some(), "one receipt, refused: {r:?}");
+    seat.write("w2", "os::Process:rb", "command", json!(["/bin/sh", "-c", "pwd"]));
+    wait(&mut seat, &mut b, "os::Process:rb", "status", json!("exited"));
+    assert_ne!(seat.cell("os::Process:rb", "cwd"), Some(json!("/tmp")), "the cwd of the refused batch was forgotten");
+}

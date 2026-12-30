@@ -4,8 +4,7 @@ use crate::b64;
 use crate::draw::{self, Camera, Item, Kind, Scene};
 use crate::peer::Peer;
 use crate::window::{Pointer, Presenter};
-use graphlink_core::frame::Op;
-use graphlink_core::link::Event;
+use graphlink_core::batch;
 use serde_json::{json, Value as J};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -65,9 +64,9 @@ impl Bridge {
     pub fn tick(&mut self) -> Result<(), String> {
         let events = self.peer.poll()?;
         for e in &events {
-            if let Event::Op(Op::Wr { wid, id, prop, value }) = e {
-                let refused = self.apply(id, prop, value);
-                self.peer.reply(wid, refused)?;
+            if let Some(w) = batch::writes(e) {
+                let refused = w.run(self, Bridge::made, Bridge::apply, Bridge::discard);
+                self.peer.reply(w.wid(), refused)?;
             }
         }
         if self.peer.is_open() { self.render_all(); self.windows_turn(); self.sync(); }
@@ -103,6 +102,12 @@ impl Bridge {
             _ => unreachable!(),
         }
     }
+
+    /// An entity of this id is there (a refused batch takes back only what it began).
+    fn made(&self, id: &str) -> bool { self.ents.contains_key(id) }
+
+    /// A refused batch takes back the entities it began.
+    fn discard(&mut self, id: &str) { if self.ents.remove(id).is_some() { self.scene_dirty = true; self.pick_dirty = true; } }
 
     /// One edit of the graph. `None` accepted; `Some(why)` is the refusal.
     fn apply(&mut self, id: &str, prop: &str, value: &J) -> Option<String> {

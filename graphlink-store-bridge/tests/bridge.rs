@@ -101,3 +101,16 @@ fn the_seat_cannot_write_and_is_told_so() {
     assert_eq!(rig.seat.cell(&eid("Library", ffi(l)), "name"), Some(json!("City Library")), "nothing changed");
     assert_eq!(rig.bridge.mirror.store.libraries.get(l).unwrap().name, "City Library", "nor in the store");
 }
+
+#[test]
+fn a_batch_of_writes_is_one_refusal_with_one_receipt() {
+    let (lib, l, _, _) = Lib::seeded();
+    let mut rig = Rig::new("ro-batch", lib);
+    rig.ticks();
+    let id = eid("Library", ffi(l));
+    rig.seat.write_batch("b1", &[(&id, "name", json!("Hacked")), (&id, "city", json!("x"))]);
+    rig.ticks(); rig.ticks();
+    let r = rig.seat.receipts("b1");
+    assert!(r.len() == 1 && r[0].as_deref().is_some_and(|w| w.contains("read-only")), "one refusal: {r:?}");
+    assert_eq!(rig.seat.cell(&id, "name"), Some(json!("City Library")));
+}

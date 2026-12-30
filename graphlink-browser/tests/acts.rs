@@ -116,3 +116,16 @@ fn an_act_written_prop_by_prop_on_a_page_that_is_not_there_says_so_on_itself() {
     r.until("the act answers", |r| r.cell("Page:nope:click:1", "ok").is_some());
     assert_eq!(r.cell("Page:nope:click:1", "ok"), Some(json!(false)));
 }
+
+#[test]
+fn an_act_sent_as_one_batch_is_done_once_with_one_receipt() {
+    let Some(c) = chrome() else { return };
+    let base = site::serve();
+    let mut r = Rig::new("act-batch", Some(c));
+    r.open("a", &format!("{base}/form"));
+    let q = r.element("Page:a", "textbox", "your name").unwrap();
+    r.seat.write_batch("b1", &[("browser::Page:a:type:1", "element", json!(q)), ("browser::Page:a:type:1", "text", json!("bob"))]);
+    r.until("the act answers", |r| r.cell("Page:a:type:1", "ok").is_some());
+    assert_eq!(r.cell("Page:a:type:1", "ok"), Some(json!(true)));
+    assert_eq!(r.seat.receipts("b1"), vec![None]);
+}

@@ -163,3 +163,27 @@ fn a_scene_made_by_writing_every_prop_one_by_one_is_drawn_as_the_one_made_by_cre
     let f = frame(&seat, "s");
     assert!(near(px(&f, 100, 50), [255, 0, 0]) && near(px(&f, 10, 10), [0, 0, 0]));
 }
+
+/// The seat sends the writes of one setter run as ONE batch: the same scene is drawn, one receipt per batch.
+#[test]
+fn a_scene_sent_as_batches_is_drawn_as_the_one_made_by_creates() {
+    let (mut seat, mut b) = rig("r-flat-batch");
+    seat.write_batch("b1", &[("render::Camera:c", "mode", json!("flat")), ("render::Camera:c", "near", json!(0)), ("render::Camera:c", "far", json!(10)), ("render::Camera:c", "tx", json!(100)), ("render::Camera:c", "ty", json!(50)), ("render::Camera:c", "zoom", json!(1))]);
+    seat.write_batch("b2", &[("render::Node:r", "parent", J::Null), ("render::Node:r", "pos", json!([0, 0, 0]))]);
+    seat.write_batch("b3", &[("render::Node:q", "parent", json!("render::Node:r")), ("render::Node:q", "kind", json!("quad")), ("render::Node:q", "pos", json!([100, 50, 1])), ("render::Node:q", "size", json!([40, 20, 0])), ("render::Node:q", "colour", json!("#ff0000"))]);
+    seat.write_batch("b4", &[("render::Surface:s", "width", json!(200)), ("render::Surface:s", "height", json!(100)), ("render::Surface:s", "background", json!("#000000")), ("render::Surface:s", "camera", json!("render::Camera:c")), ("render::Surface:s", "root", json!("render::Node:r")), ("render::Surface:s", "output", json!("png"))]);
+    turns(&mut seat, &mut b);
+    for w in ["b1", "b2", "b3", "b4"] { assert_eq!(seat.receipts(w), vec![None], "{w}"); }
+    assert_eq!(seat.cell("render::Surface:s", "status"), Some(json!("ok")));
+    let f = frame(&seat, "s");
+    assert!(near(px(&f, 100, 50), [255, 0, 0]) && near(px(&f, 10, 10), [0, 0, 0]));
+}
+
+#[test]
+fn a_batch_with_a_bad_value_is_one_refusal() {
+    let (mut seat, mut b) = rig("r-batch-bad");
+    seat.write_batch("b1", &[("render::Surface:z", "width", json!(10)), ("render::Surface:z", "height", json!("tall"))]);
+    turns(&mut seat, &mut b);
+    let r = seat.receipts("b1");
+    assert!(r.len() == 1 && r[0].is_some(), "one receipt, refused: {r:?}");
+}

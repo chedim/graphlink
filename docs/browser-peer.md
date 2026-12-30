@@ -17,7 +17,7 @@ The crate is `headless_chrome` (maintained, synchronous, one thread per tab): it
 | `Page:<key>:scroll:<n>` | `to`: `top`, `bottom` or an element id; optional `wait_ms` | `ok`, `result` |
 | `About:main` | the peer | `doc`, `text` |
 
-An act is made by one create with its props, or by writing its props one by one (the seat's door, `entity_create`, does that): then it is done once, on the first turn in which no write to it arrived; once it is done, a prop write is refused.
+An act is made by one create with its props, or by writing its props one by one (the seat's door, `entity_create`, does that): then it is done once, on the first turn in which no write to it arrived; once it is done, a prop write is refused. The seat now sends the writes of one setter run as ONE batch (`wr` with `writes`, docs/frames.md): they arrive in the same turn, so the entity is made once, with all of them, and the peer answers ONE receipt; a refused write refuses the whole batch and the entity it began is not made (an entity already made keeps the writes applied before the refusal).
 
 `text` is the page as readable text, one line per block, what a person sees (hidden things are not in it). `elements` is a list of what a person can act on: `{id, role, text, href?, value?}`; `role` is `link`, `button`, `textbox`, `checkbox`, `radio`, `select`, ...; `id` is a number that stays the same for the same element while the page's current load lasts (a new navigation or reload starts new ids). `text` and `elements` are published again whenever the page changes, whether the seat navigated, a script changed the DOM, or the page reloaded itself.
 

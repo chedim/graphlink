@@ -2,8 +2,7 @@
 use crate::page::{self, Cmd, Host, Outcome, Shared};
 use crate::peer::Peer;
 use graphlink_core::draft::Drafts;
-use graphlink_core::frame::Op;
-use graphlink_core::link::Event;
+use graphlink_core::batch;
 use serde_json::{json, Value as J};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::Ordering;
@@ -38,9 +37,9 @@ impl Bridge {
     pub fn tick(&mut self, _now: f64) -> Result<(), String> {
         let events = self.peer.poll()?;
         for e in &events {
-            if let Event::Op(Op::Wr { wid, id, prop, value }) = e {
-                let refused = self.apply(id, prop, value);
-                self.peer.reply(wid, refused)?;
+            if let Some(w) = batch::writes(e) {
+                let refused = w.run(self, Bridge::made, Bridge::apply, Bridge::discard);
+                self.peer.reply(w.wid(), refused)?;
             }
         }
         self.make_drafts();
@@ -54,6 +53,12 @@ impl Bridge {
         for k in ACTS { if let Some((key, n)) = rest.rsplit_once(&format!(":{k}:")) { if !key.is_empty() && !n.is_empty() { return Some(Target::Act(rest, k)); } } }
         Some(Target::Page(rest))
     }
+    /// A page or an act of this id is there (a refused batch takes back only what it began).
+    fn made(&self, id: &str) -> bool { match self.target(id) { Some(Target::Page(k)) => self.pages.contains_key(k), Some(Target::Act(r, _)) => self.acts.contains_key(r), None => true } }
+
+    /// A refused batch takes back what it began: a page it opened is closed, an act it began is forgotten.
+    fn discard(&mut self, id: &str) { self.apply(id, "", &J::Null); }
+
 
     /// One edit of the graph, made true in the browser. `None` accepted; `Some(why)` is the refusal.
     fn apply(&mut self, id: &str, prop: &str, value: &J) -> Option<String> {

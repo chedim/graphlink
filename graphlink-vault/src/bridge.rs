@@ -1,8 +1,7 @@
 //! The turn of the bridge: a Secret entity the seat creates, edits (`value`) or deletes is routed to the vault; what it shows is `set` and `set_at`, never the value.
 use crate::{check_name, check_value, Vault};
 use crate::peer::Peer;
-use graphlink_core::frame::Op;
-use graphlink_core::link::Event;
+use graphlink_core::batch;
 use serde_json::{json, Value as J};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -31,9 +30,9 @@ impl Bridge {
     pub fn tick(&mut self) -> Result<(), String> {
         let events = self.peer.poll()?;
         for e in &events {
-            if let Event::Op(Op::Wr { wid, id, prop, value }) = e {
-                let refused = self.apply(id, prop, value);
-                self.peer.reply(wid, refused)?;
+            if let Some(w) = batch::writes(e) {
+                let refused = w.run(self, Bridge::made, Bridge::apply, Bridge::discard);
+                self.peer.reply(w.wid(), refused)?;
             }
         }
         self.make_drafts();
@@ -43,6 +42,12 @@ impl Bridge {
     }
 
     fn exists(&self, name: &str) -> bool { self.failed.contains_key(name) || self.vault.as_ref().is_ok_and(|v| v.names().iter().any(|n| n == name)) }
+
+    /// A Secret of this id is there (a refused batch takes back only what it began).
+    fn made(&self, id: &str) -> bool { id.strip_prefix(&format!("{}::Secret:", self.ns)).is_none_or(|n| self.exists(n)) }
+
+    /// A refused batch takes back the Secret it began: its value is forgotten, from the store too.
+    fn discard(&mut self, id: &str) { self.apply(id, "", &J::Null); }
 
     /// One edit of the graph, made true in the store. `None` accepted; `Some(why)` is the refusal (it never repeats a value).
     fn apply(&mut self, id: &str, prop: &str, value: &J) -> Option<String> {

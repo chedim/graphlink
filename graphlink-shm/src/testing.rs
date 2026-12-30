@@ -53,6 +53,17 @@ impl FakeSeat {
         let frame = self.link.send(vec![Op::Wr { wid: wid.into(), id: id.into(), prop: prop.into(), value }]).expect("the link is open");
         self.ctl.send(&frame).unwrap();
     }
+    /// the seat sends the writes of ONE setter run to this peer as ONE frame op (`Op::WrBatch`, what the seat does for two or more writes; one write is a plain `Wr`)
+    pub fn write_batch(&mut self, wid: &str, writes: &[(&str, &str, J)]) {
+        let op = if let [(id, prop, value)] = writes { Op::Wr { wid: wid.into(), id: id.to_string(), prop: prop.to_string(), value: value.clone() } }
+            else { Op::WrBatch { wid: wid.into(), writes: writes.iter().map(|(i, p, v)| (i.to_string(), p.to_string(), v.clone())).collect() } };
+        let frame = self.link.send(vec![op]).expect("the link is open");
+        self.ctl.send(&frame).unwrap();
+    }
+    /// the verdicts the peer sent for `wid` (`None` accepted, `Some(why)` refused): a write, a batch included, is answered once
+    pub fn receipts(&self, wid: &str) -> Vec<Option<String>> {
+        self.ops().into_iter().filter_map(|o| match o { Op::Res { wid: w, refused } if w == wid => Some(refused), _ => None }).collect()
+    }
     /// what the peer shows, as the seat's replica holds it
     pub fn read(&self, eid: &str, prop: &str) -> Option<J> { self.side.read(eid, prop) }
     /// the latest value of a prop the peer shows, or `None` when it is not there (or is gone)

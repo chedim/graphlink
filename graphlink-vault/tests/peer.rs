@@ -110,3 +110,20 @@ fn the_help_says_how_to_make_a_secret() {
     let t = seat.cell("vault::About:main", "text").unwrap(); let t = t.as_str().unwrap().to_string();
     for want in ["vault::Secret:<name>", "value", "write-only", "set_at"] { assert!(t.contains(want), "the help names {want:?}: {t}"); }
 }
+
+#[test]
+fn secrets_sent_as_one_batch_are_made_with_one_receipt_and_a_refused_batch_makes_none() {
+    let (mut seat, mut b, store) = rig("vt-batch");
+    seat.write_batch("b1", &[(ID, "value", json!(VALUE)), ("vault::Secret:other", "value", json!("second-value-123"))]);
+    turns(&mut seat, &mut b, 4);
+    assert_eq!(seat.receipts("b1"), vec![None]);
+    assert_eq!(store.get_value("work-key").as_deref(), Some(VALUE));
+    assert_eq!(store.get_value("other").as_deref(), Some("second-value-123"));
+    nothing_shows(&seat);
+    seat.write_batch("b2", &[("vault::Secret:third", "value", json!("third-value-123")), ("vault::Nothing:x", "a", json!(1))]);
+    turns(&mut seat, &mut b, 6);
+    let r = seat.receipts("b2");
+    assert!(r.len() == 1 && r[0].is_some(), "one receipt, refused: {r:?}");
+    assert_eq!(store.get_value("third"), None, "the secret the refused batch began is not made");
+    assert_eq!(seat.cell("vault::Secret:third", "set"), None);
+}

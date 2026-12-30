@@ -305,3 +305,28 @@ fn a_fetch_written_without_a_url_is_made_as_an_error_not_silence() {
 }
 
 fn refused_w(seat: &FakeSeat, w: &str) -> bool { seat.events.iter().any(|e| matches!(e, graphlink_core::link::Event::Op(graphlink_core::frame::Op::Res { wid, refused: Some(_) }) if wid == w)) }
+
+/// The seat sends the writes of one setter run as ONE batch: one request, one receipt.
+#[test]
+fn a_fetch_sent_as_one_batch_makes_one_request_with_one_receipt() {
+    let (url, srv) = server(vec![b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi".to_vec()]);
+    let (mut seat, mut b) = rig("hf-batch");
+    seat.write_batch("b1", &[("http::Fetch:bb", "url", json!(format!("{url}/x"))), ("http::Fetch:bb", "method", json!("post")), ("http::Fetch:bb", "body", json!("ping"))]);
+    wait(&mut seat, &mut b, "http::Fetch:bb", "finished", json!(true));
+    assert_eq!(seat.receipts("b1"), vec![None]);
+    let got = srv.join().unwrap().remove(0);
+    assert!(got.starts_with("POST /x HTTP/1.1\r\n") && got.ends_with("ping"), "{got}");
+}
+
+#[test]
+fn a_query_sent_as_one_batch_and_a_refused_batch_make_nothing() {
+    let (mut seat, mut b) = rig("hf-batch-refused");
+    seat.write_batch("b1", &[("http::Fetch:nn", "url", json!("http://127.0.0.1:1/")), ("http::Nothing:x", "a", json!(1))]);
+    for _ in 0..15 { b.tick(1_000.0).unwrap(); seat.pump(); }
+    let r = seat.receipts("b1");
+    assert!(r.len() == 1 && r[0].is_some(), "one receipt, refused: {r:?}");
+    assert_eq!(seat.cell("http::Fetch:nn", "finished"), None, "no request was made");
+    seat.write_batch("b2", &[("http::Query:q", "text", json!("rust")), ("http::Query:q", "count", json!(1))]);
+    for _ in 0..5 { b.tick(1_000.0).unwrap(); seat.pump(); }
+    assert_eq!(seat.receipts("b2").len(), 1, "a Query batch is answered once");
+}

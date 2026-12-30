@@ -4,9 +4,8 @@
 use crate::observe::{Node, Source};
 use crate::peer::Peer;
 use crate::proc::Jobs;
+use graphlink_core::batch;
 use graphlink_core::draft::Drafts;
-use graphlink_core::frame::Op;
-use graphlink_core::link::Event;
 use serde_json::Value as J;
 use std::collections::{HashMap, HashSet};
 
@@ -22,11 +21,12 @@ pub struct Bridge {
     drafts: HashMap<String, serde_json::Map<String, J>>,
     /// the acts the seat is making prop by prop (its door writes `text`, then `until`, ...): made when a turn passes with no write to them
     act_drafts: Drafts,
+    now: f64,
 }
 
 impl Bridge {
     pub fn new(peer: Peer, ns: &str, sources: Vec<Box<dyn Source>>, jobs: Jobs) -> Bridge {
-        Bridge { peer, ns: ns.to_string(), sources, warned: HashSet::new(), jobs, seen: HashMap::new(), drafts: HashMap::new(), act_drafts: Drafts::new() }
+        Bridge { peer, ns: ns.to_string(), sources, warned: HashSet::new(), jobs, seen: HashMap::new(), drafts: HashMap::new(), act_drafts: Drafts::new(), now: 0.0 }
     }
 
     /// One turn: take what the seat sent (an edit of the process graph; anything else is refused), reap/check the processes, and once the link is open make the cells
@@ -34,9 +34,12 @@ impl Bridge {
     pub fn tick(&mut self, now: f64) -> Result<(), String> {
         let events = self.peer.poll()?;
         for e in &events {
-            if let Event::Op(Op::Wr { wid, id, prop, value }) = e {
-                let refused = self.exec(id, prop, value, now);
-                self.peer.reply(wid, refused)?;
+            if let Some(mut w) = batch::writes(e) {
+                // a Process starts at its `command`: the props that go with it (cwd, timeout_s, ...) of the same batch come first
+                w.last(|id, prop| prop == "command" && self.act_of(id).is_none());
+                self.now = now;
+                let refused = w.run(self, Bridge::made, Bridge::write, Bridge::discard);
+                self.peer.reply(w.wid(), refused)?;
             }
         }
         self.make_acts(now);
@@ -46,6 +49,21 @@ impl Bridge {
         }
         self.peer.drive()?;
         Ok(())
+    }
+
+    /// The turn's clock, for the writes of a batch.
+    fn write(&mut self, id: &str, prop: &str, value: &J) -> Option<String> { let now = self.now; self.exec(id, prop, value, now) }
+
+    /// A Process or an act of this id is there (a refused batch takes back only what it began).
+    fn made(&self, id: &str) -> bool {
+        if let Some((key, kind, n)) = self.act_of(id) { return self.jobs.has_act(key, kind, n); }
+        id.strip_prefix(&format!("{}::Process:", self.ns)).is_none_or(|k| self.jobs.exists(k))
+    }
+
+    /// A refused batch takes back what it began: an act's draft, a Process's draft, and a Process it started (stopped and forgotten).
+    fn discard(&mut self, id: &str) {
+        if self.act_of(id).is_some() { self.act_drafts.forget(id); return; }
+        if let Some(k) = id.strip_prefix(&format!("{}::Process:", self.ns)) { self.drafts.remove(k); self.jobs.discard(k); }
     }
 
     /// The acts written prop by prop in an earlier turn and not since are made now, once, with what was written; one that cannot be made exists, not delivered, with the reason.

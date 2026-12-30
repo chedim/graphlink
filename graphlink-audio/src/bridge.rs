@@ -1,8 +1,7 @@
 //! The turn of the bridge: the seat's edits make and unmake virtual devices and routes in the sound server, the server's own events refresh the mirror of its devices, and what changed is published.
 use crate::peer::Peer;
 use crate::sound::{Dev, Kind, Sound};
-use graphlink_core::frame::Op;
-use graphlink_core::link::Event;
+use graphlink_core::batch;
 use serde_json::{json, Map, Value as J};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -44,9 +43,9 @@ impl Bridge {
     pub fn tick(&mut self) -> Result<(), String> {
         let events = self.peer.poll()?;
         for e in &events {
-            if let Event::Op(Op::Wr { wid, id, prop, value }) = e {
-                let refused = self.apply(id, prop, value);
-                self.peer.reply(wid, refused)?;
+            if let Some(w) = batch::writes(e) {
+                let refused = w.run(self, Bridge::made, Bridge::apply, Bridge::discard);
+                self.peer.reply(w.wid(), refused)?;
             }
         }
         self.make_drafts();
@@ -126,6 +125,14 @@ impl Bridge {
     fn stop_route(&mut self, key: &str) {
         if let Some(r) = self.routes.get_mut(key) { if let Some(m) = r.module.take() { if let Err(e) = self.sound.unload(m) { eprintln!("graphlink-audio: cannot unload module {m}: {e}"); } } }
     }
+
+    /// A virtual device or a route of this id is there (a refused batch takes back only what it began).
+    fn made(&self, id: &str) -> bool {
+        match id.strip_prefix(&format!("{}::", self.ns)).and_then(|r| r.split_once(':')) { Some(("Virtual", n)) => self.virtuals.contains_key(n), Some(("Route", n)) => self.routes.contains_key(n), _ => true }
+    }
+
+    /// A refused batch takes back what it began: a loopback or a device it loaded is unloaded.
+    fn discard(&mut self, id: &str) { self.apply(id, "", &J::Null); }
 
     /// One edit of the graph. `None` accepted; `Some(why)` is the refusal.
     fn apply(&mut self, id: &str, prop: &str, value: &J) -> Option<String> {

@@ -30,16 +30,16 @@ impl<'a> Writes<'a> {
     /// The writes `f(id, prop)` picks go after the others, each group in its order (a peer whose one prop starts the entity, the `command` of a Process, wants it after the props that go with it).
     pub fn last(&mut self, f: impl Fn(&str, &str) -> bool) { self.list.sort_by_key(|(i, p, _)| f(i, p)); }
 
-    /// Applies the writes in order with the peer's `apply` (`None` accepted, `Some(reason)` refused), in this turn. The first refusal stops the batch and is its one refusal:
-    /// `discard(id)` is then called once for each entity the batch wrote to up to there, and forgets what the peer kept for that entity if it is not made yet. A write to an entity that is already made
-    /// is applied when it is reached and stays (the peer cannot take it back). A plain `wr` is one write: `apply` alone, nothing to discard.
-    pub fn run<T>(&self, peer: &mut T, apply: fn(&mut T, &str, &str, &J) -> Option<String>, discard: fn(&mut T, &str)) -> Option<String> {
+    /// Applies the writes in order with the peer's `apply` (`None` accepted, `Some(reason)` refused), in this turn. The first refusal stops the batch and is its one refusal.
+    /// All or nothing, as far as the peer can undo: an entity the batch started (`made(id)` was false before its first write) is taken back with `discard(id)`, which forgets its
+    /// draft and whatever the batch made of it; a write to an entity that was already made is applied when it is reached and stays (the peer cannot take it back).
+    /// A plain `wr` is one write: `apply` alone, nothing to discard.
+    pub fn run<T>(&self, peer: &mut T, made: fn(&T, &str) -> bool, apply: fn(&mut T, &str, &str, &J) -> Option<String>, discard: fn(&mut T, &str)) -> Option<String> {
+        let mut fresh: Vec<&str> = vec![];
         for (n, (id, prop, value)) in self.list.iter().enumerate() {
+            if self.list.len() > 1 && !self.list[..n].iter().any(|(i, _, _)| i == id) && !made(peer, id) { fresh.push(id); }
             if let Some(why) = apply(peer, id, prop, value) {
-                if self.list.len() > 1 {
-                    let mut done: Vec<&str> = vec![];
-                    for (i, _, _) in &self.list[..=n] { if !done.contains(i) { done.push(i); discard(peer, i); } }
-                }
+                for id in fresh { discard(peer, id); }
                 return Some(why);
             }
         }
