@@ -12,6 +12,8 @@ A GraphLink peer that shows the issues of one Jira site as entities and takes ed
 - **`jira::Search:<name>`**: a query. Prop `jql` (writable); readings `keys` (the issues it found, in Jira's order, at most `--max-results`), `more` (true when Jira has more issues than were taken), `ready`, `error`, `observed_at`.
 - **`jira::About:main`**: `doc` (one line) and `text` (how to use the peer).
 
+**Made by one create or by prop writes.** A Secret, a Site, a Search, a Comment and a Transition are made by one create with their props, or by writing their props one by one (the seat's door, `entity_create`, does that: one write per prop). Written one by one, the props are kept and the entity is made once, on the first turn (`--nap-ms`) in which no write to it arrived. What a create would have refused cannot be refused any more then, so the entity is made with the reason on it: a Site with `state` `error` and the reason in `error`, a Comment or a Transition with `delivered` false and the reason in `result`, a Search with the reason in `error`; a Secret that cannot be made is made with no value.
+
 ## What the seat writes: create, edit, delete
 
 - **Create** `jira::Secret:<name>` (props `{value}`, or none and write `value` after). **Edit** its `value` to change it: every Site that names it is checked again at once with the new value. **Delete**: the value is forgotten; a Site that names it goes to `state: error`.

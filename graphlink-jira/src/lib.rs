@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
+use graphlink_core::draft::Drafts;
 use graphlink_core::frame::Op;
 use graphlink_core::link::Event;
 use graphlink_shm::peer::Peer;
@@ -128,6 +129,7 @@ pub fn serve_with(
         acts: BTreeMap::new(),
         send_acted,
         acted,
+        drafts: Drafts::new(),
     };
     loop {
         let events = peer.poll()?;
@@ -147,6 +149,7 @@ pub fn serve_with(
                 receipts.push((wid.clone(), refused));
             }
         }
+        state.make_drafts();
         receipts.extend(state.collect());
         state.ask();
         if peer.is_open() {
@@ -244,6 +247,8 @@ struct State {
     acts: BTreeMap<String, Act>,
     send_acted: Sender<Acted>,
     acted: Receiver<Acted>,
+    /// The entities the seat is making prop by prop (its door writes the props one by one): made when a turn passes with no write to them.
+    drafts: Drafts,
 }
 
 /// A Comment or a Transition: an entity of its own, attached to the Issue `issue`.
@@ -273,6 +278,14 @@ impl State {
             .and_then(|r| r.split_once(':'))
             .ok_or("no such entity")?;
         let delete = prop.is_empty() && value.is_null();
+        if delete {
+            self.drafts.forget(id);
+        }
+        // Written prop by prop (the seat's door makes an entity so): kept, the entity is made when the writes are over.
+        if self.is_drafted(id, class, name, prop) {
+            self.drafts.write(id, prop, value);
+            return Ok(());
+        }
         match class {
             "Secret" if delete => {
                 self.delete_secret(id, name);
@@ -297,7 +310,7 @@ impl State {
                 Ok(())
             }
             "Secret" if prop.is_empty() => self.create_secret(id, name, props(value)?),
-            "Site" if prop.is_empty() => self.create_site(id, name, props(value)?),
+            "Site" if prop.is_empty() => self.create_site(id, props(value)?),
             "Issue" if prop.is_empty() => self.create_issue(id, name, props(value)?),
             "Search" if prop.is_empty() => self.create_search(id, name, props(value)?),
             "Comment" | "Transition" if prop.is_empty() => {
@@ -312,6 +325,49 @@ impl State {
             "Comment" | "Transition" => Err("an act is not edited: create another, or delete it".into()),
             "Issue" => self.edit_issue(wid, id, prop, value),
             _ => Err("nothing can be written here".into()),
+        }
+    }
+
+    /// Whether a write of `prop` to the entity `id`, which is not made yet, is one of the writes that make it.
+    fn is_drafted(&self, id: &str, class: &str, name: &str, prop: &str) -> bool {
+        match class {
+            "Secret" => prop == "value" && !self.secrets.contains(name),
+            "Site" => matches!(prop, "site" | "email" | "key_from") && !self.site.as_ref().is_some_and(|s| s.eid == id),
+            "Search" => prop == "jql" && !self.watches.contains_key(id),
+            "Comment" => prop == "body" && !self.acts.contains_key(id),
+            "Transition" => prop == "to" && !self.acts.contains_key(id),
+            _ => false,
+        }
+    }
+
+    /// The entities written prop by prop in an earlier turn and not since are made now, once, with what was written.
+    /// A refusal cannot be said any more: the entity is made with the reason on it (a Site `error`, an act's `result`, a Search's `error`), or, for a Secret, without a value.
+    fn make_drafts(&mut self) {
+        for (id, props) in self.drafts.ready() {
+            let Some((class, name)) = id.strip_prefix(self.ns.as_str()).and_then(|r| r.strip_prefix("::")).and_then(|r| r.split_once(':')).map(|(c, n)| (c.to_string(), n.to_string())) else { continue };
+            let Err(why) = self.write("", &id, "", &json!({ "props": props })) else { continue };
+            let hidden = self.hidden();
+            let why = scrub(&why, &hidden);
+            match class.as_str() {
+                "Site" if self.site.is_none() => {
+                    self.site = Some(Site { eid: id.clone(), site: String::new(), email: String::new(), key_from: None, user: None, state: "error", error: Some(why), observed_at: None, check: 0 });
+                }
+                "Search" => {
+                    let mut watch = Watch::new(&name, Some(String::new()));
+                    watch.error = Some(why);
+                    self.watches.insert(id.clone(), watch);
+                }
+                "Comment" | "Transition" => {
+                    let class = if class == "Comment" { "Comment" } else { "Transition" };
+                    let issue = name.split_once(':').map_or("", |(i, _)| i).to_string();
+                    self.acts.insert(id.clone(), Act { class, name: name.clone(), issue, said: String::new(), delivered: false, result: Some(why), id: None });
+                }
+                "Secret" => {
+                    let _ = self.create_secret(&id, &name, Map::new());
+                    eprintln!("graphlink-jira: {id}: {why}");
+                }
+                _ => eprintln!("graphlink-jira: {id}: {why}"),
+            }
         }
     }
 
@@ -511,7 +567,6 @@ impl State {
     fn create_site(
         &mut self,
         id: &str,
-        name: &str,
         props: serde_json::Map<String, J>,
     ) -> Result<(), String> {
         if self.site.as_ref().is_some_and(|s| s.eid != id) {

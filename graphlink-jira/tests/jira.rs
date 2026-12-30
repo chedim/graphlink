@@ -734,3 +734,52 @@ fn acts_are_attached_to_a_watched_issue() {
     delete(&mut seat, "w11", ISSUE);
     wait_gone(&mut seat, COMMENT, "delivered");
 }
+
+// ---- made prop by prop ------------------------------------------------------
+// The seat's door makes an entity by writing its props one by one (`entity_create`: one write per prop, no `{props}` create): the entity is made once, after the last write.
+
+/// Writes the props one by one without waiting for a receipt between them, then reads the receipts: none is a refusal.
+fn write_each(seat: &mut FakeSeat, id: &str, props: &[(&str, Value)]) {
+    for (i, (p, v)) in props.iter().enumerate() { seat.write(&format!("pp-{id}-{i}"), id, p, v.clone()); }
+    for (i, (p, _)) in props.iter().enumerate() {
+        let r = receipt(seat, &format!("pp-{id}-{i}"));
+        assert!(!r.contains("refused: Some"), "{id}.{p} was refused: {r}");
+        assert_clean(&r, "the receipt");
+    }
+}
+
+#[test]
+fn a_secret_a_site_and_a_search_made_prop_by_prop_are_made() {
+    let mut seat = start("pp1");
+    let jira = fake::Fake::start();
+    write_each(&mut seat, SECRET, &[("value", json!(fake::KEY))]);
+    wait_eq(&mut seat, SECRET, "set", json!(true));
+    write_each(&mut seat, SITE, &[("site", json!(jira.url)), ("email", json!(fake::EMAIL)), ("key_from", json!(SECRET))]);
+    wait_eq(&mut seat, SITE, "state", json!("ok"));
+    write_each(&mut seat, SEARCH, &[("jql", json!("project = ABC"))]);
+    wait_eq(&mut seat, SEARCH, "ready", json!(true));
+    wait_eq(&mut seat, SEARCH, "keys", json!(["ABC-1"]));
+    assert_all_clean(&mut seat);
+}
+
+#[test]
+fn a_comment_and_a_transition_made_prop_by_prop_are_delivered() {
+    let mut seat = start("pp2");
+    let jira = fake::Fake::start();
+    connect(&mut seat, &jira);
+    create(&mut seat, "w1", ISSUE, json!({}));
+    wait_eq(&mut seat, ISSUE, "ready", json!(true));
+    write_each(&mut seat, COMMENT, &[("body", json!("hi"))]);
+    wait_eq(&mut seat, COMMENT, "delivered", json!(true));
+    write_each(&mut seat, TRANSITION, &[("to", json!("Done"))]);
+    wait(&mut seat, TRANSITION, "result", |v| !v.is_null());
+    refuse(&mut seat, "w10", COMMENT, "body", json!("again"));
+}
+
+#[test]
+fn a_site_written_prop_by_prop_with_a_bad_url_is_made_as_an_error_not_silence() {
+    let mut seat = start("pp3");
+    write_each(&mut seat, SITE, &[("site", json!("http://example.com")), ("email", json!(fake::EMAIL))]);
+    wait_eq(&mut seat, SITE, "state", json!("error"));
+    wait_has(&mut seat, SITE, "error", "https");
+}
