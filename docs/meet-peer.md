@@ -13,6 +13,7 @@ It drives Chrome the way [graphlink-browser](browser-peer.md) does (the same lib
 | `Meeting:<key>` | the seat: `url` (`https://meet.google.com/xxx-xxxx-xxx`), or `create` = `true` instead of a url (a new meeting); optional `name` (the display name to join as, for a guest) | the peer publishes `status`, `error`, `participants`, `captions`, `messages`, and for a created meeting `url` and `code` |
 | `Meeting:<key>:say:<n>` | the seat creates it with `text` | `ok`, `result` |
 | `Meeting:<key>:leave:<n>` | the seat creates it | `ok`, `result` |
+| `Meeting:<key>:unmute:<n>`, `Meeting:<key>:mute:<n>` | the seat creates it (only useful when the owner gave `--mic-source`) | `ok`, `result` |
 | `About:main` | the peer | `doc`, `text` |
 
 A Meeting is made once: by one create with its props, or by writing its props one by one (the seat's door, `entity_create`): then it is made on the first turn in which no write to it arrived. Once made, a write to `url` or `name` is refused (join another meeting with another key). Deleting the Meeting closes its tab, which leaves the meeting. A `url` that is not a Meet address (or is missing, without `create`) is refused at a create, and is `status` `error` with the reason when the props were written one by one.
@@ -21,6 +22,8 @@ A Meeting is made once: by one create with its props, or by writing its props on
 - `participants`: the names of the people in the meeting, as the page shows them.
 - `captions`: `[{speaker, text, at}]`, oldest first, newest last. The peer turns Meet's live captions on after joining and reads them from the page. A caption block Meet keeps growing is one line (its text is replaced by the longer one); a new line is added when the same speaker says something that is not an extension of their last line. `at` is when the peer first saw the line (seconds since the epoch). Two identical consecutive lines by one speaker are one line.
 - `messages`: `[{from, text, at}]`, the meeting chat, oldest first; the peer opens the chat panel after joining. `at` is when the peer first saw the message.
+- `muted`: `true` or `false`, read from the page's own microphone button (so it is the truth, not what was asked); absent until the page shows the button.
+- `unmute` and `mute` click the page's microphone button in the call and answer `ok` and `result` (`ok`, or why not, in words: the meeting is not joined; no microphone is configured for this peer (the owner gave no `--mic-source`)); nothing is clicked when the microphone already is as asked. `muted` follows on the next turn. The camera is never turned on.
 - `say` posts `text` in the chat and answers `ok` and `result` (`ok`, or why not, in words: not in the meeting yet, the chat is not on the page). `leave` clicks Leave; `status` then becomes `ended`.
 
 By default every list keeps everything. `--keep <n>` (the owner's option) keeps only the last n lines of `captions` and of `messages`.
@@ -36,7 +39,13 @@ A `Meeting` written with `create` = `true` and no `url` starts a new instant mee
 
 ## Camera, microphone, sign-in
 
-The peer joins with the microphone and the camera off and never turns them on (if the page has either on, the peer turns it off before and after joining).
+The peer joins with the microphone and the camera off. The camera is never turned on. The microphone is turned on only by an `unmute` act, and only when the owner configured a microphone (below); the peer turns it off on the pre-join and waiting screens, never in the call (a call's microphone is the act's).
+
+## Sound devices (`--mic-source`, `--speaker-sink`)
+
+By default Chrome gets no sound devices. The owner can point it at the virtual devices of [graphlink-audio](audio-router.md): `--mic-source <name>` is the source Chrome records from (a `Virtual` microphone's `source`) and `--speaker-sink <name>` the sink it plays to (a `Virtual` speaker's `sink`). Chrome is started with `PULSE_SOURCE` and `PULSE_SINK` set to them **in its own environment only** (the peer's is not changed), and with `--use-fake-ui-for-media-stream` so that the media-permission prompt does not block the join (given when either option is). Joining stays muted; the model unmutes with `unmute`. Without `--mic-source`, `unmute` and `mute` are refused ("no microphone is configured for this peer"). Speaking into the meeting (feeding the virtual microphone) and listening to it (recording the speaker's monitor) are the speech and voice peers' business, not this peer's.
+
+**Not verified**: Meet's real microphone button and its state (the selectors in `dom.js` are guesses), and Chrome with a real PipeWire/PulseAudio. The tests check the launch environment and arguments through a wrapper script standing in for the Chrome binary (it records them, then runs the real Chrome), and the clicks against the fake page.
 
 The peer never types a password and never touches a sign-in page. Memo's own Google account is the operator's: `--profile <dir>` is a Chrome user-data directory; the operator signs in once with it (run Chrome with `--user-data-dir=<dir>` and sign in), and the peer then joins as that account. `--headed` shows the window (for that first sign-in, or when Meet does not accept a headless browser). Without a profile the peer joins as a guest under `name`. When Meet shows a sign-in wall, `status` is `error` and `error` says so.
 
@@ -47,4 +56,4 @@ On exit the peer answers every act still in flight with `ok: false` and the reas
 ```
 graphlink-meet serve --peer meet --profile ~/.config/memo-meet --headed
 ```
-Options are those of the other peers (`--ns`, `--nap-ms`, `--token-file`, `--die-with-parent`, `--chrome`, and the four numbers of protocol v2: docs/events-v2.md), plus `--profile`, `--headed` and `--keep`.
+Options are those of the other peers (`--ns`, `--nap-ms`, `--token-file`, `--die-with-parent`, `--chrome`, and the four numbers of protocol v2: docs/events-v2.md), plus `--profile`, `--headed`, `--keep`, `--mic-source` and `--speaker-sink`.

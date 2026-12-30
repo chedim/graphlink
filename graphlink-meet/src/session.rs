@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const DOM_JS: &str = include_str!("dom.js");
 
-pub enum Cmd { Look, Say { out: Outcome, text: String }, Leave { out: Outcome } }
+pub enum Cmd { Look, Say { out: Outcome, text: String }, Mic { out: Outcome, on: bool }, Leave { out: Outcome } }
 
 /// What the bridge and the meeting's thread share.
 pub struct Shared { pub props: Mutex<Props>, tab: Mutex<Option<Arc<Tab>>>, closed: AtomicBool }
@@ -33,7 +33,7 @@ pub fn meeting_props(status: &str, error: &str, participants: &[String], caption
 
 fn now() -> f64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0) }
 
-struct Meeting { tab: Arc<Tab>, created: bool, also: Option<String>, link: Option<(String, String)>, name: String, keep: Option<usize>, status: String, error: String, people: Vec<String>, captions: Vec<Line>, messages: Vec<Line> }
+struct Meeting { muted: Option<bool>, tab: Arc<Tab>, created: bool, also: Option<String>, link: Option<(String, String)>, name: String, keep: Option<usize>, status: String, error: String, people: Vec<String>, captions: Vec<Line>, messages: Vec<Line> }
 
 impl Meeting {
     fn final_state(&self) -> bool { self.status == "ended" || self.status == "error" }
@@ -41,6 +41,7 @@ impl Meeting {
     fn publish(&self, sh: &Shared) {
         let mut p = meeting_props(&self.status, &self.error, &self.people, &self.captions, &self.messages, self.keep);
         if let Some((url, code)) = &self.link { p.push(("url".into(), json!(url))); p.push(("code".into(), json!(code))); }
+        if let Some(m) = self.muted { p.push(("muted".into(), json!(m))); }
         *sh.props.lock().unwrap() = p;
     }
 
@@ -72,6 +73,7 @@ impl Meeting {
                 self.link = Some((href, code));
             }
         }
+        self.muted = v["muted"].as_bool();
         let pairs = |k: &str| -> Vec<(String, String)> { v[k].as_array().map(|a| a.iter().map(|p| (p[0].as_str().unwrap_or("").to_string(), p[1].as_str().unwrap_or("").to_string())).collect()).unwrap_or_default() };
         self.people = v["participants"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
         let t = now();
@@ -105,6 +107,16 @@ impl Meeting {
         Ok(())
     }
 
+    /// Click the call's microphone button when the page is not as asked; what the page shows afterwards is published.
+    fn mic(&mut self, sh: &Shared, on: bool) -> Result<(), String> {
+        self.look(sh, false);
+        if self.status != "joined" { return Err(format!("not in the meeting (status {}): the microphone was not touched", self.status)); }
+        let at = self.dom("mic", &json!(on))?;
+        if at["already"] != json!(true) { self.click(at["x"].as_f64().unwrap_or(0.0), at["y"].as_f64().unwrap_or(0.0))?; }
+        self.look(sh, false);
+        Ok(())
+    }
+
     fn leave(&mut self, sh: &Shared) -> Result<(), String> {
         self.look(sh, false);
         let at = self.dom("leave", &json!(null))?;
@@ -129,7 +141,7 @@ pub fn work(host: Arc<Host>, sh: Arc<Shared>, rx: Receiver<Cmd>, url: String, na
         if sh.closed.load(Ordering::SeqCst) { drop(g); let _ = tab.close(false); host.open.fetch_sub(1, Ordering::SeqCst); return; }
         *g = Some(tab.clone());
     }
-    let mut m = Meeting { tab: tab.clone(), created, also, link: None, name, keep, status: "joining".into(), error: String::new(), people: vec![], captions: vec![], messages: vec![] };
+    let mut m = Meeting { muted: None, tab: tab.clone(), created, also, link: None, name, keep, status: "joining".into(), error: String::new(), people: vec![], captions: vec![], messages: vec![] };
     if let Err(e) = tab.navigate_to(&url) { m.fail(&format!("{url}: {e}")); m.publish(&sh); }
     while let Ok(first) = rx.recv() {
         let mut batch = vec![first];
@@ -140,6 +152,7 @@ pub fn work(host: Arc<Host>, sh: Arc<Shared>, rx: Receiver<Cmd>, url: String, na
             match cmd {
                 Cmd::Look => { if !looked { looked = true; m.look(&sh, true); } }
                 Cmd::Say { out, text } => { let r = m.say(&sh, &text); answer(&out, r); }
+                Cmd::Mic { out, on } => { let r = m.mic(&sh, on); answer(&out, r); }
                 Cmd::Leave { out } => { let r = m.leave(&sh); answer(&out, r); }
             }
         }

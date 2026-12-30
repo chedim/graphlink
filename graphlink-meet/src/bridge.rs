@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 
-const ACTS: [&str; 2] = ["say", "leave"];
+const ACTS: [&str; 4] = ["say", "leave", "unmute", "mute"];
 
 struct Meeting { sh: Arc<Shared>, tx: Sender<Cmd> }
 struct Act { out: Outcome, class: &'static str }
@@ -30,7 +30,7 @@ pub struct Bridge {
 
 impl Bridge {
     pub fn new(peer: Peer, ns: &str, cfg: Config) -> Bridge {
-        let host = Arc::new(Host::with(cfg.chrome.clone(), cfg.profile.clone(), cfg.headed));
+        let host = Arc::new(Host::with(cfg.chrome.clone(), cfg.profile.clone(), cfg.headed).launched_with(cfg.browser_launch().0, cfg.browser_launch().1));
         Bridge { peer, ns: ns.to_string(), cfg, host, meetings: BTreeMap::new(), acts: BTreeMap::new(), seen: HashMap::new(), drafts: BTreeMap::new() }
     }
 
@@ -61,7 +61,7 @@ impl Bridge {
     /// One edit of the graph, made true in the browser. `None` accepted; `Some(why)` is the refusal.
     fn apply(&mut self, id: &str, prop: &str, value: &J) -> Option<String> {
         match self.target(id) {
-            None => Some(format!("{id}: only {0}::Meeting:<key> and its acts ({0}::Meeting:<key>:say|leave:<n>) can be edited", self.ns)),
+            None => Some(format!("{id}: only {0}::Meeting:<key> and its acts ({0}::Meeting:<key>:say|leave|unmute|mute:<n>) can be edited", self.ns)),
             Some(Target::Meeting(key)) => { let key = key.to_string(); self.meeting_edit(id, &key, prop, value) }
             Some(Target::Act(rest, kind)) => { let rest = rest.to_string(); self.act_edit(id, &rest, kind, prop, value) }
         }
@@ -117,12 +117,14 @@ impl Bridge {
         let refuse = |why: String| *out.lock().unwrap() = Some(outcome(false, &why));
         match (self.meetings.get(key), kind, props.get("text")) {
             (None, ..) => refuse(format!("there is no meeting {key}: create {}::Meeting:{key} with its url first", self.ns)),
+            (Some(_), "unmute" | "mute", _) if self.cfg.mic_source.is_none() => refuse("no microphone is configured for this peer: the owner starts it with --mic-source <source>; nothing was touched".into()),
+            (Some(m), "unmute" | "mute", _) => { let _ = m.tx.send(Cmd::Mic { out: out.clone(), on: kind == "unmute" }); }
             (Some(_), "say", None) => refuse("a say act needs `text`".into()),
             (Some(_), "say", Some(t)) if t.as_str().is_none() => refuse("`text` is text".into()),
             (Some(m), "say", Some(t)) => { let _ = m.tx.send(Cmd::Say { out: out.clone(), text: t.as_str().unwrap_or("").to_string() }); }
             (Some(m), _, _) => { let _ = m.tx.send(Cmd::Leave { out: out.clone() }); }
         }
-        self.acts.insert(rest.to_string(), Act { out, class: if kind == "say" { "Say" } else { "Leave" } });
+        self.acts.insert(rest.to_string(), Act { out, class: match kind { "say" => "Say", "unmute" => "Unmute", "mute" => "Mute", _ => "Leave" } });
     }
 
     /// One prop of an entity being made prop by prop.
@@ -203,10 +205,11 @@ pub fn meeting_url(url: &str, also: Option<&str>) -> Result<(), String> {
 const ABOUT_DOC: &str = "join a Google Meet meeting as a participant: read it as live captions, write in its chat";
 /// What the peer says about itself on `<ns>::About:main`: how a mind uses it.
 fn about_text(ns: &str) -> String {
-    r#"This peer joins a Google Meet meeting in the host's Chrome (its own sign-in if the owner gave it a profile, else as a guest). Create <ns>::Meeting:<key> (<key> is your own name for the meeting) with url (https://meet.google.com/xxx-xxxx-xxx) and, to join as a guest, name (the display name people see). To start a new meeting instead, write create = true and no url (only when the owner gave this peer a signed-in profile): it makes the meeting, joins it, and publishes its url and code on the Meeting, so you can pass the link on; create and url together are refused. It joins with the microphone and the camera off and never turns them on. Read status (joining, waiting while the host has not let you in (it waits as long as it takes), joined, ended, or error), error (why, in plain words: a sign-in wall, the host declined, no browser), participants (names), captions (a list of {speaker, text, at}: what people said, from Meet's live captions, newest last; a line that is still being spoken grows) and messages (the chat: {from, text, at}, newest last). A meeting is joined once: for another meeting, or to join again, use a new key.
+    r#"This peer joins a Google Meet meeting in the host's Chrome (its own sign-in if the owner gave it a profile, else as a guest). Create <ns>::Meeting:<key> (<key> is your own name for the meeting) with url (https://meet.google.com/xxx-xxxx-xxx) and, to join as a guest, name (the display name people see). To start a new meeting instead, write create = true and no url (only when the owner gave this peer a signed-in profile): it makes the meeting, joins it, and publishes its url and code on the Meeting, so you can pass the link on; create and url together are refused. It joins with the microphone and the camera off; the camera is never turned on. Read muted (true or false: the page's own microphone state, once it shows). The microphone can be turned on only when the owner gave this peer a microphone (--mic-source). Read status (joining, waiting while the host has not let you in (it waits as long as it takes), joined, ended, or error), error (why, in plain words: a sign-in wall, the host declined, no browser), participants (names), captions (a list of {speaker, text, at}: what people said, from Meet's live captions, newest last; a line that is still being spoken grows) and messages (the chat: {from, text, at}, newest last). A meeting is joined once: for another meeting, or to join again, use a new key.
 Acts: create <ns>::Meeting:<key>:<act>:<n> (<n> is your own number; a repeated <n> does nothing). Each says its outcome on itself: ok (true or false) and result (ok, or why it was refused: not in the meeting yet, the chat is not on the page; nothing was done).
 - say (<ns>::Meeting:<key>:say:<n>) with text: posts it in the meeting chat.
 - leave (<ns>::Meeting:<key>:leave:<n>): leaves the meeting; status becomes ended.
+- unmute and mute (<ns>::Meeting:<key>:unmute:<n>, :mute:<n>): turn the microphone on or off in the call; refused in words when not joined or when this peer has no microphone configured; muted follows what the page shows.
 Delete the Meeting entity to close its tab (which also leaves the meeting); delete an act to forget it. This peer cannot speak aloud."#.replace("<ns>", ns)
 }
 

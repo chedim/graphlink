@@ -16,6 +16,10 @@ pub struct State {
     /// what the peer joined with: (name, microphone on, camera on)
     pub joined: Option<(String, bool, bool)>,
     pub left: bool,
+    /// the microphone as the page's button has it now (it starts on, like Meet's pre-join; the peer turns it off to join)
+    pub mic: bool,
+    /// how many times the microphone button was clicked in the call
+    pub mic_clicks: u32,
     /// how many times /new was asked for (Meet's way to make an instant meeting)
     pub new_hits: u32,
 }
@@ -27,7 +31,7 @@ impl Fake {
     pub fn start() -> Fake {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
-        let st = Arc::new(Mutex::new(State::default()));
+        let st = Arc::new(Mutex::new(State { mic: true, ..State::default() }));
         let s2 = st.clone();
         std::thread::spawn(move || {
             for s in l.incoming() {
@@ -68,6 +72,8 @@ impl Fake {
     /// the address /new redirects to
     pub fn made_url(&self) -> String { format!("{}/mak-emee-tin", self.base) }
     pub fn new_hits(&self) -> u32 { self.st.lock().unwrap().new_hits }
+    pub fn mic(&self) -> bool { self.st.lock().unwrap().mic }
+    pub fn mic_clicks(&self) -> u32 { self.st.lock().unwrap().mic_clicks }
     pub fn left(&self) -> bool { self.st.lock().unwrap().left }
 }
 
@@ -97,6 +103,7 @@ fn route(st: &Mutex<State>, target: &str) -> (&'static str, String) {
             ("application/json", json!({"lobby": g.lobby, "admitted": g.admitted, "ended": g.ended, "declined": g.declined, "captions": g.captions, "chat": g.chat, "people": g.people}).to_string())
         }
         "/api/joined" => { st.lock().unwrap().joined = Some((query(target, "name"), query(target, "mic") == "1", query(target, "cam") == "1")); ("application/json", "{}".into()) }
+        "/api/mic" => { let mut g = st.lock().unwrap(); g.mic = query(target, "on") == "1"; if query(target, "call") == "1" { g.mic_clicks += 1; } ("application/json", "{}".into()) }
         "/api/left" => { st.lock().unwrap().left = true; ("application/json", "{}".into()) }
         "/api/send" => { st.lock().unwrap().chat.push(("You".into(), query(target, "text"))); ("application/json", "{}".into()) }
         "/sig-nwal-lll" => ("text/html", r#"<html><body><h1>Sign in to join this meeting</h1><a href="/x">Sign in</a></body></html>"#.into()),
@@ -113,6 +120,7 @@ const PAGE: &str = r#"<html><head><title>Meet</title></head><body style="font-fa
 <div id="denied" style="display:none">The host denied your request to join</div>
 <div id="over" style="display:none"></div>
 <div id="call" style="display:none">
+ <button id="cmic" aria-label="Turn off microphone" style="width:100px;height:30px">mic</button>
  <button id="leave" aria-label="Leave call" style="width:100px;height:30px">Leave</button>
  <button id="cc" aria-label="Turn on captions" style="width:100px;height:30px">CC</button>
  <button id="chatb" aria-label="Chat with everyone" style="width:100px;height:30px">Chat</button>
@@ -124,7 +132,9 @@ var mic=true,cam=true,phase='pre',ccOn=false,chatOn=false,last={};
 function $(i){return document.getElementById(i)}
 function show(){ ['pre','wait','denied','over','call'].forEach(function(x){$(x).style.display=(x===phase)?'block':'none'}); }
 function tog(b,on,w){ b.setAttribute('aria-label',(on?'Turn off ':'Turn on ')+w); }
-$('mic').onclick=function(){mic=!mic;tog($('mic'),mic,'microphone')};
+function setmic(){tog($('mic'),mic,'microphone');tog($('cmic'),mic,'microphone')}
+$('mic').onclick=function(){mic=!mic;setmic();fetch('/api/mic?on='+(mic?1:0))};
+$('cmic').onclick=function(){mic=!mic;setmic();fetch('/api/mic?call=1&on='+(mic?1:0))};
 $('cam').onclick=function(){cam=!cam;tog($('cam'),cam,'camera')};
 function enter(){ phase='call'; show(); fetch('/api/joined?name='+encodeURIComponent($('n').value)+'&mic='+(mic?1:0)+'&cam='+(cam?1:0)); }
 $('join').onclick=function(){ if(!$('n').value) return; if($('join').textContent==='Ask to join'){phase='wait';show();} else enter(); };

@@ -265,3 +265,87 @@ fn a_created_meeting_written_prop_by_prop_is_made_once_after_the_last_write() {
     assert_eq!(r.cell("Meeting:m", "code"), Some(json!("mak-emee-tin")));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// ---- the microphone (--mic-source, --speaker-sink)
+
+fn muted(r: &Rig, key: &str) -> Option<bool> { r.cell(&format!("Meeting:{key}"), "muted").and_then(|v| v.as_bool()) }
+
+#[test]
+fn the_microphone_is_unmuted_and_muted_by_acts_and_muted_is_the_pages_truth() {
+    let Some(c) = chrome() else { return };
+    let mut r = Rig::with("mic", c, |c| c.mic_source = Some("memo_mic".into()));
+    r.join("m");
+    assert_eq!(r.fake.joined(), Some(("Memo".into(), false, false)), "joining is muted");
+    r.until("muted is published", |r| muted(r, "m") == Some(true));
+    assert_eq!(r.act("m", "unmute", 1, json!({})), (true, "ok".into()));
+    assert!(r.fake.mic(), "the page's microphone is on");
+    r.until("muted false", |r| muted(r, "m") == Some(false));
+    for _ in 0..20 { r.tick(); std::thread::sleep(std::time::Duration::from_millis(25)); }
+    assert!(r.fake.mic() && muted(&r, "m") == Some(false), "the peer does not turn a call's microphone off by itself");
+    let clicks = r.fake.mic_clicks();
+    assert_eq!(r.act("m", "unmute", 2, json!({})), (true, "ok".into()));
+    assert_eq!(r.fake.mic_clicks(), clicks, "already on: nothing clicked");
+    assert_eq!(r.act("m", "mute", 3, json!({})), (true, "ok".into()));
+    assert!(!r.fake.mic());
+    r.until("muted true again", |r| muted(r, "m") == Some(true));
+    assert_eq!(r.fake.joined().map(|j| j.2), Some(false), "the camera was never on");
+}
+
+#[test]
+fn the_microphone_acts_are_refused_in_words_without_a_microphone_or_before_joining() {
+    let Some(c) = chrome() else { return };
+    let mut r = Rig::new("nomic", c);
+    r.join("m");
+    let (ok, why) = r.act("m", "unmute", 1, json!({}));
+    assert!(!ok && why.contains("no microphone is configured for this peer"), "{why}");
+    let (ok, why) = r.act("m", "mute", 2, json!({}));
+    assert!(!ok && why.contains("no microphone is configured"), "{why}");
+    assert!(!r.fake.mic(), "the microphone stays off");
+    assert_eq!(r.fake.mic_clicks(), 0);
+    let (ok, why) = r.act("nope", "unmute", 3, json!({}));
+    assert!(!ok && why.contains("there is no meeting nope"), "{why}");
+
+    let Some(c) = chrome() else { return };
+    let mut r = Rig::with("mic-lobby", c, |c| c.mic_source = Some("memo_mic".into()));
+    r.fake.lobby();
+    let url = r.fake.url();
+    r.create("Meeting:m", json!({"url": url, "name": "Memo"}));
+    r.until_status("m", "waiting");
+    let (ok, why) = r.act("m", "unmute", 1, json!({}));
+    assert!(!ok && why.contains("not in the meeting"), "{why}");
+    assert_eq!(r.fake.mic_clicks(), 0);
+}
+
+/// The fake page cannot see Chrome's environment: a script stands in for the Chrome binary, writes what it was started with, then runs the real one.
+fn spy(tag: &str, real: &str) -> (String, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("gl-meet-spy-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (script, out) = (dir.join("chrome.sh"), dir.join("seen.txt"));
+    std::fs::write(&script, format!("#!/bin/sh\n{{ echo \"SOURCE=$PULSE_SOURCE\"; echo \"SINK=$PULSE_SINK\"; for a in \"$@\"; do echo \"ARG $a\"; done; }} > '{}'\nexec '{real}' \"$@\"\n", out.display())).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (script.display().to_string(), out)
+}
+
+#[test]
+fn chrome_gets_the_two_devices_in_its_own_environment_and_the_permission_flag() {
+    let Some(c) = chrome() else { return };
+    let (script, seen) = spy("on", &c);
+    let mut r = Rig::with("env", script, |c| { c.mic_source = Some("memo_mic.source".into()); c.speaker_sink = Some("meet_out".into()); });
+    r.join("m");
+    let got = std::fs::read_to_string(&seen).unwrap();
+    assert!(got.contains("SOURCE=memo_mic.source\n") && got.contains("SINK=meet_out\n"), "{got}");
+    assert!(got.lines().any(|l| l == "ARG --use-fake-ui-for-media-stream"), "{got}");
+    assert!(std::env::var("PULSE_SOURCE").is_err() && std::env::var("PULSE_SINK").is_err(), "the peer's own environment is not changed");
+}
+
+#[test]
+fn without_the_options_chrome_is_started_as_before() {
+    let Some(c) = chrome() else { return };
+    let (script, seen) = spy("off", &c);
+    let mut r = Rig::new("noenv", script);
+    r.join("m");
+    let got = std::fs::read_to_string(&seen).unwrap();
+    assert!(got.contains("SOURCE=\n") && got.contains("SINK=\n"), "{got}");
+    assert!(!got.contains("use-fake-ui-for-media-stream"), "{got}");
+}

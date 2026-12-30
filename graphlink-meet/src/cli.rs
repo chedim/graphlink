@@ -13,7 +13,7 @@ pub struct Serve {
     pub v2: graphlink_shm::v2::V2Params,
 }
 
-const VALUED: [&str; 11] = ["--chrome", "--profile", "--keep", "--peer", "--ns", "--nap-ms", "--token-file", "--queue-bytes", "--window", "--stall-s", "--reassembly-bytes"];
+const VALUED: [&str; 13] = ["--mic-source", "--speaker-sink", "--chrome", "--profile", "--keep", "--peer", "--ns", "--nap-ms", "--token-file", "--queue-bytes", "--window", "--stall-s", "--reassembly-bytes"];
 
 pub fn parse(args: &[String]) -> Result<Serve, String> {
     let mut got: HashMap<&str, &str> = HashMap::new();
@@ -34,7 +34,7 @@ pub fn parse(args: &[String]) -> Result<Serve, String> {
     Ok(Serve {
         v2, peer: text("--peer").ok_or("missing --peer (no default: it is the owner's choice)")?, ns: text("--ns").unwrap_or_else(|| "meet".into()),
         nap_ms: num("--nap-ms")?.unwrap_or(500), die_with_parent, token_file: text("--token-file"),
-        config: Config { chrome: text("--chrome"), profile: text("--profile"), headed, keep: num("--keep")?.map(|n| n as usize), also_allow: None },
+        config: Config { chrome: text("--chrome"), profile: text("--profile"), headed, mic_source: text("--mic-source"), speaker_sink: text("--speaker-sink"), keep: num("--keep")?.map(|n| n as usize), also_allow: None },
     })
 }
 
@@ -49,6 +49,13 @@ mod tests {
         let mut a = v(&["--peer", "p"]); a.extend(v(&V2));
         assert_eq!(parse(&a).unwrap().v2.window, 64);
         assert!(parse(&a[..2].to_vec()).unwrap_err().contains("--queue-bytes"), "the numbers have no default");
+    }
+
+    #[test]
+    fn the_sound_devices_are_the_owners() {
+        let mut a = v(&["--peer", "p", "--mic-source", "memo_mic", "--speaker-sink", "out"]); a.extend(v(&V2));
+        let s = parse(&a).unwrap();
+        assert_eq!((s.config.mic_source.as_deref(), s.config.speaker_sink.as_deref()), (Some("memo_mic"), Some("out")));
     }
 
     #[test]

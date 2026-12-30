@@ -9,6 +9,7 @@
   var SEL = {
     nameInput: 'input[aria-label="Your name"]',
     micOn: 'button[aria-label^="Turn off microphone"]',
+    micMuted: 'button[aria-label^="Turn on microphone"]',
     camOn: 'button[aria-label^="Turn off camera"]',
     leave: 'button[aria-label="Leave call"]',
     captionsOff: 'button[aria-label^="Turn on captions"]',
@@ -63,6 +64,13 @@
     el.focus(); if (el.select) el.select();
     return JSON.stringify({ ok: true });
   }
+  if (op === 'mic') {
+    // arg: true = the microphone should be on. Meet's button is labelled with what a click does.
+    var on = q(SEL.micOn), off = q(SEL.micMuted);
+    if (!on && !off) return JSON.stringify({ err: 'the page has no microphone button' });
+    if (!!on === !!arg) return JSON.stringify({ ok: true, already: true });
+    return JSON.stringify(click(on || off, arg ? 'microphone on' : 'microphone off'));
+  }
   if (op === 'leave') {
     var b = q(SEL.leave);
     if (!b) return JSON.stringify({ err: 'the page has no Leave button: the peer is not in the meeting' });
@@ -76,7 +84,7 @@
     if (ni && !ni.value && !arg.name) needName = true;
     if (ni && arg.name && ni.value !== arg.name) next = { kind: 'type', field: 'name', text: arg.name };
     var mic = q(SEL.micOn), cam = q(SEL.camOn);
-    if (!next && mic) next = click(mic, 'microphone off');
+    if (!next && mic && st !== 'joined') next = click(mic, 'microphone off');
     if (!next && cam) next = click(cam, 'camera off');
     if (!next && st === 'prejoin' && !needName) {
       var go = button(TXT.continueWithout) || button(TXT.join);
@@ -91,7 +99,7 @@
   var participants = [];
   qa(SEL.participant).forEach(function (p) { var n = text(p, SEL.participantName) || label(p); if (n && participants.indexOf(n) < 0) participants.push(n); });
   return JSON.stringify({
-    state: st, href: location.href, next: next, needName: needName, participants: participants,
+    state: st, muted: q(SEL.micOn) ? false : (q(SEL.micMuted) ? true : null), href: location.href, next: next, needName: needName, participants: participants,
     captions: qa(SEL.caption).map(function (c) { return [text(c, SEL.captionSpeaker), text(c, SEL.captionText)]; }),
     messages: qa(SEL.message).map(function (m) { return [text(m, SEL.messageFrom), text(m, SEL.messageText)]; })
   });

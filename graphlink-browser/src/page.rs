@@ -30,6 +30,9 @@ pub struct Host {
     pub profile: Option<String>,
     /// show the window (the default is headless)
     pub headed: bool,
+    /// variables set in the browser's environment only (the peer's own is not changed), and extra command-line arguments; empty by default
+    pub env: Vec<(String, String)>,
+    pub args: Vec<String>,
     browser: Mutex<Option<Arc<Browser>>>,
     stopped: AtomicBool,
     /// the tabs open right now
@@ -38,7 +41,10 @@ pub struct Host {
 
 impl Host {
     pub fn new(chrome: Option<String>) -> Host { Host::with(chrome, None, false) }
-    pub fn with(chrome: Option<String>, profile: Option<String>, headed: bool) -> Host { Host { chrome, profile, headed, browser: Mutex::new(None), stopped: AtomicBool::new(false), open: AtomicUsize::new(0) } }
+    pub fn with(chrome: Option<String>, profile: Option<String>, headed: bool) -> Host { Host { chrome, profile, headed, env: vec![], args: vec![], browser: Mutex::new(None), stopped: AtomicBool::new(false), open: AtomicUsize::new(0) } }
+
+    /// The browser is started with these variables (in its environment only) and arguments besides its own.
+    pub fn launched_with(mut self, env: Vec<(String, String)>, args: Vec<String>) -> Host { self.env = env; self.args = args; self }
 
     /// A tab of the browser, which is launched with the first one. Whoever opens it closes it (`open` counts the tabs open).
     pub fn new_tab(&self) -> Result<Arc<Tab>, String> {
@@ -48,7 +54,7 @@ impl Host {
             let path = crate::chrome::find(self.chrome.as_deref())?;
             // no limit of ours: the connection to the browser is not dropped for being idle
             let idle = Duration::from_secs(60 * 60 * 24 * 365 * 10);
-            let opts = LaunchOptions::default_builder().path(Some(path.clone().into())).headless(!self.headed).user_data_dir(self.profile.as_ref().map(std::path::PathBuf::from)).idle_browser_timeout(idle).build().map_err(|e| e.to_string())?;
+            let opts = LaunchOptions::default_builder().path(Some(path.clone().into())).headless(!self.headed).user_data_dir(self.profile.as_ref().map(std::path::PathBuf::from)).idle_browser_timeout(idle).args(self.args.iter().map(|a| std::ffi::OsStr::new(a.as_str())).collect()).process_envs(if self.env.is_empty() { None } else { Some(self.env.iter().cloned().collect()) }).build().map_err(|e| e.to_string())?;
             *g = Some(Arc::new(Browser::new(opts).map_err(|e| format!("cannot start the browser {path}: {e}"))?));
         }
         let tab = g.as_ref().unwrap().new_tab().map_err(|e| format!("cannot open a tab: {e}"))?;
