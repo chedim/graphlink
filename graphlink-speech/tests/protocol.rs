@@ -190,3 +190,28 @@ fn a_speaker_that_ends_with_a_failure_makes_the_say_failed_with_its_reason() {
     assert_eq!(l.shown["speech::Say:x"]["state"], json!("failed"));
     assert!(l.shown["speech::Say:x"]["reason"].as_str().unwrap().contains("busy"));
 }
+
+/// The seat's door makes an entity by writing its props one by one (`entity_create`: one write per prop, no `{props}` create): the Say is made once, when the writes are over.
+#[test]
+fn a_say_made_by_writing_its_props_one_by_one_is_made_after_the_last_write_and_speaks() {
+    let mut r = Rig::new(20, None);
+    let (w1, w2, w3) = (r.write("speech::Say:pp", "text", json!("hello")), r.write("speech::Say:pp", "voice", json!("alpha")), r.write("speech::Say:pp", "rate", json!(1.5)));
+    r.tick(100.0);
+    r.tick(100.0);
+    for w in [&w1, &w2, &w3] { assert_eq!(r.verdict(w), None, "{w} was accepted"); }
+    assert_eq!(r.state("pp"), "speaking");
+    assert_eq!((r.prop("pp", "text"), r.prop("pp", "voice"), r.prop("pp", "rate")), (Some(json!("hello")), Some(json!("alpha")), Some(json!(1.5))));
+    let late = r.write("speech::Say:pp", "text", json!("again"));
+    r.tick(100.0);
+    assert!(r.verdict(&late).is_some(), "a Say that is made is one-shot: a write to it is refused");
+}
+
+#[test]
+fn a_say_written_without_a_voice_is_made_as_failed_not_silence() {
+    let mut r = Rig::new(20, None);
+    r.write("speech::Say:nv", "text", json!("hello"));
+    r.tick(100.0);
+    r.tick(100.0);
+    assert_eq!(r.state("nv"), "failed");
+    assert!(r.prop("nv", "reason").unwrap().to_string().contains("voice"));
+}

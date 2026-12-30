@@ -2,6 +2,7 @@
 //! the host takes at the end of a round (`subs`, `unsubs`, `due`), and the replica notes (`Replica`). The engine never talks to a network.
 pub mod cbor;
 pub mod coalesce;
+pub mod draft;
 pub mod frame;
 pub mod link;
 pub mod order;

@@ -2,6 +2,7 @@
 use crate::engine::{Engine, Inline};
 use crate::play::Player;
 use crate::synth::Synth;
+use graphlink_core::draft::Drafts;
 use graphlink_core::frame::Op;
 use graphlink_core::link::Event;
 use crate::owner::Owner;
@@ -32,6 +33,8 @@ pub struct Speech {
     current: Option<String>,
     /// the keys of the `Say` entities that ended, oldest first
     ended: VecDeque<String>,
+    /// the `Say` entities the seat is making prop by prop (its door writes `text`, then `voice`, ...): made when a turn passes with no write to them
+    drafts: Drafts,
 }
 
 const ABOUT_DOC: &str = "the speaker of the room: it says a text in one of its voices";
@@ -42,7 +45,7 @@ impl Speech {
 
     pub fn with_engine(owner: Box<dyn Owner>, engine: Box<dyn Engine>, player: Box<dyn Player>, cfg: Config) -> Speech {
         let voices = engine.voices();
-        let mut s = Speech { owner, engine, player, cfg, voices, says: BTreeMap::new(), next: 0, current: None, ended: VecDeque::new() };
+        let mut s = Speech { owner, engine, player, cfg, voices, says: BTreeMap::new(), next: 0, current: None, ended: VecDeque::new(), drafts: Drafts::new() };
         s.show_about();
         s
     }
@@ -57,6 +60,7 @@ impl Speech {
                 self.owner.reply(&wid, refused)?;
             }
         }
+        self.make_drafts();
         self.advance(now);
         if let Err(e) = self.owner.drive() { eprintln!("graphlink-speech: {e}"); }
         Ok(())
@@ -92,16 +96,31 @@ A Say is one-shot: to say something else create a new key.", self.voices.join(",
             return Some(format!("{id}: only {}::Say:<key> can be written (create it with `text` and `voice`)", self.cfg.ns));
         };
         match (prop, value) {
-            ("", J::Null) => { self.remove(&key); None }
-            ("", v) => self.create(id, &key, v),
+            ("", J::Null) => { self.drafts.forget(&key); self.remove(&key); None }
+            ("", v) => self.create(id, &key, v.get("props").and_then(|p| p.as_object())),
             _ if self.says.contains_key(&key) => Some(format!("{id}.{prop} is not writable: a Say is one-shot (create a new key to say something else, or delete this one to stop it)")),
+            // written prop by prop (the seat's door makes an entity so): kept, the Say is made when the writes are over
+            (p @ ("text" | "voice" | "rate" | "pitch"), v) => { self.drafts.write(&key, p, v); None }
             _ => Some(format!("no Say {key}: create {id} first, with `text` and `voice`")),
         }
     }
 
-    fn create(&mut self, id: &str, key: &str, v: &J) -> Option<String> {
+    /// The Say entities written prop by prop in an earlier turn and not since are made now, once, with what was written; one that cannot be made exists, `failed`, with the reason (a refusal cannot be said any more).
+    fn make_drafts(&mut self) {
+        for (key, props) in self.drafts.ready() {
+            let id = self.eid(&key);
+            if let Some(why) = self.create(&id, &key, Some(&props)) {
+                let why = why.strip_prefix("refused: ").unwrap_or(&why).to_string();
+                self.next += 1;
+                self.says.insert(key.clone(), Say { seq: self.next, text: String::new(), voice: String::new(), rate: None, pitch: None, state: State::Failed, reason: Some(why), duration_ms: None });
+                self.ended.push_back(key.clone());
+                self.show(&key);
+            }
+        }
+    }
+
+    fn create(&mut self, id: &str, key: &str, props: Option<&serde_json::Map<String, J>>) -> Option<String> {
         if self.says.contains_key(key) { return Some(format!("{id} exists already: a Say is one-shot (create a new key, or delete this one)")); }
-        let props = v.get("props").and_then(|p| p.as_object());
         let text = props.and_then(|p| p.get("text")).and_then(|t| t.as_str()).filter(|t| !t.is_empty());
         let Some(text) = text else { return Some(format!("refused: {id} needs `text`, the words to say (a text that is not empty)")) };
         let voice = props.and_then(|p| p.get("voice")).and_then(|t| t.as_str()).filter(|t| !t.is_empty());
