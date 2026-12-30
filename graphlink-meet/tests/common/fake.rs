@@ -16,6 +16,8 @@ pub struct State {
     /// what the peer joined with: (name, microphone on, camera on)
     pub joined: Option<(String, bool, bool)>,
     pub left: bool,
+    /// how many times /new was asked for (Meet's way to make an instant meeting)
+    pub new_hits: u32,
 }
 
 #[derive(Clone)]
@@ -36,6 +38,11 @@ impl Fake {
                     let n = s.read(&mut buf).unwrap_or(0);
                     let req = String::from_utf8_lossy(&buf[..n]).to_string();
                     let target = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                    if target.split('?').next() == Some("/new") {
+                        st.lock().unwrap().new_hits += 1;
+                        let _ = write!(s, "HTTP/1.1 302 Found\r\nlocation: /mak-emee-tin\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+                        return;
+                    }
                     let (ctype, body) = route(&st, &target);
                     let _ = write!(s, "HTTP/1.1 200 OK\r\ncontent-type: {ctype}; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", body.len(), body);
                 });
@@ -58,6 +65,9 @@ impl Fake {
     pub fn chat(&self, who: &str, text: &str) { self.st.lock().unwrap().chat.push((who.into(), text.into())); }
     pub fn joined(&self) -> Option<(String, bool, bool)> { self.st.lock().unwrap().joined.clone() }
     pub fn chat_from(&self, who: &str) -> Vec<String> { self.st.lock().unwrap().chat.iter().filter(|c| c.0 == who).map(|c| c.1.clone()).collect() }
+    /// the address /new redirects to
+    pub fn made_url(&self) -> String { format!("{}/mak-emee-tin", self.base) }
+    pub fn new_hits(&self) -> u32 { self.st.lock().unwrap().new_hits }
     pub fn left(&self) -> bool { self.st.lock().unwrap().left }
 }
 

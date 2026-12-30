@@ -79,13 +79,25 @@ impl Bridge {
     /// Join: the url is checked, a thread opens the tab.
     fn make_meeting(&mut self, key: &str, props: Map<String, J>) -> Result<(), String> {
         if self.meetings.contains_key(key) { return Err(format!("{}::Meeting:{key} exists (a meeting is joined once; use a new key)", self.ns)); }
-        let url = props.get("url").and_then(J::as_str).ok_or("a Meeting needs `url`: https://meet.google.com/xxx-xxxx-xxx")?.to_string();
-        meeting_url(&url, self.cfg.also_allow.as_deref())?;
+        let create = match props.get("create") { None | Some(J::Null) => false, Some(J::Bool(b)) => *b, Some(_) => return Err("`create` is true or false".into()) };
+        let given = props.get("url").filter(|u| !u.is_null());
+        if create && given.is_some() { return Err("`create` and `url` together: a Meeting joins the meeting at `url` or makes a new one (`create`), not both".into()); }
+        let url = if create {
+            match &self.cfg.also_allow { Some(o) => format!("{o}/new"), None => "https://meet.google.com/new".to_string() }
+        } else {
+            let url = given.and_then(J::as_str).ok_or("a Meeting needs `url`: https://meet.google.com/xxx-xxxx-xxx (or `create`: true for a new meeting)")?.to_string();
+            meeting_url(&url, self.cfg.also_allow.as_deref())?;
+            url
+        };
+        if create && self.cfg.profile.is_none() {
+            self.meeting_over(key, "a meeting can be made only by a signed-in profile: this peer has none (the owner starts it with --profile <dir>, signed in to Google); nothing was opened. Join an existing meeting with its url instead");
+            return Ok(());
+        }
         let name = match props.get("name") { None | Some(J::Null) => String::new(), Some(J::String(s)) => s.clone(), Some(_) => return Err("`name` is text".into()) };
         let (tx, rx) = channel();
         let sh = Arc::new(Shared::new());
-        let (host, shc, keep) = (self.host.clone(), sh.clone(), self.cfg.keep);
-        std::thread::spawn(move || session::work(host, shc, rx, url, name, keep));
+        let (host, shc, keep, also) = (self.host.clone(), sh.clone(), self.cfg.keep, self.cfg.also_allow.clone());
+        std::thread::spawn(move || session::work(host, shc, rx, url, name, keep, create, also));
         self.meetings.insert(key.to_string(), Meeting { sh, tx });
         Ok(())
     }
@@ -167,7 +179,7 @@ impl Bridge {
             live.insert(meta_id.clone());
             if self.seen.get(eid) != Some(props) {
                 for (name, v) in props { if let Err(e) = self.peer.publish(eid, name, v) { eprintln!("graphlink-meet: cannot publish {eid}.{name} yet: {e}"); } }
-                let setters = if *class == "Meeting" { json!([{"name": "url", "prop": "url"}, {"name": "name", "prop": "name"}]) } else { json!([]) };
+                let setters = if *class == "Meeting" { json!([{"name": "url", "prop": "url"}, {"name": "create", "prop": "create"}, {"name": "name", "prop": "name"}]) } else { json!([]) };
                 let meta = json!({"class": class, "parents": [class], "properties": props.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), "getters": [], "setters": setters});
                 if let Err(e) = self.peer.publish(&meta_id, "meta", &meta) { eprintln!("graphlink-meet: cannot publish {meta_id} yet: {e}"); }
             }
@@ -191,7 +203,7 @@ pub fn meeting_url(url: &str, also: Option<&str>) -> Result<(), String> {
 const ABOUT_DOC: &str = "join a Google Meet meeting as a participant: read it as live captions, write in its chat";
 /// What the peer says about itself on `<ns>::About:main`: how a mind uses it.
 fn about_text(ns: &str) -> String {
-    r#"This peer joins a Google Meet meeting in the host's Chrome (its own sign-in if the owner gave it a profile, else as a guest). Create <ns>::Meeting:<key> (<key> is your own name for the meeting) with url (https://meet.google.com/xxx-xxxx-xxx) and, to join as a guest, name (the display name people see). It joins with the microphone and the camera off and never turns them on. Read status (joining, waiting while the host has not let you in (it waits as long as it takes), joined, ended, or error), error (why, in plain words: a sign-in wall, the host declined, no browser), participants (names), captions (a list of {speaker, text, at}: what people said, from Meet's live captions, newest last; a line that is still being spoken grows) and messages (the chat: {from, text, at}, newest last). A meeting is joined once: for another meeting, or to join again, use a new key.
+    r#"This peer joins a Google Meet meeting in the host's Chrome (its own sign-in if the owner gave it a profile, else as a guest). Create <ns>::Meeting:<key> (<key> is your own name for the meeting) with url (https://meet.google.com/xxx-xxxx-xxx) and, to join as a guest, name (the display name people see). To start a new meeting instead, write create = true and no url (only when the owner gave this peer a signed-in profile): it makes the meeting, joins it, and publishes its url and code on the Meeting, so you can pass the link on; create and url together are refused. It joins with the microphone and the camera off and never turns them on. Read status (joining, waiting while the host has not let you in (it waits as long as it takes), joined, ended, or error), error (why, in plain words: a sign-in wall, the host declined, no browser), participants (names), captions (a list of {speaker, text, at}: what people said, from Meet's live captions, newest last; a line that is still being spoken grows) and messages (the chat: {from, text, at}, newest last). A meeting is joined once: for another meeting, or to join again, use a new key.
 Acts: create <ns>::Meeting:<key>:<act>:<n> (<n> is your own number; a repeated <n> does nothing). Each says its outcome on itself: ok (true or false) and result (ok, or why it was refused: not in the meeting yet, the chat is not on the page; nothing was done).
 - say (<ns>::Meeting:<key>:say:<n>) with text: posts it in the meeting chat.
 - leave (<ns>::Meeting:<key>:leave:<n>): leaves the meeting; status becomes ended.

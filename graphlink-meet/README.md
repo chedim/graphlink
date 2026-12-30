@@ -8,4 +8,4 @@ A Google Meet participant as a graph on a GraphLink seat, over shared memory. A 
 graphlink-meet serve --peer meet --queue-bytes <n> --window <n> --stall-s <n> --reassembly-bytes <n> --nap-ms <n> [--ns meet] [--chrome <path>] [--profile <dir>] [--headed] [--keep <n>] [--token-file <path>] [--die-with-parent]
 ```
 
-Entities: `meet::Meeting:<key>` (write `url`, optional `name`; read `status`, `error`, `participants`, `captions`, `messages`), `meet::Meeting:<key>:say:<n>` (`text`), `meet::Meeting:<key>:leave:<n>`.
+Entities: `meet::Meeting:<key>` (write `url`, or `create` = `true` for a new meeting (a signed-in `--profile` only; the peer then publishes `url` and `code`), optional `name`; read `status`, `error`, `participants`, `captions`, `messages`), `meet::Meeting:<key>:say:<n>` (`text`), `meet::Meeting:<key>:leave:<n>`.

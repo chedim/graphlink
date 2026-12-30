@@ -33,12 +33,16 @@ pub fn meeting_props(status: &str, error: &str, participants: &[String], caption
 
 fn now() -> f64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0) }
 
-struct Meeting { tab: Arc<Tab>, name: String, keep: Option<usize>, status: String, error: String, people: Vec<String>, captions: Vec<Line>, messages: Vec<Line> }
+struct Meeting { tab: Arc<Tab>, created: bool, also: Option<String>, link: Option<(String, String)>, name: String, keep: Option<usize>, status: String, error: String, people: Vec<String>, captions: Vec<Line>, messages: Vec<Line> }
 
 impl Meeting {
     fn final_state(&self) -> bool { self.status == "ended" || self.status == "error" }
     fn fail(&mut self, why: &str) { self.status = "error".into(); self.error = why.into(); }
-    fn publish(&self, sh: &Shared) { *sh.props.lock().unwrap() = meeting_props(&self.status, &self.error, &self.people, &self.captions, &self.messages, self.keep); }
+    fn publish(&self, sh: &Shared) {
+        let mut p = meeting_props(&self.status, &self.error, &self.people, &self.captions, &self.messages, self.keep);
+        if let Some((url, code)) = &self.link { p.push(("url".into(), json!(url))); p.push(("code".into(), json!(code))); }
+        *sh.props.lock().unwrap() = p;
+    }
 
     fn dom(&self, op: &str, arg: &J) -> Result<J, String> {
         let s = eval(&self.tab, &format!("({DOM_JS})({}, {})", json!(op), arg))?;
@@ -60,6 +64,14 @@ impl Meeting {
             _ => self.status = "joining".into(),
         }
         if v["needName"] == json!(true) { self.fail("Meet asks for a name to join as: write `name` on the Meeting"); }
+        if self.created && self.link.is_none() {
+            // /new redirected to the new meeting's address: the page's location, without a query
+            let href = v["href"].as_str().unwrap_or("").split(['?', '#']).next().unwrap_or("").to_string();
+            if crate::bridge::meeting_url(&href, self.also.as_deref()).is_ok() {
+                let code = href.rsplit('/').next().unwrap_or("").to_string();
+                self.link = Some((href, code));
+            }
+        }
         let pairs = |k: &str| -> Vec<(String, String)> { v[k].as_array().map(|a| a.iter().map(|p| (p[0].as_str().unwrap_or("").to_string(), p[1].as_str().unwrap_or("").to_string())).collect()).unwrap_or_default() };
         self.people = v["participants"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
         let t = now();
@@ -109,7 +121,7 @@ fn answer(out: &Outcome, done: Result<(), String>) {
 }
 
 /// The thread of a meeting: open a tab on its url, then turn on the commands. Ends when the meeting is forgotten (the sender is gone) or closed.
-pub fn work(host: Arc<Host>, sh: Arc<Shared>, rx: Receiver<Cmd>, url: String, name: String, keep: Option<usize>) {
+pub fn work(host: Arc<Host>, sh: Arc<Shared>, rx: Receiver<Cmd>, url: String, name: String, keep: Option<usize>, created: bool, also: Option<String>) {
     let fail = |why: String| { *sh.props.lock().unwrap() = meeting_props("error", &why, &[], &[], &[], keep); };
     let tab = match host.new_tab() { Ok(t) => t, Err(why) => return fail(why) };
     {
@@ -117,7 +129,7 @@ pub fn work(host: Arc<Host>, sh: Arc<Shared>, rx: Receiver<Cmd>, url: String, na
         if sh.closed.load(Ordering::SeqCst) { drop(g); let _ = tab.close(false); host.open.fetch_sub(1, Ordering::SeqCst); return; }
         *g = Some(tab.clone());
     }
-    let mut m = Meeting { tab: tab.clone(), name, keep, status: "joining".into(), error: String::new(), people: vec![], captions: vec![], messages: vec![] };
+    let mut m = Meeting { tab: tab.clone(), created, also, link: None, name, keep, status: "joining".into(), error: String::new(), people: vec![], captions: vec![], messages: vec![] };
     if let Err(e) = tab.navigate_to(&url) { m.fail(&format!("{url}: {e}")); m.publish(&sh); }
     while let Ok(first) = rx.recv() {
         let mut batch = vec![first];

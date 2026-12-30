@@ -10,12 +10,12 @@ It drives Chrome the way [graphlink-browser](browser-peer.md) does (the same lib
 
 | entity | who writes | props |
 |---|---|---|
-| `Meeting:<key>` | the seat: `url` (`https://meet.google.com/xxx-xxxx-xxx`), optional `name` (the display name to join as, for a guest) | the peer publishes `status`, `error`, `participants`, `captions`, `messages` |
+| `Meeting:<key>` | the seat: `url` (`https://meet.google.com/xxx-xxxx-xxx`), or `create` = `true` instead of a url (a new meeting); optional `name` (the display name to join as, for a guest) | the peer publishes `status`, `error`, `participants`, `captions`, `messages`, and for a created meeting `url` and `code` |
 | `Meeting:<key>:say:<n>` | the seat creates it with `text` | `ok`, `result` |
 | `Meeting:<key>:leave:<n>` | the seat creates it | `ok`, `result` |
 | `About:main` | the peer | `doc`, `text` |
 
-A Meeting is made once: by one create with its props, or by writing its props one by one (the seat's door, `entity_create`): then it is made on the first turn in which no write to it arrived. Once made, a write to `url` or `name` is refused (join another meeting with another key). Deleting the Meeting closes its tab, which leaves the meeting. A `url` that is not a Meet address (or is missing) is refused at a create, and is `status` `error` with the reason when the props were written one by one.
+A Meeting is made once: by one create with its props, or by writing its props one by one (the seat's door, `entity_create`): then it is made on the first turn in which no write to it arrived. Once made, a write to `url` or `name` is refused (join another meeting with another key). Deleting the Meeting closes its tab, which leaves the meeting. A `url` that is not a Meet address (or is missing, without `create`) is refused at a create, and is `status` `error` with the reason when the props were written one by one.
 
 - `status`: `joining` (the page is loading or the peer is doing the steps to join), `waiting` (the host has not admitted it: it waits until it is admitted, declined or the meeting ends; no timeout of ours), `joined`, `ended` (the meeting is over or the peer left it), `error` (see `error`: a sign-in wall, the host declined, the page could not be reached, no browser). `ended` and `error` are final.
 - `participants`: the names of the people in the meeting, as the page shows them.
@@ -24,6 +24,15 @@ A Meeting is made once: by one create with its props, or by writing its props on
 - `say` posts `text` in the chat and answers `ok` and `result` (`ok`, or why not, in words: not in the meeting yet, the chat is not on the page). `leave` clicks Leave; `status` then becomes `ended`.
 
 By default every list keeps everything. `--keep <n>` (the owner's option) keeps only the last n lines of `captions` and of `messages`.
+
+## Creating a meeting
+
+A `Meeting` written with `create` = `true` and no `url` starts a new instant meeting: the peer opens `https://meet.google.com/new` in its Chrome (Meet makes a fresh meeting there and redirects to its code), then joins it as usual (microphone and camera off). When the page has the meeting's address, the peer publishes it on the entity as `url` (`https://meet.google.com/xxx-xxxx-xxx`) and `code` (`xxx-xxxx-xxx`), so the mind can pass the link on; from then on it is a joined Meeting like any other (`status`, `participants`, `captions`, `messages`, the acts say and leave). `url` and `code` appear on the entity once the page shows the address.
+
+- Only a signed-in profile can make a meeting: without `--profile` the Meeting exists with `status` `error` and `error` says a meeting can be made only by a signed-in profile (nothing is opened).
+- `create` and `url` together are refused in words (at a create; `status` `error` when the props were written one by one). `create` that is not `true` and has no `url` is the missing-url refusal.
+- Written one prop by one (`create`, then `name`), it is made once after the last write, like any Meeting.
+- **Not verified against the real Meet**: that `/new` makes the meeting and redirects to its code in that page, and that the address is read from the page's location, are guesses; the tests run a fake page with a `/new` route that redirects to a coded page. Scheduling (Calendar) is not built.
 
 ## Camera, microphone, sign-in
 

@@ -197,3 +197,71 @@ fn about_says_how_to_use_it() {
     let t = r.cell("About:main", "text").unwrap();
     assert!(t.as_str().unwrap().contains("meet::Meeting:<key>"));
 }
+
+fn profile_dir(tag: &str) -> String {
+    let d = std::env::temp_dir().join(format!("graphlink-meet-test-{tag}-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&d);
+    d.to_string_lossy().into_owned()
+}
+
+#[test]
+fn create_makes_a_new_meeting_joins_it_and_publishes_its_address() {
+    let Some(c) = chrome() else { return };
+    let dir = profile_dir("create");
+    let mut r = Rig::with("create", c, |c| c.profile = Some(dir.clone()));
+    r.create("Meeting:m", json!({"create": true, "name": "Memo"}));
+    r.until_status("m", "joined");
+    assert_eq!(r.fake.new_hits(), 1, "/new was opened once");
+    assert_eq!(r.cell("Meeting:m", "url"), Some(json!(r.fake.made_url())));
+    assert_eq!(r.cell("Meeting:m", "code"), Some(json!("mak-emee-tin")));
+    assert_eq!(r.fake.joined(), Some(("Memo".into(), false, false)), "microphone and camera off");
+    r.fake.caption("Ann", "welcome");
+    r.until("captions", |r| r.cell("Meeting:m", "captions").and_then(|v| v.as_array().map(|a| a.len())) == Some(1));
+    let (ok, why) = r.act("m", "say", 1, json!({"text": "I made this meeting"}));
+    assert!(ok, "{why}");
+    r.until("posted", |r| r.fake.chat_from("You") == vec!["I made this meeting".to_string()]);
+    let (ok, _) = r.act("m", "leave", 1, json!({}));
+    assert!(ok);
+    r.until_status("m", "ended");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn create_without_a_signed_in_profile_is_an_error_in_words_and_opens_nothing() {
+    let Some(c) = chrome() else { return };
+    let mut r = Rig::new("createguest", c);
+    r.create("Meeting:m", json!({"create": true, "name": "Memo"}));
+    r.until_status("m", "error");
+    assert!(r.cell("Meeting:m", "error").unwrap().as_str().unwrap().contains("signed-in profile"));
+    assert_eq!((r.fake.new_hits(), r.b.tabs()), (0, 0));
+}
+
+#[test]
+fn create_together_with_a_url_is_refused_in_words() {
+    let Some(c) = chrome() else { return };
+    let dir = profile_dir("both");
+    let mut r = Rig::with("createurl", c, |c| c.profile = Some(dir.clone()));
+    let url = r.fake.url();
+    r.create("Meeting:a", json!({"create": true, "url": url}));
+    for _ in 0..5 { r.tick(); }
+    assert!(r.status("a").is_none(), "refused: no entity");
+    r.put("Meeting:b", "create", json!(true));
+    r.put("Meeting:b", "url", json!(url));
+    r.until_status("b", "error");
+    assert!(r.cell("Meeting:b", "error").unwrap().as_str().unwrap().contains("not both"));
+    assert_eq!((r.fake.new_hits(), r.b.tabs()), (0, 0));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_created_meeting_written_prop_by_prop_is_made_once_after_the_last_write() {
+    let Some(c) = chrome() else { return };
+    let dir = profile_dir("createdraft");
+    let mut r = Rig::with("createdraft", c, |c| c.profile = Some(dir.clone()));
+    r.put("Meeting:m", "create", json!(true));
+    r.put("Meeting:m", "name", json!("Memo"));
+    r.until_status("m", "joined");
+    assert_eq!(r.fake.new_hits(), 1);
+    assert_eq!(r.cell("Meeting:m", "code"), Some(json!("mak-emee-tin")));
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -91,7 +91,7 @@
   var participants = [];
   qa(SEL.participant).forEach(function (p) { var n = text(p, SEL.participantName) || label(p); if (n && participants.indexOf(n) < 0) participants.push(n); });
   return JSON.stringify({
-    state: st, next: next, needName: needName, participants: participants,
+    state: st, href: location.href, next: next, needName: needName, participants: participants,
     captions: qa(SEL.caption).map(function (c) { return [text(c, SEL.captionSpeaker), text(c, SEL.captionText)]; }),
     messages: qa(SEL.message).map(function (m) { return [text(m, SEL.messageFrom), text(m, SEL.messageText)]; })
   });
