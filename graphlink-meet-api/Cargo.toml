@@ -1,0 +1,25 @@
+[package]
+name = "graphlink-meet-api"
+version.workspace = true
+edition.workspace = true
+description = "graphlink-meet-api: the Google Meet REST API (v2) as a graph over shared memory: Space, Search, Conference and Transcript entities"
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "graphlink-meet-api"
+path = "src/main.rs"
+
+[dependencies]
+graphlink-core = { workspace = true }
+graphlink-shm = { workspace = true }
+graphlink-vault = { path = "../graphlink-vault", version = "0.4.1" }
+graphlink-http = { path = "../graphlink-http", version = "0.4.1" }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+url = "2.5.9"
