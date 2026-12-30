@@ -1,0 +1,23 @@
+[package]
+name = "graphlink-browser"
+version.workspace = true
+edition.workspace = true
+description = "graphlink-browser: a real headless Chrome as a graph over shared memory; a Page entity is a tab, its text and its elements are read from its props, acts click, type, press and scroll"
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "graphlink-browser"
+path = "src/main.rs"
+
+[dependencies]
+graphlink-core = { workspace = true }
+graphlink-shm = { workspace = true }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+headless_chrome = "1.0.22"

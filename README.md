@@ -56,6 +56,7 @@ Not built yet: CBOR encoding of whole frames (the value coder itself is built; t
 | `graphlink-speech` | `graphlink-speech serve --peer <name> ...`: the room's speaker: a `Say` entity is spoken (Piper, Kokoro, a robot voice): [docs/speech-peer.md](docs/speech-peer.md) |
 | `graphlink-render` | `graphlink-render serve --peer <name> ...`: scenes (2D and 3D) as entities (`Surface`, `Camera`, `Node`, `Pick`, `Frame`) over shared memory; the peer maps them onto a renderer library (euc, a CPU rasterizer) and publishes a frame as a base64 PNG. In progress, not published: [docs/graphlink-render.md](docs/graphlink-render.md) |
 | `graphlink-face` | a library: the face kernel, a character's head (flat and turned) as a grid of cells with a brightness and a layer, deterministic, no clock and no libm. Slice 1: the baby; its tests equal the reference renderer cell for cell. `reference/` is that renderer (Python, frozen), `golden/` its output; docs in `graphlink-face/README.md` |
+| `graphlink-browser` | `graphlink-browser serve --peer <name> ...`: a real headless Chrome (the host's) as entities: `Page:<key>` is a tab (write `url`; read `text`, `elements`), the acts click, type, press and scroll: [docs/browser-peer.md](docs/browser-peer.md) |
 
 ## The `graphlink` tool
 
