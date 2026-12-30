@@ -169,3 +169,28 @@ fn the_help_names_query_its_properties_the_key_and_fetch_as_text() {
     let t = seat.cell("http::About:main", "text").unwrap(); let t = t.as_str().unwrap();
     for want in ["http::Query:<name>", "text", "site", "recent", "count", "results", "snippet", "TAVILY_API_KEY", "GRAPHLINK_SEARCH_URL", "as text"] { assert!(t.contains(want), "the help names {want:?}: {t}"); }
 }
+
+#[test]
+fn a_query_made_by_writing_its_props_one_by_one_is_one_search_after_the_last_write() {
+    let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let (url, srv) = server(json_reply("200 OK", ANSWER));
+    std::env::set_var("GRAPHLINK_SEARCH_URL", &url); std::env::set_var("TAVILY_API_KEY", KEY);
+    let (mut seat, mut b) = rig("hq-props");
+    seat.write("w1", "http::Query:pp", "text", json!("rust news"));
+    seat.write("w2", "http::Query:pp", "count", json!(2));
+    wait(&mut seat, &mut b, "http::Query:pp", "finished", json!(true));
+    assert!(!refused(&seat, "w1") && !refused(&seat, "w2"));
+    assert_eq!(seat.cell("http::Query:pp", "status"), Some(json!("ok")));
+    let sent = body_of(&srv.join().unwrap());
+    assert_eq!(sent["query"], json!("rust news"));
+    assert_eq!(sent["max_results"], json!(2));
+}
+
+#[test]
+fn a_query_written_without_text_is_made_as_an_error_not_silence() {
+    let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut seat, mut b) = rig("hq-notext");
+    seat.write("w1", "http::Query:nt", "count", json!(2));
+    wait(&mut seat, &mut b, "http::Query:nt", "status", json!("error"));
+    assert!(seat.cell("http::Query:nt", "error").unwrap().to_string().contains("text"));
+}

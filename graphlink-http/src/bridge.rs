@@ -20,10 +20,12 @@ pub struct Bridge {
     fetches: BTreeMap<String, Fetch>,
     queries: BTreeMap<String, Query>,
     seen: HashMap<String, Vec<(String, J)>>,
+    /// entities the seat is making prop by prop (its door writes `url`, then `as`, ...): id -> (props so far, written in this turn); made when a turn passes with no write to it
+    drafts: BTreeMap<String, (serde_json::Map<String, J>, bool)>,
 }
 
 impl Bridge {
-    pub fn new(peer: Peer, ns: &str) -> Bridge { Bridge { peer, ns: ns.to_string(), fetches: BTreeMap::new(), queries: BTreeMap::new(), seen: HashMap::new() } }
+    pub fn new(peer: Peer, ns: &str) -> Bridge { Bridge { peer, ns: ns.to_string(), fetches: BTreeMap::new(), queries: BTreeMap::new(), seen: HashMap::new(), drafts: BTreeMap::new() } }
 
     pub fn tick(&mut self, _now: f64) -> Result<(), String> {
         let events = self.peer.poll()?;
@@ -33,6 +35,7 @@ impl Bridge {
                 self.peer.reply(wid, refused)?;
             }
         }
+        self.make_drafts();
         if self.peer.is_open() { self.sync(); }
         if let Err(e) = self.peer.drive() { eprintln!("graphlink-http: {e}"); }
         Ok(())
@@ -44,7 +47,7 @@ impl Bridge {
         if !id.strip_prefix(&format!("{}::Fetch:", self.ns)).is_some_and(|k| !k.is_empty()) { return Some(format!("{id}: only {0}::Fetch:<name> and {0}::Query:<name> can be edited", self.ns)); }
         match (prop, value) {
             // removed from the graph: the request is forgotten (one in flight is dropped)
-            ("", J::Null) => { self.fetches.remove(id); None }
+            ("", J::Null) => { self.fetches.remove(id); self.drafts.remove(id); None }
             // created: the request is made
             ("", v) => {
                 if self.fetches.contains_key(id) { return Some(format!("refused: {id} exists (a request is made once; use a new name)")); }
@@ -61,14 +64,49 @@ impl Bridge {
                 self.fetches.insert(id.to_string(), Fetch { rx, started, t0: Instant::now(), chunks: vec![], stream, end: None });
                 None
             }
+            // written prop by prop (the seat's door makes an entity so): kept, the request is made when the writes are over
+            (p, v) if !self.fetches.contains_key(id) => self.draft(id, p, v),
             _ => Some(format!("{id}.{prop} is not writable: the request is the entity's creation, the response is read from it")),
+        }
+    }
+
+    /// One prop of an entity being made prop by prop.
+    fn draft(&mut self, id: &str, prop: &str, value: &J) -> Option<String> {
+        let d = self.drafts.entry(id.to_string()).or_insert_with(|| (serde_json::Map::new(), false));
+        d.0.insert(prop.to_string(), value.clone());
+        d.1 = true;
+        None
+    }
+
+    /// The entities written prop by prop in an earlier turn and not since are made now, once, with what was written (a missing `url` or `text` is the entity's `error`, as a refusal cannot be said any more).
+    fn make_drafts(&mut self) {
+        let ready: Vec<String> = self.drafts.iter().filter(|(_, d)| !d.1).map(|(k, _)| k.clone()).collect();
+        for d in self.drafts.values_mut() { d.1 = false; }
+        for id in ready {
+            let Some((props, _)) = self.drafts.remove(&id) else { continue };
+            let v = json!({"props": props});
+            let r = if id.strip_prefix(&format!("{}::Query:", self.ns)).is_some() { self.apply_query(&id, "", &v) } else { self.apply(&id, "", &v) };
+            if let Some(why) = r { self.refused_made(&id, why); }
+        }
+    }
+
+    /// A made entity the peer cannot run: it exists, over, with the reason.
+    fn refused_made(&mut self, id: &str, why: String) {
+        let started = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+        let why = why.strip_prefix("refused: ").unwrap_or(&why).to_string();
+        if id.contains("::Query:") {
+            let (_, rx) = channel();
+            self.queries.insert(id.to_string(), Query { rx, started, t0: Instant::now(), end: Some(vec![("status".into(), json!("error")), ("error".into(), json!(why)), ("ms".into(), json!(0))]) });
+        } else {
+            let (_, rx) = channel();
+            self.fetches.insert(id.to_string(), Fetch { rx, started, t0: Instant::now(), chunks: vec![], stream: false, end: Some(vec![("status".into(), json!("error")), ("head".into(), json!(why)), ("error".into(), json!(why)), ("ms".into(), json!(0))]) });
         }
     }
 
     /// A Query: created, the search is made on a thread; removed, it is forgotten.
     fn apply_query(&mut self, id: &str, prop: &str, value: &J) -> Option<String> {
         match (prop, value) {
-            ("", J::Null) => { self.queries.remove(id); None }
+            ("", J::Null) => { self.queries.remove(id); self.drafts.remove(id); None }
             ("", v) => {
                 if self.queries.contains_key(id) { return Some(format!("refused: {id} exists (a search is made once; use a new name)")); }
                 let props = v.get("props").cloned().unwrap_or_else(|| json!({}));
@@ -79,6 +117,7 @@ impl Bridge {
                 self.queries.insert(id.to_string(), Query { rx, started, t0: Instant::now(), end: None });
                 None
             }
+            (p, v) if !self.queries.contains_key(id) => self.draft(id, p, v),
             _ => Some(format!("{id}.{prop} is not writable: the question is the entity's creation, the answer is read from it")),
         }
     }

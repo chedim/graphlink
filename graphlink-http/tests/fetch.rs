@@ -277,3 +277,31 @@ fn redirects_are_not_followed_and_final_url_is_the_url_asked() {
     assert_eq!(seat.cell("http::Fetch:p", "headers").unwrap()["location"], json!("/elsewhere"));
     assert_eq!(seat.cell("http::Fetch:p", "final_url"), Some(json!(format!("{url}/doc/x"))));
 }
+
+/// The seat's door makes an entity by writing its props one by one (`entity_create`: one write per prop, no `{cls, props}` create): the request is made once, when the writes are over.
+#[test]
+fn a_fetch_made_by_writing_its_props_one_by_one_makes_one_request_after_the_last_write() {
+    let (url, srv) = server(vec![b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi".to_vec()]);
+    let (mut seat, mut b) = rig("hf-props");
+    seat.write("w1", "http::Fetch:pp", "url", json!(format!("{url}/x")));
+    seat.write("w2", "http::Fetch:pp", "method", json!("post"));
+    seat.write("w3", "http::Fetch:pp", "body", json!("ping"));
+    wait(&mut seat, &mut b, "http::Fetch:pp", "finished", json!(true));
+    for w in ["w1", "w2", "w3"] { assert!(!refused_w(&seat, w), "{w} was accepted"); }
+    assert_eq!(seat.cell("http::Fetch:pp", "body"), Some(json!("hi")));
+    let got = srv.join().unwrap().remove(0);
+    assert!(got.starts_with("POST /x HTTP/1.1\r\n") && got.ends_with("ping"), "{got}");
+    seat.write("w4", "http::Fetch:pp", "url", json!("http://x/"));   // the request is made: its props are not writable
+    for _ in 0..10 { b.tick(1_000.0).unwrap(); seat.pump(); }
+    assert!(refused_w(&seat, "w4"));
+}
+
+#[test]
+fn a_fetch_written_without_a_url_is_made_as_an_error_not_silence() {
+    let (mut seat, mut b) = rig("hf-nourl");
+    seat.write("w1", "http::Fetch:nu", "method", json!("get"));
+    wait(&mut seat, &mut b, "http::Fetch:nu", "status", json!("error"));
+    assert_eq!(seat.cell("http::Fetch:nu", "finished"), Some(json!(true)));
+}
+
+fn refused_w(seat: &FakeSeat, w: &str) -> bool { seat.events.iter().any(|e| matches!(e, graphlink_core::link::Event::Op(graphlink_core::frame::Op::Res { wid, refused: Some(_) }) if wid == w)) }
