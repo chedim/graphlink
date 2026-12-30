@@ -52,7 +52,32 @@ fn handshake(tcp: TcpStream, host: &str, cfg: std::sync::Arc<rustls::ClientConfi
     Ok(Box::new(Tls(st)))
 }
 
-pub struct Response { pub head: String, pub http_status: i64, pub headers: Map<String, J>, pub body: Option<String> }
+pub struct Response { pub head: String, pub http_status: i64, pub headers: Map<String, J>, pub body: Option<String>, pub final_url: String, pub links: Option<Vec<J>> }
+
+/// How a body is given (`as`).
+#[derive(Clone, Copy, PartialEq)]
+enum As { Raw, Text, Markdown }
+
+/// An html body as text (html2text, laid out without a width: one line per block) or markdown (htmd); the `<a href>`s as {text, url}, absolute against `base`.
+fn convert(html: &str, mode: As, base: &str) -> Result<(String, Vec<J>), String> {
+    let body = match mode {
+        As::Markdown => htmd::HtmlToMarkdown::builder().skip_tags(vec!["script", "style", "head"]).build().convert(html).map_err(|e| format!("as markdown: {e}"))?,
+        _ => html2text::config::plain_no_decorate().no_link_wrapping().string_from_read(html.as_bytes(), usize::MAX / 4).map_err(|e| format!("as text: {e}"))?,
+    };
+    let doc = scraper::Html::parse_document(html);
+    let sel = scraper::Selector::parse("a[href]").map_err(|e| format!("links: {e:?}"))?;
+    let base = url::Url::parse(base).ok();
+    let mut links = vec![];
+    for a in doc.select(&sel) {
+        let href = a.value().attr("href").unwrap_or("").trim();
+        if href.is_empty() || href.starts_with('#') { continue; }
+        let Some(u) = base.as_ref().and_then(|b| b.join(href).ok()) else { continue };
+        if !matches!(u.scheme(), "http" | "https") { continue; }
+        let text = a.text().collect::<Vec<_>>().join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
+        links.push(json!({"text": text, "url": u.as_str()}));
+    }
+    Ok((body, links))
+}
 
 /// `http(s)://host[:port]/path?query` -> (tls, host, port, path+query)
 fn parse(url: &str) -> Result<(bool, String, u16, String), String> {
@@ -98,7 +123,9 @@ fn release(held: &mut String, secrets: &[String], all: bool) -> String {
 
 /// Makes the request `req` ({url, method?, headers?, body?, stream?, lines?, keep?, bearer_env?, timeout_s?}). With `stream` each piece of text goes to `on_chunk` as it is read. Err is the reason of a failure.
 pub fn request(req: &J, on_chunk: &mut dyn FnMut(&str)) -> Result<Response, String> {
-    let (tls, host, port, path) = parse(req.get("url").and_then(J::as_str).unwrap_or(""))?;
+    let url = req.get("url").and_then(J::as_str).unwrap_or("");
+    let (tls, host, port, path) = parse(url)?;
+    let mode = match req.get("as") { None | Some(J::Null) => As::Raw, Some(J::String(m)) if m == "raw" => As::Raw, Some(J::String(m)) if m == "text" => As::Text, Some(J::String(m)) if m == "markdown" => As::Markdown, Some(_) => return Err("as must be text, markdown or raw".into()) };
     // the request's own opt-in: with no `timeout_s` nothing is cut short
     let timeout: Option<Duration> = match req.get("timeout_s") { None | Some(J::Null) => None, Some(v) => Some(Duration::from_secs_f64(v.as_f64().filter(|t| *t > 0.0).ok_or("timeout_s must be a number of seconds above zero")?)) };
     let tls_cfg = if tls {
@@ -209,5 +236,11 @@ pub fn request(req: &J, on_chunk: &mut dyn FnMut(&str)) -> Result<Response, Stri
         if stream { on_chunk(&whole); }
         if !stream || keep { body_out.push_str(&whole); }
     }
-    Ok(Response { head: status_line, http_status, headers, body: if !stream || keep { Some(body_out) } else { None } })
+    let is_html = headers.get("content-type").and_then(J::as_str).map(|c| { let c = c.to_ascii_lowercase(); c.contains("text/html") || c.contains("application/xhtml+xml") }).unwrap_or(false);
+    let mut links = None;
+    if mode != As::Raw && is_html && (!stream || keep) {
+        let (b, l) = convert(&body_out, mode, url)?;
+        body_out = b; links = Some(l);
+    }
+    Ok(Response { head: status_line, http_status, headers, body: if !stream || keep { Some(body_out) } else { None }, final_url: url.to_string(), links })
 }

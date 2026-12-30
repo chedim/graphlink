@@ -207,3 +207,73 @@ fn the_peer_writes_its_own_doc_and_help_on_its_about_entity() {
     let t = text.as_str().unwrap_or("");
     for want in ["http::Fetch:<name>", "url", "method", "finished", "http_status", "body", "chunks"] { assert!(t.contains(want), "the help names {want:?}: {t}"); }
 }
+
+const PAGE: &str = "<html><head><title>T</title><style>p{color:red}</style><script>var x=1;</script></head><body><h1>Title</h1><p>First <b>para</b>.</p><ul><li>one</li><li>two</li></ul><p><a href=\"/rel/page?q=1\">relative</a> and <a href=\"https://other.test/abs\">absolute</a> <a href=\"#top\">skip</a></p><pre><code>let a = 1;</code></pre></body></html>";
+fn html_reply(body: &str) -> Vec<u8> { format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).into_bytes() }
+fn fetch_as(tag: &str, reply: Vec<u8>, extra: J) -> (FakeSeat, String) {
+    let (url, _srv) = server(vec![reply]);
+    let (mut seat, mut b) = rig(tag);
+    let mut props = json!({"url": format!("{url}/doc/x")});
+    if let J::Object(m) = extra { for (k, v) in m { props[k] = v; } }
+    seat.write("w1", "http::Fetch:p", "", json!({"cls": "Fetch", "props": props}));
+    wait(&mut seat, &mut b, "http::Fetch:p", "finished", json!(true));
+    (seat, url)
+}
+
+#[test]
+fn as_text_is_the_page_as_readable_text_and_links_are_absolute() {
+    let (seat, url) = fetch_as("hf-as-text", html_reply(PAGE), json!({"as": "text"}));
+    let body = seat.cell("http::Fetch:p", "body").unwrap(); let body = body.as_str().unwrap();
+    assert!(body.contains("Title") && body.contains("First para.") && body.contains("one") && body.contains("two"), "{body}");
+    assert!(!body.contains('<') && !body.contains("var x") && !body.contains("color:red"), "no tags, scripts or styles: {body}");
+    assert!(body.lines().any(|l| l.contains("one")) && !body.lines().any(|l| l.contains("one") && l.contains("two")), "block structure is line breaks: {body}");
+    assert_eq!(seat.cell("http::Fetch:p", "links"), Some(json!([{"text": "relative", "url": format!("{url}/rel/page?q=1")}, {"text": "absolute", "url": "https://other.test/abs"}])));
+}
+
+#[test]
+fn as_markdown_is_the_page_as_markdown() {
+    let (seat, _url) = fetch_as("hf-as-md", html_reply(PAGE), json!({"as": "markdown"}));
+    let body = seat.cell("http::Fetch:p", "body").unwrap(); let body = body.as_str().unwrap().to_string();
+    assert!(body.contains("# Title"), "{body}");
+    assert!(body.contains("**para**") && body.lines().any(|l| l.starts_with('*') && l.ends_with("one")), "{body}");
+    assert!(body.contains("[relative](/rel/page?q=1)"), "inline links keep the page's own href: {body}");
+    assert!(body.contains("let a = 1;") && !body.contains("var x"), "{body}");
+    assert_eq!(seat.cell("http::Fetch:p", "links").unwrap().as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn raw_is_the_default_and_leaves_the_body_alone_with_no_links() {
+    for (tag, extra) in [("hf-raw-default", json!({})), ("hf-raw", json!({"as": "raw"}))] {
+        let (seat, _) = fetch_as(tag, html_reply(PAGE), extra);
+        assert_eq!(seat.cell("http::Fetch:p", "body"), Some(json!(PAGE)));
+        assert_eq!(seat.cell("http::Fetch:p", "links"), None);
+    }
+}
+
+#[test]
+fn a_body_that_is_not_html_is_left_as_it_is_in_every_mode() {
+    let json_body = "{\"a\": \"<b>x</b>\"}";
+    let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json_body}", json_body.len()).into_bytes();
+    for (tag, mode) in [("hf-json-t", "text"), ("hf-json-m", "markdown")] {
+        let (seat, _) = fetch_as(tag, reply.clone(), json!({"as": mode}));
+        assert_eq!(seat.cell("http::Fetch:p", "body"), Some(json!(json_body)));
+        assert_eq!(seat.cell("http::Fetch:p", "links"), None);
+    }
+}
+
+#[test]
+fn an_unknown_as_is_an_error() {
+    let (mut seat, mut b) = rig("hf-as-bad");
+    seat.write("w1", "http::Fetch:p", "", json!({"cls": "Fetch", "props": {"url": "http://127.0.0.1:1/", "as": "pdf"}}));
+    wait(&mut seat, &mut b, "http::Fetch:p", "status", json!("error"));
+    assert!(seat.cell("http::Fetch:p", "error").unwrap().as_str().unwrap().contains("as must be"));
+}
+
+#[test]
+fn redirects_are_not_followed_and_final_url_is_the_url_asked() {
+    let reply = b"HTTP/1.1 302 Found\r\nLocation: /elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec();
+    let (seat, url) = fetch_as("hf-redirect", reply, json!({}));
+    assert_eq!(seat.cell("http::Fetch:p", "http_status"), Some(json!(302)));
+    assert_eq!(seat.cell("http::Fetch:p", "headers").unwrap()["location"], json!("/elsewhere"));
+    assert_eq!(seat.cell("http::Fetch:p", "final_url"), Some(json!(format!("{url}/doc/x"))));
+}

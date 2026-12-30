@@ -77,6 +77,8 @@ impl Bridge {
                                 p.push(("http_status".into(), json!(r.http_status)));
                                 p.push(("head".into(), json!(r.head)));
                                 p.push(("headers".into(), J::Object(r.headers)));
+                                p.push(("final_url".into(), json!(r.final_url)));
+                                if let Some(l) = r.links { p.push(("links".into(), J::Array(l))); }
                                 if let Some(b) = r.body { p.push(("body".into(), json!(b))); }
                             }
                             Err(why) => { p.push(("status".into(), json!("error"))); p.push(("head".into(), json!(why))); p.push(("error".into(), json!(why))); }
@@ -124,5 +126,5 @@ fn meta_id(ns: &str, eid: &str) -> String { format!("{ns}::#meta:{}", eid.strip_
 const ABOUT_DOC: &str = "web requests: create a Fetch, read its response";
 /// What the peer says about itself on `<ns>::About:main`: how a mind uses it.
 fn about_text(ns: &str) -> String {
-    "This peer makes web requests. Create <ns>::Fetch:<name> with url to make the request. Optional: method (default GET), headers, body, timeout_s, stream, bearer_env. A request is made once: a new name for each. Read finished on the entity, then status (ok or error), http_status, head, headers, body and ms; error says why a request failed. With stream, the pieces so far are chunks. Delete the entity to forget the request.".replace("<ns>", ns)
+    "This peer makes web requests. Create <ns>::Fetch:<name> with url to make the request. Optional: method (default GET), headers, body, timeout_s, stream, bearer_env, as. With as text the body is the web page as readable text (no tags, scripts or styles; paragraphs, headings, list items and table rows stay on their own lines); with as markdown it is the page as markdown (headings, lists, links, code; inline link targets as the page wrote them); with as raw, the default, it is the response exactly as it came. A body that is not HTML (JSON, plain text) is left as it is in every mode. With as text or markdown on an HTML page, links is a list of {text, url} for the page's links, urls made absolute. A request is made once: a new name for each. Read finished on the entity, then status (ok or error), http_status, head, headers, body, links, final_url and ms; error says why a request failed. With stream, the pieces so far are chunks. Redirects are not followed: a 3xx is the response, its location header says where to go (make a new request there), and final_url is the url that answered, which is the url asked. Delete the entity to forget the request.".replace("<ns>", ns)
 }
