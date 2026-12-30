@@ -317,8 +317,8 @@ fn do_job(t: &Tracker, ns: &str, r: &str, abs: &Path, root: &Path, job: Job) -> 
                         let old = text(old);
                         if old == new { return Ok(()); }
                         if name.starts_with("tags/") { return Err("a tag is not moved (delete it and make it again)".into()); }
-                        if run(t, abs, &["symbolic-ref", "-q", "HEAD"]).map(text).ok().as_deref() == Some(full.as_str()) { return Err("HEAD is on this branch: commit through Work".into()); }
-                        if run(t, abs, &["merge-base", "--is-ancestor", &old, &new]).is_err() { return Err("not a fast-forward: the branch only moves forward".into()); }
+                        // the branch HEAD is on moves with its working tree (`reset --keep`: git refuses a move that would overwrite a local change); any other branch moves to any commit
+                        if run(t, abs, &["symbolic-ref", "-q", "HEAD"]).map(text).ok().as_deref() == Some(full.as_str()) { run(t, abs, &["reset", "--keep", &new])?; return Ok(()); }
                         run(t, abs, &["update-ref", &full, &new, &old])?; Ok(())
                     }
                 }

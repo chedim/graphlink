@@ -195,7 +195,7 @@ fn the_working_tree_is_staged_and_committed_through_work() {
 }
 
 #[test]
-fn a_ref_is_made_moved_forward_and_deleted_and_git_refusals_are_on_the_entity() {
+fn a_branch_is_made_moved_anywhere_and_deleted_and_git_refusals_are_on_the_entity() {
     let d = Dir::new(); let p = repo(&d, "w"); let c1 = sha(&p, "HEAD");
     git(&p, &["checkout", "-q", "-b", "side"]);
     std::fs::write(p.join("s.txt"), "s\n").unwrap();
@@ -210,13 +210,21 @@ fn a_ref_is_made_moved_forward_and_deleted_and_git_refusals_are_on_the_entity() 
     seat.write("w2", "fs::Ref:r:heads/feat", "target", cid("r", &c2));
     until(&mut seat, &mut b, "fs::Ref:r:heads/feat", "target", is(cid("r", &c2)));
     seat.write("w3", "fs::Ref:r:heads/feat", "target", cid("r", &c1));
-    until(&mut seat, &mut b, "fs::Ref:r:heads/feat", "error", nonempty);
-    assert_eq!(git(&p, &["rev-parse", "feat"]), c2, "backward moves nothing");
+    until(&mut seat, &mut b, "fs::Ref:r:heads/feat", "target", is(cid("r", &c1)));
+    assert_eq!(git(&p, &["rev-parse", "feat"]), c1, "a branch moves backward too");
+    // the branch HEAD is on moves with its working tree (git reset --keep): a dirty file that the move would overwrite is git's refusal and nothing moves
+    std::fs::write(p.join("s.txt"), "mine\n").unwrap();
     seat.write("w4", "fs::Ref:r:heads/main", "target", cid("r", &c2));
     until(&mut seat, &mut b, "fs::Ref:r:heads/main", "error", nonempty);
+    assert_eq!(sha(&p, "main"), c1, "a refused move changes nothing");
+    std::fs::remove_file(p.join("s.txt")).unwrap();
+    seat.write("w4b", "fs::Ref:r:heads/main", "target", cid("r", &c2));
+    until(&mut seat, &mut b, "fs::Ref:r:heads/main", "target", is(cid("r", &c2)));
+    assert_eq!(sha(&p, "main"), c2);
+    assert!(p.join("s.txt").exists(), "the working tree moved with the branch");
     seat.write("w5", "fs::Ref:r:heads/main", "", J::Null);
     spin(&mut seat, &mut b, 30);
-    assert_eq!(sha(&p, "main"), c1, "the branch HEAD is on stays");
+    assert_eq!(sha(&p, "main"), c2, "the branch HEAD is on is not deleted");
     seat.write("w6", "fs::Ref:r:remotes/origin/x", "target", cid("r", &c1));
     seat.write("w7", "fs::Ref:r:heads/feat", "", J::Null);
     gone(&mut seat, &mut b, "fs::Ref:r:heads/feat", "kind");
