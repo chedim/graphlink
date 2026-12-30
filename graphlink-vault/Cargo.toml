@@ -35,4 +35,4 @@ features = ["windows-native"]
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies.keyring]
 version = "3"
 default-features = false
-features = ["sync-secret-service", "crypto-rust"]
+features = ["sync-secret-service", "crypto-rust", "vendored"]

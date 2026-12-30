@@ -32,7 +32,7 @@ Behind the `Store` trait: `set`, `get`, `delete`.
 - **`Native`**: the system's own secret store, through the `keyring` crate: the login Keychain on macOS, Credential Manager on Windows, the Secret Service (GNOME Keyring, KWallet) on Linux and the BSDs. Service `graphlink-vault`, account = the secret's name. **The name is the key, not the namespace**: `jira::Secret:work-key` and `google::Secret:work-key` are the same secret, so peers share a secret by its name, through the store, not through the link. The stores encrypt at rest under the person's login. macOS asks the person (a dialog) the first time a program it does not know reads an item, and again when that program is rebuilt.
 - **`Memory`**: for tests and for a peer that must not keep anything: gone when the process ends.
 - `Vault::open()` is `Native`; **a machine with no secret store (a Linux box with no desktop session) is an error**, `no secret store on this machine: …`: there is no plain-file fallback.
-- Only macOS has been run. The Windows and Linux paths are written to the crate's documentation and **not tested**; so is the peer on them. The peer's tests use the `Memory` store and never touch the machine's.
+- macOS and Linux have been run: on Linux, with `gnome-keyring` as the Secret Service (a blank-password login keyring in a user service), the peer wrote a secret and a second peer (`graphlink-http`) read it by name. The crate builds libdbus from source on Linux (`vendored`), so a cross-built peer needs no libdbus on the machine. The Windows path is written to the crate's documentation and **not tested**. The peer's tests use the `Memory` store and never touch the machine's.
 
 ## Not built
 
