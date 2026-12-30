@@ -3,6 +3,11 @@ use serde_json::{json, Value as J};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
+pub mod bridge;
+pub mod cli;
+pub mod peer;
+pub mod serve;
+
 /// Where the values live. A store reports failures as text that never contains a value.
 pub trait Store: Send + Sync {
     fn set(&self, name: &str, value: &str) -> Result<(), String>;
@@ -42,13 +47,13 @@ impl Store for Native {
     }
 }
 
-fn check_name(name: &str) -> Result<(), String> {
+pub fn check_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name.len() > 128 || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
         return Err(format!("a secret's name is 1 to 128 characters of letters, digits, - _ and . (got {} characters)", name.chars().count()));
     }
     Ok(())
 }
-fn check_value(value: &str) -> Result<(), String> {
+pub fn check_value(value: &str) -> Result<(), String> {
     if value.is_empty() || value.chars().any(|c| c.is_control()) { return Err("a secret's value is not empty and is one line (no control character)".into()); }
     Ok(())
 }

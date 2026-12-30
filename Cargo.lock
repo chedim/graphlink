@@ -1427,6 +1427,8 @@ dependencies = [
 name = "graphlink-vault"
 version = "0.4.1"
 dependencies = [
+ "graphlink-core",
+ "graphlink-shm",
  "keyring",
  "serde_json",
 ]
