@@ -17,6 +17,8 @@ The crate is `headless_chrome` (maintained, synchronous, one thread per tab): it
 | `Page:<key>:scroll:<n>` | `to`: `top`, `bottom` or an element id; optional `wait_ms` | `ok`, `result` |
 | `About:main` | the peer | `doc`, `text` |
 
+An act is made by one create with its props, or by writing its props one by one (the seat's door, `entity_create`, does that): then it is done once, on the first turn in which no write to it arrived; once it is done, a prop write is refused.
+
 `text` is the page as readable text, one line per block, what a person sees (hidden things are not in it). `elements` is a list of what a person can act on: `{id, role, text, href?, value?}`; `role` is `link`, `button`, `textbox`, `checkbox`, `radio`, `select`, ...; `id` is a number that stays the same for the same element while the page's current load lasts (a new navigation or reload starts new ids). `text` and `elements` are published again whenever the page changes, whether the seat navigated, a script changed the DOM, or the page reloaded itself.
 
 A `type` into a select chooses the option whose text or value is `text`. Deleting `Page:<key>` closes the tab. An act is made once (its number is the seat's own; a repeated number does nothing); deleting it forgets it. `ok` is `true` or `false`; `result` is `ok` or the reason it was refused (the element is absent, is not clickable, is not a text field; no such key; the page is not loaded). After a refusal nothing was done.

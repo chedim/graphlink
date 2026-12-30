@@ -90,3 +90,29 @@ fn stopping_closes_the_browser_and_the_tabs() {
     r.b.shutdown();
     assert_eq!(r.b.tabs(), 0);
 }
+
+/// The seat's door makes an entity by writing its props one by one (`entity_create`: one write per prop, no `{props}` create): an act is done once, after the last write.
+#[test]
+fn an_act_made_by_writing_its_props_one_by_one_is_done_once_after_the_last_write() {
+    let Some(c) = chrome() else { return };
+    let base = site::serve();
+    let mut r = Rig::new("act-props", Some(c));
+    r.open("a", &format!("{base}/form"));
+    let q = r.element("Page:a", "textbox", "your name").unwrap();
+    r.seat.write("w1", "browser::Page:a:type:1", "element", json!(q));
+    r.seat.write("w2", "browser::Page:a:type:1", "text", json!("bob"));
+    r.until("the act answers", |r| r.cell("Page:a:type:1", "ok").is_some());
+    assert_eq!(r.cell("Page:a:type:1", "ok"), Some(json!(true)));
+    r.until("the value shows", |r| r.cell("Page:a", "elements").unwrap().as_array().unwrap().iter().any(|e| e["id"] == q && e["value"] == "bob"));
+    let refused = |r: &Rig, w: &str| r.seat.events.iter().any(|e| matches!(e, graphlink_core::link::Event::Op(graphlink_core::frame::Op::Res { wid, refused: Some(_) }) if wid == w));
+    assert!(!refused(&r, "w1") && !refused(&r, "w2"));
+}
+
+#[test]
+fn an_act_written_prop_by_prop_on_a_page_that_is_not_there_says_so_on_itself() {
+    let Some(c) = chrome() else { return };
+    let mut r = Rig::new("act-props-nopage", Some(c));
+    r.seat.write("w1", "browser::Page:nope:click:1", "element", json!(1));
+    r.until("the act answers", |r| r.cell("Page:nope:click:1", "ok").is_some());
+    assert_eq!(r.cell("Page:nope:click:1", "ok"), Some(json!(false)));
+}

@@ -1,6 +1,7 @@
 //! The turn of the bridge: a Page the seat creates is a tab; its acts are made on it; what the tab shows is published as props of the same entities; removing an entity forgets it (a Page: the tab is closed).
 use crate::page::{self, Cmd, Host, Outcome, Shared};
 use crate::peer::Peer;
+use graphlink_core::draft::Drafts;
 use graphlink_core::frame::Op;
 use graphlink_core::link::Event;
 use serde_json::{json, Value as J};
@@ -23,11 +24,13 @@ pub struct Bridge {
     /// the acts made (`<key>:<kind>:<n>`): an act is done once
     acts: BTreeMap<String, Act>,
     seen: HashMap<String, Vec<(String, J)>>,
+    /// the acts the seat is making prop by prop (its door writes `element`, then `text`, ...): done when a turn passes with no write to them
+    drafts: Drafts,
 }
 
 impl Bridge {
     /// `chrome`: the browser's path as the owner gave it (`--chrome`); None finds one (CHROME, PATH, the usual places) when the first tab is wanted.
-    pub fn new(peer: Peer, ns: &str, chrome: Option<String>) -> Bridge { Bridge { peer, ns: ns.to_string(), host: Arc::new(Host::new(chrome)), pages: BTreeMap::new(), acts: BTreeMap::new(), seen: HashMap::new() } }
+    pub fn new(peer: Peer, ns: &str, chrome: Option<String>) -> Bridge { Bridge { peer, ns: ns.to_string(), host: Arc::new(Host::new(chrome)), pages: BTreeMap::new(), acts: BTreeMap::new(), seen: HashMap::new(), drafts: Drafts::new() } }
 
     /// How many tabs are open (tests read it).
     pub fn tabs(&self) -> usize { self.host.open.load(Ordering::SeqCst) }
@@ -40,6 +43,7 @@ impl Bridge {
                 self.peer.reply(wid, refused)?;
             }
         }
+        self.make_drafts();
         if self.peer.is_open() { self.sync(); }
         if let Err(e) = self.peer.drive() { eprintln!("graphlink-browser: {e}"); }
         Ok(())
@@ -89,12 +93,17 @@ impl Bridge {
         let _ = p.tx.send(Cmd::Navigate(url.to_string()));
     }
 
-    /// An act: created with its props, it is done once and says its outcome on itself; deleting it forgets it.
+    /// An act: created with its props (or by writing them one by one, the seat's door), it is done once and says its outcome on itself; deleting it forgets it.
     fn act_edit(&mut self, id: &str, rest: &str, kind: &'static str, prop: &str, value: &J) -> Option<String> {
-        if prop.is_empty() && value.is_null() { self.acts.remove(rest); return None; }
+        if prop.is_empty() && value.is_null() { self.acts.remove(rest); self.drafts.forget(id); return None; }
+        if !prop.is_empty() && !self.acts.contains_key(rest) { self.drafts.write(id, prop, value); return None; }
         if !prop.is_empty() { return Some(format!("{id}.{prop} is not writable: an act is created once, with its props")); }
         if self.acts.contains_key(rest) { return None; }
-        let props = value.get("props").cloned().unwrap_or_else(|| json!({}));
+        self.do_act(rest, kind, value.get("props").cloned().unwrap_or_else(|| json!({})));
+        None
+    }
+
+    fn do_act(&mut self, rest: &str, kind: &'static str, props: J) {
         let key = rest.rsplit_once(&format!(":{kind}:")).map(|(k, _)| k).unwrap_or(rest);
         let out: Outcome = Arc::new(Mutex::new(None));
         match self.pages.get(key) {
@@ -102,7 +111,15 @@ impl Bridge {
             Some(p) => { let _ = p.tx.send(Cmd::Act { out: out.clone(), kind: kind.to_string(), props }); }
         }
         self.acts.insert(rest.to_string(), Act { out, class: match kind { "click" => "Click", "type" => "Type", "press" => "Press", _ => "Scroll" } });
-        None
+    }
+
+    /// The acts written prop by prop in an earlier turn and not since are done now, once, with what was written.
+    fn make_drafts(&mut self) {
+        for (id, props) in self.drafts.ready() {
+            let Some(Target::Act(rest, kind)) = self.target(&id) else { continue };
+            let rest = rest.to_string();
+            self.do_act(&rest, kind, J::Object(props));
+        }
     }
 
     /// The peer is stopping: every tab is closed and the browser with them; an act still in flight is answered with an error; what was published is sent.
