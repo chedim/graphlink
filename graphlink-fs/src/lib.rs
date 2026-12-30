@@ -3,5 +3,6 @@
 //! Sans-I/O like the rest of the workspace: the program owns the thread and calls `tick`.
 pub mod bridge;
 pub mod cli;
+pub mod git;
 pub mod peer;
 pub mod serve;

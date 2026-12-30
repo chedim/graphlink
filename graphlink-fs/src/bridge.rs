@@ -1,4 +1,5 @@
 //! The turn of the bridge: the seat's edits of the graph are applied to the disk, then every attached file is read and what changed is published.
+use crate::git::Git;
 use crate::peer::Peer;
 use graphlink_core::frame::Op;
 use graphlink_core::link::Event;
@@ -17,12 +18,15 @@ pub struct Bridge {
     seen: HashMap<String, Vec<(String, J)>>,
     /// the diffs (`Diff:<key>` -> its `left` and `right` file ids)
     diffs: BTreeMap<String, (String, String)>,
+    git: Git,
+    /// the edit and read acts (`<path>:edit:<n>`, `<path>:read:<n>`) -> what they say about themselves
+    acts2: BTreeMap<String, Vec<(String, J)>>,
     /// what a file read as, by path, with the size and mtime it had: a file whose size and mtime did not move is not read again (a large file is read once per change)
     read: HashMap<String, ((u64, std::time::SystemTime), Vec<(String, J)>)>,
 }
 
 impl Bridge {
-    pub fn new(peer: Peer, ns: &str, root: PathBuf) -> Bridge { Bridge { peer, ns: ns.to_string(), root, files: BTreeMap::new(), acts: BTreeMap::new(), diffs: BTreeMap::new(), seen: HashMap::new(), read: HashMap::new() } }
+    pub fn new(peer: Peer, ns: &str, root: PathBuf) -> Bridge { Bridge { peer, ns: ns.to_string(), git: Git::new(ns, root.clone()), root, files: BTreeMap::new(), acts: BTreeMap::new(), diffs: BTreeMap::new(), acts2: BTreeMap::new(), seen: HashMap::new(), read: HashMap::new() } }
 
     pub fn tick(&mut self, _now: f64) -> Result<(), String> {
         let events = self.peer.poll()?;
@@ -47,6 +51,8 @@ impl Bridge {
 
     /// One edit of the graph, made true on the disk. `None` accepted; `Some(why)` is the refusal.
     fn apply(&mut self, id: &str, prop: &str, value: &J) -> Option<String> {
+        if self.git.parse(id).is_some() { return self.git.apply(id, prop, value); }
+        for kind in ["edit", "read"] { if let Some((rel, n)) = id.strip_prefix(&format!("{}::File:", self.ns)).and_then(|r| r.split_once(&format!(":{kind}:"))) { return self.act2(kind, rel, n, prop, value); } }
         if let Some((rel, n)) = id.strip_prefix(&format!("{}::File:", self.ns)).and_then(|r| r.split_once(":append:")) { return self.act(rel, n, prop, value); }
         if let Some(key) = id.strip_prefix(&format!("{}::Diff:", self.ns)) { return self.diff_edit(key, prop, value); }
         let (rel, path) = match self.path_of(id) { Ok(x) => x, Err(why) => return Some(why) };
@@ -111,6 +117,50 @@ impl Bridge {
         }
     }
 
+    /// An `edit` or a `read` act of a file: created with its props, it does its work once and says the outcome on itself; deleting it forgets it.
+    fn act2(&mut self, kind: &str, rel: &str, n: &str, prop: &str, value: &J) -> Option<String> {
+        let key = format!("{rel}:{kind}:{n}");
+        let (_, path) = match self.path_of(&format!("{}::File:{rel}", self.ns)) { Ok(x) => x, Err(why) => return Some(why) };
+        if prop.is_empty() && value.is_null() { self.acts2.remove(&key); return None; }
+        if !prop.is_empty() { return Some(format!("{}::File:{key}.{prop} is not writable: an act is created once, with its props", self.ns)); }
+        if self.acts2.contains_key(&key) { return None; }
+        let props = value.get("props").cloned().unwrap_or(json!({}));
+        let fail = |why: String| vec![("ok".to_string(), json!(false)), ("result".to_string(), json!(why))];
+        let outcome: Vec<(String, J)> = match std::fs::read(&path).map(String::from_utf8) {
+            Err(e) => fail(format!("{rel}: {e}")),
+            Ok(Err(_)) => fail(format!("{rel} is not text")),
+            Ok(Ok(content)) if kind == "read" => {
+                let lines: Vec<&str> = content.split_inclusive('\n').collect();
+                let num = |k: &str| props.get(k).and_then(J::as_u64).map(|x| x as usize);
+                let (from, to) = (num("from").unwrap_or(1).max(1), num("to").unwrap_or(lines.len()));
+                let window: String = if from > to { String::new() } else { lines.iter().skip(from - 1).take(to + 1 - from).copied().collect() };
+                vec![("ok".into(), json!(true)), ("text".into(), json!(window)), ("lines".into(), json!(lines.len()))]
+            }
+            Ok(Ok(content)) => {
+                let (old, new) = (props.get("old").and_then(J::as_str), props.get("new").and_then(J::as_str));
+                let all = props.get("all") == Some(&json!(true));
+                match (old, new) {
+                    (Some(old), Some(new)) => {
+                        let found = if old.is_empty() { 0 } else { content.matches(old).count() };
+                        if old.is_empty() { fail("old is empty: name the text to replace".into()) }
+                        else if old == new { fail("old and new are the same: nothing to change".into()) }
+                        else if found == 0 { fail(format!("old is not in {rel}")) }
+                        else if found > 1 && !all { fail(format!("old is in {rel} {found} times: make it longer to name one place, or write all: true")) }
+                        else {
+                            match std::fs::write(&path, content.replace(old, new)) {
+                                Ok(()) => { self.files.insert(rel.to_string(), ()); vec![("ok".into(), json!(true)), ("result".into(), json!("ok")), ("replacements".into(), json!(found))] }
+                                Err(e) => fail(format!("{rel}: {e}")),
+                            }
+                        }
+                    }
+                    _ => fail("an edit needs `old` and `new` (text)".into()),
+                }
+            }
+        };
+        self.acts2.insert(key, outcome);
+        None
+    }
+
     fn sync(&mut self) {
         let mut live: HashSet<String> = HashSet::new();
         let mut seen: HashMap<String, Vec<(String, J)>> = HashMap::new();
@@ -134,6 +184,8 @@ impl Bridge {
             }
             nodes.push((format!("{}::File:{rel}", self.ns), props));
         }
+        for (key, props) in &self.acts2 { nodes.push((format!("{}::File:{key}", self.ns), props.clone())); }
+        nodes.extend(self.git.nodes());
         let mut diff_nodes: Vec<(String, Vec<(String, J)>)> = vec![];
         for (key, (ok, result)) in &self.acts {
             nodes.push((format!("{}::File:{key}", self.ns), vec![("result".into(), json!(result)), ("delivered".into(), json!(ok))]));
@@ -162,8 +214,8 @@ impl Bridge {
             live.insert(meta_id.clone());
             if self.seen.get(eid) != Some(props) {
                 for (name, v) in props { if let Err(e) = self.peer.publish(eid, name, v) { eprintln!("graphlink-fs: cannot publish {eid}.{name} yet: {e}"); } }
-                let class = if eid.ends_with("::About:main") { "About" } else if eid.contains("::Diff:") { "Diff" } else if eid.contains(":append:") { "Append" } else { "File" };
-                let meta = json!({"class": class, "parents": [class], "properties": props.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), "getters": [], "setters": if class == "File" { json!([{"name": "content", "prop": "content"}]) } else if class == "Diff" { json!([{"name": "left", "prop": "left"}, {"name": "right", "prop": "right"}]) } else { json!([]) }});
+                let class = if eid.ends_with("::About:main") { "About" } else if eid.contains("::Diff:") { "Diff" } else if eid.contains(":append:") { "Append" } else if eid.contains(":edit:") { "Edit" } else if eid.contains(":read:") && eid.contains("::File:") { "Read" } else { eid.strip_prefix(&format!("{}::", self.ns)).and_then(|r| r.split_once(':')).map(|(c, _)| c).filter(|c| crate::git::CLASSES.contains(c)).unwrap_or("File") };
+                let meta = json!({"class": class, "parents": [class], "properties": props.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), "getters": [], "setters": if class == "File" { json!([{"name": "content", "prop": "content"}]) } else if class == "Diff" { json!([{"name": "left", "prop": "left"}, {"name": "right", "prop": "right"}]) } else if let Some(names) = crate::git::setters(class) { json!(names.iter().map(|n| json!({"name": n, "prop": n})).collect::<Vec<_>>()) } else { json!([]) }});
                 if let Err(e) = self.peer.publish(&meta_id, "meta", &meta) { eprintln!("graphlink-fs: cannot publish {meta_id} yet: {e}"); }
             }
             seen.insert(eid.clone(), props.clone());
@@ -174,7 +226,7 @@ impl Bridge {
 }
 
 /// The hunks that turn `a` into `b`: `{left_line, right_line, removed, added}`, lines 1-based; none when they are the same.
-fn hunks(a: &str, b: &str) -> J {
+pub fn hunks(a: &str, b: &str) -> J {
     use similar::{DiffTag, TextDiff};
     let (la, lb): (Vec<&str>, Vec<&str>) = (a.split_inclusive('\n').collect(), b.split_inclusive('\n').collect());
     let line = |s: &str| s.strip_suffix('\n').unwrap_or(s).to_string();
@@ -188,8 +240,24 @@ fn hunks(a: &str, b: &str) -> J {
 /// `<ns>::#meta:File:<path>` for `<ns>::File:<path>`: the names of a node as the seat reads them.
 fn meta_id(ns: &str, eid: &str) -> String { format!("{ns}::#meta:{}", eid.strip_prefix(&format!("{ns}::")).unwrap_or(eid)) }
 
-const ABOUT_DOC: &str = "the files under the seat's folder: read, write and append";
+const ABOUT_DOC: &str = "the files under the seat's folder: read, write, edit, append, compare, and the git repositories in it";
 /// What the peer says about itself on `<ns>::About:main`: how a mind uses it.
 fn about_text(ns: &str) -> String {
-    "This peer is a folder. A file under its root is <ns>::File:<path>, a path relative to the root (an absolute path or one with .. is refused). Create it with content to write the file, or without content to attach a file that exists; write content to replace it; delete the entity to delete the file. Read exists, size, mtime and content on the entity (error says \"not text\" for a file that is not text). To compare two files, create <ns>::Diff:<key> and write left and right, the ids of two <ns>::File:<path> entities; read diff, a list of hunks {left_line, right_line, removed, added} (removed and added are lists of lines; [] means the files are the same), and error (empty text, or why there is no diff: a file is absent or not text). It follows the files as they change. To append, create <ns>::File:<path>:append:<n> with text; it says delivered and result on itself.".replace("<ns>", ns)
+    r#"This peer is a folder. Its entities are <ns>::Class:key; to make one, create it with its props; to change one, write a prop; to remove one, delete it.
+
+FILES. <ns>::File:<path> is a file, <path> relative to the root (an absolute path or one with .. is refused). Create it with content to write the file, or without content to attach a file that exists; write content to replace it; delete the entity to delete the file. Read exists, size, mtime and content (error says "not text" for a file that is not text). Three acts, each made by creating <ns>::File:<path>:<act>:<n> (<n> is your own number; a repeated <n> does nothing) and each says its outcome on itself:
+- append (<ns>::File:<path>:append:<n>), with text: adds the text to the end (the file is made when missing); says delivered and result.
+- edit (<ns>::File:<path>:edit:<n>), with old, new and all (true or false): replaces old by new in the file. It is refused, and nothing is written, when old is empty, old is new, old is not in the file, or it is in the file more than once and all is not true. It says ok (true or false), result (ok, or the reason) and replacements (how many were made).
+- read (<ns>::File:<path>:read:<n>), with from and to (1-based lines, to included, either may be left out): says text, just those lines, and lines, how many lines the file has. ok is false when the file is not text.
+
+DIFF. Create <ns>::Diff:<key> and write left and right, the ids of two <ns>::File:<path> entities; read diff, a list of hunks {left_line, right_line, removed, added} (lines 1-based; removed and added are lists of lines; [] means the files are the same) and error (empty, or why there is no diff: a file is absent or not text). It follows the files as they change. Delete the entity to forget it.
+
+GIT. The repositories under the root, by the host's own git (its credentials; this peer holds no token). <r> is a name you choose for a repository (no colon).
+- <ns>::Repo:<r>: create it with path (relative to the root) to open the repository there. If path holds no repository, state says absent and error says why; write url to clone it there (state is cloning, then ready; the peer goes on meanwhile). Read path, url, head (the id of the Ref HEAD is on), bare, state, error. Delete the entity to forget the repository (nothing on the disk is removed).
+- <ns>::Ref:<r>:<name>: a branch, a tag or a remote branch; <name> is heads/<branch>, tags/<tag> or remotes/<remote>/<branch>. Read kind (branch, tag, remote) and target (a Commit id). Write target (a Commit id) to make a branch or tag or to move a branch forward; git refuses a move that is not a fast-forward, a tag move, and a move of the branch HEAD is on (error says why, nothing changes). Delete the entity to delete the ref (not the branch HEAD is on).
+- <ns>::Work:<r>: the working tree. Read changes ([{path, state}]) and staged (paths). Write stage (a list of paths) to stage them, then commit (a message) to commit what is staged: made is the new Commit id, and error says why git refused (for example nothing is staged).
+- <ns>::Commit:<r>:<sha>, <ns>::Tree:<r>:<sha>, <ns>::Blob:<r>:<sha>: the objects. The branch tips are shown; any other you read by creating it (a repository can be large, so nothing else is read until you ask); delete it to take it away. Commit has message, author, time (seconds), parents (Commit ids), tree (a Tree id). Tree has entries [{name, mode, id}] (ids of Trees and Blobs). Blob has text, size and binary (a binary blob has no text).
+- Time: create <ns>::At:<r>:<when> (a sha, a ref name like HEAD~2 or heads/main, or a time like 2026-12-01T10:00:00Z) and read commit (the Commit HEAD had then), tree and error. Create <ns>::History:<r>:<path> and read commits (the Commit ids that touched the path, newest first); write from or to (times) to bound it. Create <ns>::Change:<r>:<from>:<to> (two commits or ref names) and read files ([{path, state}]) and diff ([{path, binary, hunks}], the hunks as in Diff).
+- <ns>::Remote:<r>:<name>: read url; write url to set it (or make the remote). Write push a Ref id (<ns>::Ref:<r>:heads/main) to push that ref, or {"ref": that id, "force": true} to force it (a push is never forced unless you say force: true); write fetch true to fetch (the remote's branches appear as Refs of kind remote). pushed and fetched say {ok, message}: git's own words, also when it refused. Clone, push and fetch run in the background; the answer appears when git is done.
+Nothing git does discards work: there is no reset, and a refusal changes nothing."#.replace("<ns>", ns)
 }
