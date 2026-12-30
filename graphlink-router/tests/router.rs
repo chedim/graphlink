@@ -80,14 +80,19 @@ fn owner(ns: &str, nodes: Vec<(&str, &str, J)>) -> Owner {
 // ---- the router binary --------------------------------------------------------------------------------------------------------------------
 
 fn router(name: &str, on: &str, routes: &[(&str, &str)]) -> (Kill, String) {
+    try_router(name, on, routes).unwrap_or_else(|line| panic!("the first line was {line:?}"))
+}
+
+// Err(first line) when the router did not start listening (a port picked by `free_port` can be taken by another test between the pick and the bind)
+fn try_router(name: &str, on: &str, routes: &[(&str, &str)]) -> Result<(Kill, String), String> {
     let mut cmd = Command::new(ROUTER);
     cmd.args(["listen", on, "--name", name]);
     for (ns, a) in routes { cmd.args(["--route", &format!("{ns}={a}")]); }
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("the graphlink-router binary is not built: run `cargo test --workspace`");
     let mut line = String::new();
     BufReader::new(child.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
-    let addr = line.trim().strip_prefix("listening ").unwrap_or_else(|| panic!("the first line was {line:?}")).to_string();
-    (Kill(child), addr)
+    let addr = match line.trim().strip_prefix("listening ") { Some(a) => a.to_string(), None => return Err(line) };
+    Ok((Kill(child), addr))
 }
 
 fn free_port() -> u16 { std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port() }
@@ -168,10 +173,14 @@ fn a_router_chain_reaches_the_owner_over_several_hops() {
 #[test]
 fn a_loop_ends_the_link_instead_of_forwarding_for_ever() {
     let o = owner("kitchen", vec![ ("kitchen::Lamp:desk", "power", json!("on"))]);
-    let (p1, p2) = (free_port(), free_port());
-    let (a1, a2) = (format!("127.0.0.1:{p1}"), format!("127.0.0.1:{p2}"));
-    let (_r2, _) = router("r2", &a2, &[("kitchen", &a1)]);   // r2 sends kitchen back to r1
-    let (_r1, _) = router("r1", &a1, &[("kitchen", &a2)]);   // r1 sends kitchen to r2
+    // the two ports are picked first and bound by the routers later: another test can take one in between, so a lost pick is retried with new ports
+    let (_r1, _r2, a1) = (0..8).find_map(|_| {
+        let (p1, p2) = (free_port(), free_port());
+        let (a1, a2) = (format!("127.0.0.1:{p1}"), format!("127.0.0.1:{p2}"));
+        let r2 = try_router("r2", &a2, &[("kitchen", &a1)]).ok()?;   // r2 sends kitchen back to r1
+        let r1 = try_router("r1", &a1, &[("kitchen", &a2)]).ok()?;   // r1 sends kitchen to r2
+        Some((r1.0, r2.0, a1))
+    }).expect("no free pair of ports in 8 tries");
     let (mut tcp, mut link, mut ev) = client(&a1, "kitchen");
     assert!(until(&mut tcp, &mut link, &mut ev, 10000, |es| es.iter().any(|e| matches!(e, Event::Closed { .. } | Event::Failed { .. }))), "the loop never ended: {ev:?}");
     assert!(prop(&ev, "kitchen::Lamp:desk", "power").is_none(), "a value crossed a loop");
